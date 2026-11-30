@@ -13,3 +13,7 @@
 *.css text eol=lf
 Cargo.lock text eol=lf
 .gitignore text eol=lf
+# Preserve the exact bytes and hashes of deployable website snapshots.
+docs/sites/publisher/* -text
+docs/sites/moderator/* -text
+docs/sites/search/* -text

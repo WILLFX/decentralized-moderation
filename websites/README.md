@@ -2,6 +2,10 @@
 
 Three separate static applications implement publishing, moderation and discovery:
 
+Complete browser builds, including Wasm and JavaScript, are checked in under
+[`docs/sites/`](../docs/sites/README.md). Use those folders to serve or upload a
+site without compiling it.
+
 | Application | Entry source | Participant guide |
 | --- | --- | --- |
 | Swarm Publish | `apps/publisher` | [Publish](../docs/PARTICIPANTS.md#publish-content) |
@@ -54,6 +58,10 @@ The page inlines its CSS and startup script under content-security-policy hashes
 It downloads the JavaScript wrapper and gzip Wasm in parallel, then decompresses
 the Wasm as the browser compiles it. Edit the role's source files, rebuild, and
 serve or upload the resulting `static/` directory.
+
+After checks pass, `build.sh` also copies each selected site's complete package to
+`docs/sites/<role>/`. Include that Git-visible snapshot when committing an updated
+build; the intermediate `static/` folder remains ignored.
 
 The published [release manifest](../deployments/chiado/manifest.json) lists the
 exact asset paths and hashes in the released collections. Packaging refuses

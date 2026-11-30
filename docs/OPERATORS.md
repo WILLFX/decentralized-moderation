@@ -171,6 +171,9 @@ wallet access, cryptography and local storage also depend on the browser context
 
 ## Publish website collections and maintain storage
 
+Use the complete checked-in builds in [`docs/sites/`](sites/README.md) to deploy
+without installing the compiler. Each site's directory is a separate collection.
+
 Build the three applications with `websites/scripts/build.sh`. Their outputs are
 separate collections in `websites/apps/{publisher,moderator,search}/static`. Each
 contains its entry page with inline styles and bootstrap, guidelines, a JavaScript

@@ -47,6 +47,11 @@ changes the index; it does not delete content from Swarm.
 
 ## Operate or contribute
 
+- **Ready-to-deploy websites:** [Publisher](docs/sites/publisher/),
+  [Moderator](docs/sites/moderator/), [Reader](docs/sites/search/).
+  Each folder includes its HTML, JavaScript wrapper, gzip Wasm and supporting
+  assets. No compiler is needed to serve or upload these builds.
+  See [run or deploy a website](docs/sites/README.md).
 - [Operator guide](docs/OPERATORS.md): deployments, services, profiles, Bee access,
   website hosting and storage renewal.
 - [Contributor guide](CONTRIBUTING.md): repository layout and development workflow.

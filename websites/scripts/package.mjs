@@ -176,6 +176,17 @@ export async function packagePreview(role = 'moderator') {
   console.log(`Packaged ${collection.entries.length} public assets; Wasm validates. No profile or recovery file is included.`);
 }
 
+// Keep a complete, Git-visible build beside the public documentation.
+export async function snapshot(role) {
+  const collection = await collect(staticDirectory(role), role);
+  const destination = join(root, '..', 'docs', 'sites', role);
+  await mkdir(destination, { recursive: true });
+  for (const { name, bytes } of collection.entries) {
+    await writeVerifiedCheckpointFile(join(destination, name), bytes);
+  }
+  await collect(destination, role);
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   (args.length > 1 ? Promise.reject(new Error('ONE_SITE_ROLE_REQUIRED')) : packagePreview(args[0] ?? 'moderator'))

@@ -1,6 +1,8 @@
 # Build and test
 
 These commands are for contributors and operators building a website package.
+To serve or upload an existing build without compiling, use the checked-in
+[website folders](sites/README.md).
 Participants can use the [published release](releases/TESTNET_MVP.md) without a
 compiler or repository checkout.
 
@@ -41,7 +43,8 @@ bash websites/scripts/build.sh search
 Omit the role to build all three. Each public output is a standalone folder at
 `websites/apps/<role>/static/`, containing the page, generated JavaScript wrapper
 and gzip Wasm file. Packaging inlines the CSS and bootstrap source. Git ignores
-the generated files. After building Publisher, serve its output with:
+this intermediate output. After checks pass, the build also updates the complete
+Git-visible package at `docs/sites/<role>/`. After building Publisher, serve its output with:
 
 ```sh
 python3 -m http.server 8080 --directory websites/apps/publisher/static

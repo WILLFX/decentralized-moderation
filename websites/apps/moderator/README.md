@@ -33,4 +33,3 @@ the reviewed target and use runtime-authenticated capabilities. Public advanceme
 is available separately from private-vote work.
 
 Build with `bash websites/scripts/build.sh moderator` from the repository root.
-[Browser fixture tooling](../../test/browser/README.md) is for development.

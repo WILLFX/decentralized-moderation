@@ -23,8 +23,9 @@ or the deployed contracts.
 2. Put shared parsing and protocol calculations in `swarm-core`, browser work in
    `swarm-browser`, and custody/state transitions in the contracts. Keep secrets
    outside public request history.
-3. Run the checks relevant to the change. Run the repository check before proposing
-   a complete release change. Use synthetic data in fixtures and test files.
+3. Build the affected components and review their behavior and artifacts. The
+   first-party test suite is maintained separately; request it from the maintainer
+   when behavioral verification is needed.
 4. Open a pull request with a clear description, reproduction or example, and the
    commands you ran. Identify protocol or profile compatibility changes explicitly.
 

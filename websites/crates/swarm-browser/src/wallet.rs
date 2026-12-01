@@ -221,31 +221,3 @@ async fn send(chain: u64, from: &str, to: &str, data: &str, nonce: Option<u64>) 
     check_hex(&hash, 32, true)?;
     Ok(hash.to_ascii_lowercase())
 }
-#[cfg(test)]
-mod transaction_tests {
-    use super::*;
-    #[test]
-    fn durable_nonce_is_in_the_wallet_envelope_and_cannot_change_value_or_recipient_checks() {
-        let from = format!("0x{}", "11".repeat(20));
-        let to = format!("0x{}", "22".repeat(20));
-        let tx = transaction(10200, &from, &to, "0x12345678", Some(u64::MAX)).unwrap();
-        assert_eq!(tx["nonce"], "0xffffffffffffffff");
-        assert_eq!(tx["from"], from);
-        assert_eq!(tx["to"], to);
-        assert_eq!(tx["value"], "0x0");
-        assert_eq!(tx["chainId"], "0x27d8");
-        assert!(transaction(10200, &from, &to, "0x12345678", None)
-            .unwrap()
-            .get("nonce")
-            .is_none());
-        assert!(transaction(
-            10200,
-            &from,
-            &format!("0x{}", "00".repeat(20)),
-            "0x12345678",
-            Some(9)
-        )
-        .is_err());
-        assert!(transaction(10200, &from, &to, "0x123", Some(9)).is_err());
-    }
-}

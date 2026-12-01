@@ -274,37 +274,3 @@ pub(super) fn help(code: &str) -> String {
     };
     format!("{text}\nDetails: {code}")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn inspected() -> ContentState {
-        ContentState {
-            checked: Some(("current".into(), vec![1])),
-            viewed: Some("view".into()),
-            mismatch: false,
-        }
-    }
-    #[test]
-    fn same_reference_upload_mismatch_revokes_prior_inspection() {
-        let mut state = inspected();
-        assert!(state.failed_upload("UPLOAD_CONTENT_MISMATCH", "current", Some("current")));
-        assert!(state.mismatch);
-        assert!(state.checked.is_none());
-        assert!(state.viewed.is_none());
-    }
-    #[test]
-    fn unrelated_or_uncertain_upload_failure_keeps_current_content() {
-        for (code, expected, current) in [
-            ("UPLOAD_CONTENT_MISMATCH", "different", Some("current")),
-            ("RESOURCE_READ_FAILED", "current", Some("current")),
-            ("UPLOAD_CONTENT_MISMATCH", "current", None),
-        ] {
-            let mut state = inspected();
-            assert!(!state.failed_upload(code, expected, current));
-            assert!(!state.mismatch);
-            assert!(state.checked.is_some());
-            assert!(state.viewed.is_some());
-        }
-    }
-}

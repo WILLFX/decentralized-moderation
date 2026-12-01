@@ -357,6 +357,3 @@ pub(super) async fn check(a: &Rc<RefCell<App>>) -> Result<ReceiptOutcome> {
         message,
     })
 }
-#[cfg(test)]
-#[path = "recovery_tests.rs"]
-mod tests;

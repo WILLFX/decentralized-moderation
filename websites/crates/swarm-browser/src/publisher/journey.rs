@@ -577,21 +577,3 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
     render(a);
     Ok(())
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn only_known_workspace_names_are_accepted() {
-        assert_eq!(View::parse("review"), Some(View::Review));
-        assert!(View::parse("submit").is_none());
-        assert!(View::parse("javascript:send").is_none());
-    }
-    #[test]
-    fn editing_is_the_default_without_restoring_transaction_readiness() {
-        let s = State::default();
-        assert_eq!(s.view, View::Editor);
-        assert!(!s.readiness.approve);
-        assert!(!s.readiness.submit);
-        assert!(s.publication.is_none());
-    }
-}

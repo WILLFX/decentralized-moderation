@@ -44,8 +44,7 @@ Follow the [tool setup](../BUILD_AND_TEST.md), then run:
 bash websites/scripts/build.sh publisher
 ```
 
-Use `moderator`, `search`, or omit the argument for all three. After its checks
-pass, the build updates both `websites/apps/<role>/static/` and `docs/sites/<role>/`.
+Use `moderator`, `search`, or omit the argument for all three. After packaging succeeds, the build updates both `websites/apps/<role>/static/` and `docs/sites/<role>/`.
 The former is ignored build output; the latter is the Git-visible snapshot to
 include when committing an updated website build. Do not edit generated files.
 Rebuilding does not upload to Swarm or change the published release references.

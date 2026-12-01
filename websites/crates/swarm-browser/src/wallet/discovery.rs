@@ -335,34 +335,3 @@ pub(crate) fn provider() -> Result<JsValue> {
             .ok_or("WALLET_SELECTION_REQUIRED")
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn multiple_wallets_need_a_choice_and_discovery_never_overrides_selection() {
-        assert_eq!(preferred(None, &[]), None);
-        assert_eq!(preferred(None, &[1]), Some(1));
-        assert_eq!(preferred(None, &[1, 2]), None);
-        assert_eq!(preferred(Some(2), &[1, 2, 3]), Some(2));
-        assert_eq!(preferred(Some(9), &[1, 2]), None);
-    }
-    #[test]
-    fn discovery_metadata_is_bounded_text_and_uuids_are_v4() {
-        assert!(valid_uuid("11111111-1111-4111-8111-111111111111"));
-        assert_eq!(
-            canonical_uuid("AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"),
-            Some("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into())
-        );
-        for bad in [
-            "",
-            "11111111-1111-1111-8111-111111111111",
-            "11111111-1111-4111-7111-111111111111",
-            "<script>",
-        ] {
-            assert!(!valid_uuid(bad));
-        }
-        assert_eq!(label("  Name\n\u{202e}  "), "Name");
-        assert_eq!(label(&"é".repeat(100)).chars().count(), 80);
-    }
-}

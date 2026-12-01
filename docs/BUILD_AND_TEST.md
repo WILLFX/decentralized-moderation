@@ -1,4 +1,4 @@
-# Build and test
+# Build
 
 These commands are for contributors and operators building a website package.
 To serve or upload an existing build without compiling, use the checked-in
@@ -25,12 +25,13 @@ From the repository root:
 ```sh
 git submodule update --init --recursive
 (cd websites && bash scripts/bootstrap.sh)
-bash scripts/check.sh
+forge build --root contracts --use 0.8.28
+bash websites/scripts/build.sh
 ```
 
-Run bootstrap only when those tools are absent. The repository check compiles
-contracts and Rust, runs the configured checks and builds the three websites.
-It does not sign transactions, start a public deployment or upload collections.
+Run bootstrap only when those tools are absent. These commands compile
+the contracts and build the three websites.
+They do not sign transactions, start a public deployment or upload collections.
 
 For a focused website build:
 
@@ -43,7 +44,7 @@ bash websites/scripts/build.sh search
 Omit the role to build all three. Each public output is a standalone folder at
 `websites/apps/<role>/static/`, containing the page, generated JavaScript wrapper
 and gzip Wasm file. Packaging inlines the CSS and bootstrap source. Git ignores
-this intermediate output. After checks pass, the build also updates the complete
+this intermediate output. After packaging succeeds, the build also updates the complete
 Git-visible package at `docs/sites/<role>/`. After building Publisher, serve its output with:
 
 ```sh
@@ -56,19 +57,7 @@ Open `http://localhost:8080/`. The generated file layout is described in the
 absolute `CARGO_TARGET_DIR` can reuse a local cache. Neither variable requires a
 particular computer or drive.
 
-## Work on individual components
-
-```sh
-(cd contracts && forge test --use 0.8.28)
-(cd websites && cargo +1.96.0 test --workspace --features swarm-browser/browser-check --locked)
-python3 -m unittest discover -s tools -p test_publisher_setup.py -v
-node --test websites/test/browser/provider.test.mjs
-```
-
-Use [browser fixtures](../websites/test/browser/README.md) for prepared interface
-states. They serve built applications with isolated synthetic providers. Use test
-accounts and synthetic recovery files in development; do not add personal files
-to fixtures.
+## Native checkpoint tool
 
 The native checkpoint processor is built separately:
 

@@ -472,38 +472,3 @@ impl VoteVault {
         Ok(backup.votes.len())
     }
 }
-
-/// Synthetic interoperability harness only. Production builds omit this API.
-#[cfg(feature = "interop-tests")]
-#[wasm_bindgen::prelude::wasm_bindgen]
-pub async fn encrypt_recovery_for_test(
-    payload_json: &str,
-    password: &str,
-) -> Result<String, JsValue> {
-    let payload = Payload::parse(payload_json.as_bytes()).map_err(|e| JsValue::from_str(e.0))?;
-    let kdf = Kdf {
-        name: "PBKDF2".into(),
-        hash: "SHA-256".into(),
-        iterations: recovery::ITERATIONS,
-        salt: hex::encode(random_bytes(16).map_err(JsValue::from_str)?),
-    };
-    let key = derive(password, &kdf).await.map_err(JsValue::from_str)?;
-    encrypt(&payload, &key, &kdf)
-        .await
-        .map_err(JsValue::from_str)
-}
-
-/// Uses exactly the same decryption and record validation as production imports.
-#[cfg(feature = "interop-tests")]
-#[wasm_bindgen::prelude::wasm_bindgen]
-pub async fn decrypt_recovery_for_test(
-    envelope_json: &str,
-    password: &str,
-) -> Result<String, JsValue> {
-    let envelope = Envelope::parse(envelope_json).map_err(|e| JsValue::from_str(e.0))?;
-    let key = derive(password, &envelope.kdf)
-        .await
-        .map_err(JsValue::from_str)?;
-    let payload = decrypt(&envelope, &key).await.map_err(JsValue::from_str)?;
-    serde_json::to_string(&payload).map_err(|_| JsValue::from_str("INVALID_BACKUP"))
-}

@@ -7,8 +7,7 @@ committee 1 and one in committee 2 is not two committees."*
 It turned out to be load-bearing rather than tidy-up. With `A/N`, a unanimous
 tally decides with certainty; three commits start the clock and are explicitly
 not a quorum; nothing requires committee B to hold anybody. So three identities
-that are the only committers take a case with probability 1 —
-`contracts/test/ThreeVote.t.sol` pins that at 40 of 40.
+that are the only committers take a case with probability 1 under this historical model.
 
 A floor closes it. This prices the floor: what it costs in cases that cannot
 resolve, against what it buys in identities an attacker must own.

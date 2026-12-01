@@ -187,35 +187,3 @@ pub(crate) fn quantity(raw: &str) -> Result<u64> {
     }
     u64::from_str_radix(s, 16).map_err(|_| "INVALID_RPC_QUANTITY")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn block_parser_preserves_numeric_fields_and_normalizes_only_hash_case() {
-        let hash = format!("0x{}", "AB".repeat(32));
-        let raw =
-            json!({"hash":hash,"number":"0xA","timestamp":"0xffffffffffffffff","unused":true});
-        let block = parse_block(&raw).unwrap();
-        assert_eq!(block.hash, hash.to_ascii_lowercase());
-        assert_eq!(block.number, 10);
-        assert_eq!(block.timestamp, u64::MAX);
-    }
-    #[test]
-    fn block_parser_keeps_hash_number_timestamp_validation_order() {
-        // Repair one field at a time: later failures must not mask earlier ones.
-        let mut raw = json!({"hash":null,"number":"0x00","timestamp":null});
-        assert_eq!(parse_block(&raw), Err("INVALID_RPC_RESULT"));
-        raw["hash"] = json!("0x01");
-        assert_eq!(parse_block(&raw), Err("INVALID_BLOCK_HASH"));
-        raw["hash"] = json!(format!("0x{}", "00".repeat(32)));
-        assert_eq!(parse_block(&raw), Err("INVALID_BLOCK_HASH"));
-        raw["hash"] = json!(format!("0x{}", "ab".repeat(32)));
-        assert_eq!(parse_block(&raw), Err("INVALID_RPC_QUANTITY"));
-        raw["number"] = json!("0x1");
-        assert_eq!(parse_block(&raw), Err("INVALID_RPC_RESULT"));
-        raw["timestamp"] = json!("0x02");
-        assert_eq!(parse_block(&raw), Err("INVALID_RPC_QUANTITY"));
-    }
-}

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/swarm-core", "crates/swarm-browser", "apps/moderator", "apps/publisher", "apps/search", "test/vault-wasm", "apps/checkpoint"]
+members = ["crates/swarm-core", "crates/swarm-browser", "apps/moderator", "apps/publisher", "apps/search", "apps/checkpoint"]
 resolver = "2"
 
 [profile.release]

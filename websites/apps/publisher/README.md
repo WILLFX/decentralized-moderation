@@ -28,4 +28,3 @@ actual transaction and canonical receipt before resolving a request. Archives
 retain uncertain records and exact backup requirements.
 
 Build with `bash websites/scripts/build.sh publisher` from the repository root.
-[Browser fixture tooling](../../test/browser/README.md) is for development.

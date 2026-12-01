@@ -42,7 +42,7 @@ bash websites/scripts/build.sh
 
 Bootstrap requires rustup and installs Rust 1.96.0 and wasm-bindgen 0.2.118. It is
 unnecessary when the pinned tools are already present. Use `build.sh publisher`,
-`moderator` or `search` for one role. See [build and test](../docs/BUILD_AND_TEST.md).
+`moderator` or `search` for one role. See [build instructions](../docs/BUILD_AND_TEST.md).
 
 Each interface builds into its own ignored `static/` directory:
 
@@ -59,7 +59,7 @@ It downloads the JavaScript wrapper and gzip Wasm in parallel, then decompresses
 the Wasm as the browser compiles it. Edit the role's source files, rebuild, and
 serve or upload the resulting `static/` directory.
 
-After checks pass, `build.sh` also copies each selected site's complete package to
+After packaging succeeds, `build.sh` also copies each selected site's complete package to
 `docs/sites/<role>/`. Include that Git-visible snapshot when committing an updated
 build; the intermediate `static/` folder remains ignored.
 

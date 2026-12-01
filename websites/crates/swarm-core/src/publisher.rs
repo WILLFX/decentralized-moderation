@@ -165,43 +165,6 @@ pub fn claim_key(draft: &Draft) -> Result<String> {
     );
     Ok(keccak256_hex(&raw))
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn input() -> Value {
-        serde_json::json!({"type":"article","title":"Cells","topics":[" Biology  "],"contentType":"text/plain"})
-    }
-    #[test]
-    fn author_order_and_topics() {
-        let d = create_draft(&"a".repeat(64), &input()).unwrap();
-        assert_eq!(String::from_utf8(d.bytes).unwrap(),"{\"schemaVersion\":1,\"type\":\"article\",\"title\":\"Cells\",\"topics\":[\"biology\"],\"contentType\":\"text/plain\"}");
-        assert_eq!(d.changes.len(), 1);
-    }
-    #[test]
-    fn reject_colliding_topics() {
-        let mut v = input();
-        v["topics"] = serde_json::json!(["biology", " Biology"]);
-        assert!(create_draft(&"a".repeat(64), &v).is_err());
-    }
-    #[test]
-    fn exact_fee_width() {
-        assert!(fee("340282366920938463463374607431768211456").is_err());
-        assert!(fee("340282366920938463463374607431768211455").is_ok());
-        assert!(fee("01").is_err());
-    }
-    #[test]
-    fn dynamic_submission_layout() {
-        let d = create_draft(&"a".repeat(64), &input()).unwrap();
-        let raw = encode_submit(&d, fee("1200").unwrap()).unwrap();
-        assert_eq!(&raw[138..202], Uint256::from_u64(128).abi());
-        assert_eq!(raw.len(), 10 + 6 * 64);
-        assert!(encode_approve(
-            "0x0000000000000000000000000000000000000000",
-            fee("1").unwrap()
-        )
-        .is_err());
-    }
-}
 /// Human authoring fields. Empty optional fields are omitted, as in the original publisher form.
 #[derive(Clone, Debug, Default)]
 pub struct AuthorFields {
@@ -281,68 +244,5 @@ impl AuthorFields {
             }
         }
         Ok(value)
-    }
-}
-#[cfg(test)]
-mod field_tests {
-    use super::*;
-    #[test]
-    fn authoring_reports_multiple_fields_without_changing_values() {
-        let fields = AuthorFields {
-            entry_type: "unknown".into(),
-            title: "".into(),
-            topics: vec![" Biology ".into(), "BIOLOGY".into()],
-            language: "English".into(),
-            content_type: "Text/Plain".into(),
-            ..AuthorFields::default()
-        };
-        let errors = fields.field_issues();
-        for field in ["entrytype", "title", "topics", "language", "contenttype"] {
-            assert!(errors.iter().any(|e| e.field == field), "{field}");
-        }
-        assert_eq!(fields.topics[0], " Biology ");
-        assert_eq!(fields.content_type, "Text/Plain");
-    }
-    #[test]
-    fn author_feedback_and_metadata_parser_agree_at_unicode_boundaries() {
-        let mut fields = AuthorFields {
-            entry_type: "article".into(),
-            title: "🧬".repeat(200),
-            topics: vec!["biology".into()],
-            content_type: "text/plain".into(),
-            ..AuthorFields::default()
-        };
-        assert!(fields.field_issues().is_empty());
-        create_draft(&"11".repeat(32), &fields.metadata().unwrap()).unwrap();
-        fields.title.push('x');
-        assert!(fields.field_issues().iter().any(|e| e.field == "title"));
-        assert!(create_draft(&"11".repeat(32), &fields.metadata().unwrap()).is_err());
-        fields.title = "Cells".into();
-        fields.topics = vec!["é".into(), "e\u{301}".into()];
-        assert!(fields
-            .field_issues()
-            .iter()
-            .any(|e| e.code == "DUPLICATE_TOPICS"));
-    }
-    #[test]
-    fn authoring_form_preserves_text_and_omits_empty_optional_fields() {
-        let fields = AuthorFields {
-            entry_type: "article".into(),
-            title: " Cells and DNA ".into(),
-            topics: vec![" Biology ".into()],
-            content_type: "text/plain".into(),
-            description: "Line one\nLine two".into(),
-            ..AuthorFields::default()
-        };
-        let v = fields.metadata().unwrap();
-        assert_eq!(v["title"], " Cells and DNA ");
-        assert_eq!(v["description"], "Line one\nLine two");
-        assert!(v.get("language").is_none());
-        assert!(v.get("source").is_none());
-        let draft = create_draft(&"aa".repeat(32), &v).unwrap();
-        assert_eq!(draft.topic_keys, vec![crate::keccak256_hex(b"biology")]);
-        assert!(String::from_utf8(draft.bytes)
-            .unwrap()
-            .contains("Line one\\nLine two"));
     }
 }

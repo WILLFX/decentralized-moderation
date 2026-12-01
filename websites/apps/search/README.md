@@ -44,4 +44,3 @@ Limits are 256 category nodes, 1,024 edges, 5 selected terms, 16 queried topics,
 produce a content-opening action.
 
 Build with `bash websites/scripts/build.sh search` from the repository root.
-[Browser fixture tooling](../../test/browser/README.md) is for development.

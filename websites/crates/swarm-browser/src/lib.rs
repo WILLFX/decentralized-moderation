@@ -13,13 +13,11 @@ mod coordination;
 mod transport;
 #[cfg(any(target_arch = "wasm32", feature = "browser-check"))]
 mod wallet;
-#[cfg(all(target_arch = "wasm32", feature = "interop-tests"))]
-pub use moderator::vault::{decrypt_recovery_for_test, encrypt_recovery_for_test};
 
 #[cfg(any(target_arch = "wasm32", feature = "browser-check"))]
 pub use moderator::start;
 
-// Native builds run state tests without pretending browser APIs are available.
+// Native builds do not start browser APIs.
 #[cfg(not(any(target_arch = "wasm32", feature = "browser-check")))]
 pub fn start() -> Result<(), wasm_bindgen::JsValue> {
     Ok(())
@@ -42,13 +40,6 @@ pub use search::start_search;
 pub fn start_search() -> Result<(), wasm_bindgen::JsValue> {
     Ok(())
 }
-
-// Test harness access only; public website builds omit this export.
-#[cfg(all(
-    feature = "interop-tests",
-    any(target_arch = "wasm32", feature = "browser-check")
-))]
-pub use moderator::vault::VoteVault;
 
 #[cfg(any(target_arch = "wasm32", feature = "browser-check"))]
 mod versioning;

@@ -132,8 +132,9 @@ fresh block. An unknown version requires an updated trusted profile; the client
 does not silently follow it. Single-version profiles retain their existing path.
 
 Read `active`, `registration`, `openRemoval` and `removed` from the authority and
-`originOf` from the persistent index. The inherited single-version `moderation`,
-`openRemovalOf` and `removed` views are not authoritative cross-version state.
+`originOf` from the persistent index. The `openRemovalOf` and `removed` convenience
+views on a moderation contract concern targets in that contract; use the authority
+with the target moderation address and case ID for cross-version state.
 These source changes do not update the published websites or their release profiles.
 
 This is a new registry family. Existing one-time links are not mutable and no

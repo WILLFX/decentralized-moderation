@@ -9,7 +9,7 @@ compiler or repository checkout.
 ## Tools
 
 Use Linux or Ubuntu WSL with Git, Foundry/Anvil 1.7.1, Solidity 0.8.28, Python 3,
-Node.js 18 or later, and Rust installed through rustup. The website toolchain is
+Node.js 24.18.0 (bundled zlib `1.3.1-e00f703`), and Rust installed through rustup. The website toolchain is
 Rust 1.96.0 with wasm-bindgen 0.2.118. Dependencies are pinned in the repository's
 lockfile and Git submodules.
 
@@ -17,6 +17,12 @@ Provision Solidity 0.8.28 locally before building: `contracts/foundry.toml` sele
 that compiler and offline operation. The Rust bootstrap installs its specified
 toolchain and bindings CLI. Node scripts use built-in modules; there is no npm
 install step for this repository's packaging tools.
+
+Release builds check the bindings CLI and compression-tool versions and remap
+checkout, Cargo cache, Rust toolchain and build-output paths to fixed names in
+compiled artifacts. Unset custom `RUSTFLAGS` and `CARGO_ENCODED_RUSTFLAGS` before
+running the build. Use the committed lockfile and source revision when comparing
+builds; remapping does not make different source revisions produce identical bytes.
 
 ## First build
 

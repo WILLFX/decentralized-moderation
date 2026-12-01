@@ -36,11 +36,13 @@ Deployed versions remain identified by their release manifests and source revisi
 | `websites/crates/swarm-browser` | Browser views, requests, wallet connection and storage |
 | `websites/apps/checkpoint` | Native local-chain checkpoint processor |
 | `tools` | Packaging, upload and local infrastructure support |
-| `simulation`, `measurement/prior` | Mathematical models and optional analysis tools |
+| `measurement/prior` | Optional analysis of recorded judgments |
 
 Rust compiles to WebAssembly (Wasm), executable browser code. Generated JavaScript
 loads its bindings. Node scripts support development and packaging; they do not
 implement the participant workflows.
+
+Historical simulation models and their findings are archived separately.
 
 ## Public data and private work
 

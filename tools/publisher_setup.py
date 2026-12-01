@@ -7,7 +7,7 @@ import re
 import sys
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "simulation"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from keccak import keccak256
 
 LIMIT = 64 * 1024

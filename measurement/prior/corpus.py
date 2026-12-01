@@ -4,7 +4,7 @@ The corpus must look like the submission stream, not like a benchmark. Three
 properties matter and the third is the one benchmarks usually get wrong:
 
 1.  **Ground truth exists and is independent of the classifiers.** Labelled by
-    people, against the same one-line guidelines, with disagreements resolved
+    people, against the same complete guideline document, with disagreements resolved
     and recorded rather than dropped.
 2.  **The mix reflects real submissions.** the archived floor-model findings show
     the design's behaviour is dominated by `prior`, and `prior` is not one

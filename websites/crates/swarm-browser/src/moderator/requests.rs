@@ -12,6 +12,7 @@ const LIMIT: usize = 2000;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Request {
+    // v1: nonce is the pre-send estimate. v2: verified against the saved hash.
     version: u8,
     pub chain: u64,
     pub contract: String,
@@ -45,7 +46,8 @@ fn digest(data: &str) -> Result<String> {
 }
 impl Request {
     fn validate(&self, p: &ModeratorProfile, voter: &str) -> Result<()> {
-        if self.version != 1
+        if ![1, 2].contains(&self.version)
+            || (self.version == 2 && (self.hash.is_none() || self.rejected || self.not_sent))
             || self.chain != p.deployment.chain_id
             || !self
                 .contract
@@ -113,7 +115,7 @@ impl Request {
                 .hash
                 .as_ref()
                 .is_some_and(|v| !v.eq_ignore_ascii_case(hash))
-            || self.hash.is_none()
+            || (self.hash.is_none() || self.version == 2)
                 && quantity(tx["nonce"].as_str().ok_or("REQUEST_TRANSACTION_MISMATCH")?)?
                     != self.nonce
         {
@@ -134,6 +136,17 @@ impl Request {
             && tx["input"].as_str().and_then(|v| digest(v).ok()).as_deref()
                 == Some(self.digest.as_str())
     }
+    fn observed_nonce(&self, tx: &Value) -> Result<u64> {
+        let hash = self.hash.as_deref().ok_or("REQUEST_ORIGINAL_UNAVAILABLE")?;
+        if !self.exact_intent(tx, hash) {
+            return Err("REQUEST_TRANSACTION_MISMATCH");
+        }
+        let nonce = quantity(tx["nonce"].as_str().ok_or("REQUEST_TRANSACTION_MISMATCH")?)?;
+        if self.version == 2 && self.nonce != nonce {
+            return Err("REQUEST_TRANSACTION_MISMATCH");
+        }
+        Ok(nonce)
+    }
     /// Replacement proof keeps the wallet-returned hash as the original identity.
     /// A hashless request can only use its locally observed nonce and start block.
     fn replacement(
@@ -145,15 +158,12 @@ impl Request {
         anchor: &str,
     ) -> Result<bool> {
         let nonce = match &self.hash {
+            Some(_) if self.version == 2 => self.nonce,
             Some(saved) => {
                 let old = original
                     .filter(|v| self.exact_intent(v, saved))
                     .ok_or("REQUEST_ORIGINAL_UNAVAILABLE")?;
-                quantity(
-                    old["nonce"]
-                        .as_str()
-                        .ok_or("REQUEST_TRANSACTION_MISMATCH")?,
-                )?
+                self.observed_nonce(old)?
             }
             None => self.nonce,
         };
@@ -331,6 +341,42 @@ pub(crate) fn sent(p: &ModeratorProfile, voter: &str, index: usize, hash: &str) 
     row.hash = Some(hash.into());
     save(p, voter, &rows)
 }
+/// Best-effort after broadcast; also retried by explicit receipt checks.
+/// A null lookup never authorizes clearing a request or substituting its estimate.
+pub(crate) async fn observe(p: &ModeratorProfile, hash: &str) -> Result<()> {
+    let chain = rpc(p, "eth_chainId", json!([])).await?;
+    if quantity(chain.as_str().ok_or("INVALID_RPC_RESULT")?)? != p.deployment.chain_id {
+        return Err("SOURCE_CHAIN_CHANGED");
+    }
+    let tx = rpc(p, "eth_getTransactionByHash", json!([hash])).await?;
+    if tx.is_null() {
+        return Ok(());
+    }
+    let voter = tx["from"].as_str().ok_or("INVALID_RPC_RESULT")?;
+    if !hex(voter, 20) {
+        return Err("INVALID_RPC_RESULT");
+    }
+    let mut rows = load(p, voter)?;
+    let Some(row) = rows.iter_mut().find(|r| {
+        !r.settled
+            && r.hash
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case(hash))
+    }) else {
+        return Ok(());
+    };
+    let nonce = row.observed_nonce(&tx)?;
+    let chain = rpc(p, "eth_chainId", json!([])).await?;
+    if quantity(chain.as_str().ok_or("INVALID_RPC_RESULT")?)? != p.deployment.chain_id {
+        return Err("SOURCE_CHAIN_CHANGED");
+    }
+    if row.version == 1 {
+        row.nonce = nonce;
+        row.version = 2;
+        save(p, voter, &rows)?;
+    }
+    Ok(())
+}
 /// A hash supplied by the user is a hint, never authority to clear an unknown send.
 pub(crate) async fn reconcile(
     p: &ModeratorProfile,
@@ -356,19 +402,26 @@ pub(crate) async fn reconcile(
     };
     let block = quantity(receipt["blockNumber"].as_str().ok_or("INVALID_RECEIPT")?)?;
     let anchor = receipt["blockHash"].as_str().ok_or("INVALID_RECEIPT")?;
+    let mut observed_nonce = None;
     let cancelled = if rows[index]
         .hash
         .as_ref()
         .is_some_and(|v| v.eq_ignore_ascii_case(hash))
     {
         rows[index].matches(&tx, hash, block, anchor)?;
+        observed_nonce = Some(rows[index].observed_nonce(&tx)?);
         false
     } else {
         let original = match &rows[index].hash {
+            Some(_) if rows[index].version == 2 => None,
             Some(saved) => Some(rpc(p, "eth_getTransactionByHash", json!([saved])).await?),
             None => None,
         };
-        rows[index].replacement(original.as_ref(), &tx, hash, block, anchor)?
+        let cancelled = rows[index].replacement(original.as_ref(), &tx, hash, block, anchor)?;
+        if let Some(original) = original.as_ref() {
+            observed_nonce = Some(rows[index].observed_nonce(original)?);
+        }
+        cancelled
     };
     let finalized = rpc(p, "eth_getBlockByNumber", json!(["finalized", false])).await?;
     let final_height = quantity(
@@ -391,7 +444,14 @@ pub(crate) async fn reconcile(
         p.deployment.chain_id,
         &chain,
     )?;
+    if let Some(nonce) = observed_nonce {
+        rows[index].nonce = nonce;
+        rows[index].version = 2;
+    }
     if final_height < block {
+        if observed_nonce.is_some() {
+            save(p, voter, &rows)?;
+        }
         return Err("REQUEST_WAIT_FINALITY");
     }
     rows[index].resolved_hash = Some(hash.into());

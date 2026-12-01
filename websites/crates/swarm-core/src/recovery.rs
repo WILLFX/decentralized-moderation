@@ -158,14 +158,38 @@ impl Payload {
         if !next.archived_votes.is_empty() {
             next.version = 2;
         }
-        Self::parse(&serde_json::to_vec(&next).map_err(|_| CoreError("INVALID_BACKUP"))?)
+        let raw = serde_json::to_vec(&next).map_err(|_| CoreError("INVALID_BACKUP"))?;
+        if next.votes == self.votes && next.archived_votes == self.archived_votes {
+            Self::parse_recovery(&raw)
+        } else {
+            Self::parse(&raw)
+        }
     }
     pub fn parse(raw: &[u8]) -> Result<Self> {
+        Self::parse_bounded(raw, false)
+    }
+    /// Read vaults written by the old active-only capacity check without dropping
+    /// secrets. A supported archive-only import could contain 512 retained
+    /// records, and the old writer could then fill 512 active slots. This read
+    /// allowance does not permit growing or changing an oversized vault.
+    pub fn parse_recovery(raw: &[u8]) -> Result<Self> {
+        Self::parse_bounded(raw, true)
+    }
+    fn parse_bounded(raw: &[u8], recover_old_overflow: bool) -> Result<Self> {
         let mut p: Self = serde_json::from_slice(raw).map_err(|_| CoreError("INVALID_BACKUP"))?;
+        let limit = if recover_old_overflow
+            && p.version == 2
+            && p.votes.len() <= MAX_RECORDS
+            && p.archived_votes.len() <= MAX_RECORDS
+        {
+            MAX_RECORDS * 2
+        } else {
+            MAX_RECORDS
+        };
         if ![1, 2].contains(&p.version)
             || p.version == 1 && !p.archived_votes.is_empty()
-            || p.votes.len() + p.archived_votes.len() > MAX_RECORDS
-            || p.backed_up.len() > MAX_RECORDS
+            || p.votes.len() + p.archived_votes.len() > limit
+            || p.backed_up.len() > limit
         {
             return Err(CoreError("INVALID_BACKUP"));
         }

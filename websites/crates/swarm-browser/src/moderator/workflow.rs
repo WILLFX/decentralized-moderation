@@ -48,6 +48,12 @@ impl Session {
         self.current()?;
         Ok(e)
     }
+    async fn read_reveal_pair(&self, id: Uint256) -> Result<(CaseEvidence, CaseEvidence)> {
+        self.current()?;
+        let pair = evidence::read_reveal_pair(&self.profile, &self.voter, id).await?;
+        self.current()?;
+        Ok(pair)
+    }
     fn record(&self, v: &VoteRecord) -> Result<Uint256> {
         let value = v.clone().normalized().map_err(|e| e.0)?;
         if value.chain_id != self.profile.deployment.chain_id.to_string()
@@ -192,15 +198,14 @@ impl Session {
         self.record(&record)?;
         Ok(record)
     }
-    async fn reveal_ready(&self, v: &VoteRecord) -> Result<()> {
+    async fn reveal_ready(&self, v: &VoteRecord) -> Result<CaseEvidence> {
         let id = self.record(v)?;
         let clock = web_sys::window()
             .ok_or("CLOCK_INVALID")?
             .performance()
             .ok_or("CLOCK_INVALID")?;
         let start = clock.now();
-        let finalized = self.read(id, "finalized").await?;
-        let latest = self.read(id, "latest").await?;
+        let (finalized, latest) = self.read_reveal_pair(id).await?;
         let end = clock.now();
         let wall = Date::now();
         if !start.is_finite()
@@ -230,21 +235,20 @@ impl Session {
         if !guard.ready {
             return Err(guard.reason);
         }
-        self.current()
+        self.current()?;
+        Ok(latest)
     }
     /// Advisory read only. Sending a reveal still repeats the full guard.
     pub async fn check_reveal(&self, id: Uint256) -> Result<RevealReport> {
-        let evidence = self.read(id, "latest").await?;
-        let record = self.saved_for(&evidence)?;
-        self.stored(&record, false)?;
         // Collect display evidence separately: the disclosure guard above stays unchanged.
         let clock = web_sys::window()
             .ok_or("CLOCK_INVALID")?
             .performance()
             .ok_or("CLOCK_INVALID")?;
         let start = clock.now();
-        let finalized = self.read(id, "finalized").await?;
-        let latest = self.read(id, "latest").await?;
+        let (finalized, latest) = self.read_reveal_pair(id).await?;
+        let record = self.saved_for(&latest)?;
+        self.stored(&record, false)?;
         let end = clock.now();
         let wall = Date::now();
         if !start.is_finite()
@@ -330,8 +334,7 @@ impl Session {
         self.vault.seal_choice(&v);
         // Strong guard first, then intent preparation, then a SECOND guard after
         // wallet reads and immediately before disclosing calldata to the wallet.
-        self.reveal_ready(&v).await?;
-        let current = self.read(id, "latest").await?;
+        let current = self.reveal_ready(&v).await?;
         let input = ActionInput {
             action: Action::Reveal,
             case_id: id,
@@ -365,7 +368,7 @@ impl Session {
         if let Err(error) = self
             .reveal_ready(&v)
             .await
-            .and_then(|()| self.stored(&v, false))
+            .and_then(|_| self.stored(&v, false))
         {
             crate::moderator::requests::not_sent(&self.profile, &self.voter, request)?;
             return Err(error);
@@ -525,9 +528,16 @@ impl Session {
             "chainId":self.profile.deployment.chain_id.to_string(),"contract":self.profile.deployment.moderation.address,
             "voter":self.voter,"at":Date::now()});
         let saved = save_public_transaction(item);
+        // Both hash records are durable before any optional RPC observation.
+        // This runs after wallet disclosure, never between the reveal guard and send.
+        let observed = if journal_saved.is_ok() {
+            crate::moderator::requests::observe(&self.profile, &hash).await
+        } else {
+            Ok(())
+        };
         let warning = if !(self.active)() {
             Some("CONTEXT_CHANGED_AFTER_SEND")
-        } else if journal_saved.is_err() || saved.is_err() {
+        } else if journal_saved.is_err() || saved.is_err() || observed.is_err() {
             Some("TRANSACTION_HISTORY_NOT_SAVED")
         } else {
             None
@@ -648,6 +658,7 @@ pub(crate) async fn receipt(profile: &ModeratorProfile, hash: &str) -> Result<Re
     {
         return Err("SOURCE_CHAIN_CHANGED");
     }
+    crate::moderator::requests::observe(profile, hash).await?;
     let raw = rpc(profile, "eth_getTransactionReceipt", json!([hash])).await?;
     if raw.is_null() {
         check_receipt_chain(

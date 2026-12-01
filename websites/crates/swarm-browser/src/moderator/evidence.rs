@@ -99,6 +99,15 @@ async fn begin(profile: &ModeratorProfile, tag: &str) -> Result<Context> {
     begin_for(profile, tag, ReadPurpose::Evidence).await
 }
 async fn begin_for(profile: &ModeratorProfile, tag: &str, purpose: ReadPurpose) -> Result<Context> {
+    let ctx = select_context(profile, tag, purpose).await?;
+    verify_context(profile, &ctx).await?;
+    Ok(ctx)
+}
+async fn select_context(
+    profile: &ModeratorProfile,
+    tag: &str,
+    purpose: ReadPurpose,
+) -> Result<Context> {
     if !["latest", "finalized"].contains(&tag) {
         return Err("INVALID_BLOCK_TAG");
     }
@@ -127,15 +136,17 @@ async fn begin_for(profile: &ModeratorProfile, tag: &str, purpose: ReadPurpose) 
         tag: tag.into(),
         purpose,
     };
+    Ok(ctx)
+}
+async fn verify_context(profile: &ModeratorProfile, ctx: &Context) -> Result<()> {
     crate::versioning::verify_deployment(
         &profile.deployment,
         &ctx.pin,
         |method, args| rpc(profile, method, args),
         None,
-        |error, setup_error| purpose.error(error, setup_error),
+        |error, setup_error| ctx.purpose.error(error, setup_error),
     )
-    .await?;
-    Ok(ctx)
+    .await
 }
 async fn finish(profile: &ModeratorProfile, ctx: &Context) -> Result<()> {
     let number = match ctx.purpose {
@@ -180,26 +191,26 @@ async fn moderator_at(
 ) -> Result<(StakeInfo, ModeratorFunds)> {
     let addr = address_word(voter)?;
     let d = &profile.deployment;
-    let moderator =
-        decode_stake(&view(profile, ctx, &d.stakes.address, "infoOf(address)", &addr).await?)
-            .map_err(|e| e.0)?;
-    let stake_amount =
-        Uint256::hex(&view(profile, ctx, &d.stakes.address, "stakeAmount()", "").await?)
-            .map_err(|e| e.0)?;
-    let balance =
-        Uint256::hex(&view(profile, ctx, &d.token.address, "balanceOf(address)", &addr).await?)
-            .map_err(|e| e.0)?;
-    let allowance = Uint256::hex(
-        &view(
+    let allowance_args = format!("{addr}{}", address_word(&d.stakes.address)?);
+    let mut reads = futures_util::future::join_all([
+        view(profile, ctx, &d.stakes.address, "infoOf(address)", &addr),
+        view(profile, ctx, &d.stakes.address, "stakeAmount()", ""),
+        view(profile, ctx, &d.token.address, "balanceOf(address)", &addr),
+        view(
             profile,
             ctx,
             &d.token.address,
             "allowance(address,address)",
-            &format!("{addr}{}", address_word(&d.stakes.address)?),
-        )
-        .await?,
-    )
-    .map_err(|e| e.0)?;
+            &allowance_args,
+        ),
+    ])
+    .await
+    .into_iter();
+    // Validate in the original order; all reads use the same canonical block pin.
+    let moderator = decode_stake(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    let stake_amount = Uint256::hex(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    let balance = Uint256::hex(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    let allowance = Uint256::hex(&reads.next().unwrap()?).map_err(|e| e.0)?;
     Ok((
         moderator,
         ModeratorFunds {
@@ -222,32 +233,26 @@ async fn case_at(
     }
     let target = &profile.deployment.moderation.address;
     let args = id.abi();
-    let case = decode_case(&view(profile, ctx, target, "caseInfo(uint256)", &args).await?)
-        .map_err(|e| e.0)?;
+    let voter_args = format!("{args}{}", address_word(voter)?);
+    let mut reads = futures_util::future::join_all([
+        view(profile, ctx, target, "caseInfo(uint256)", &args),
+        view(profile, ctx, target, "voteOf(uint256,address)", &voter_args),
+        view(profile, ctx, target, "pairScheduleOf(uint256)", &args),
+        view(profile, ctx, target, "topicsOf(uint256)", &args),
+        view(profile, ctx, target, "refundOwed(uint256)", &args),
+    ])
+    .await
+    .into_iter();
+    let case = decode_case(&reads.next().unwrap()?).map_err(|e| e.0)?;
     let target_moderation = crate::versioning::case(profile, &ctx.pin, id, &case).await?;
-    let vote = decode_vote(
-        &view(
-            profile,
-            ctx,
-            target,
-            "voteOf(uint256,address)",
-            &format!("{args}{}", address_word(voter)?),
-        )
-        .await?,
-    )
-    .map_err(|e| e.0)?;
-    let schedule =
-        decode_schedule(&view(profile, ctx, target, "pairScheduleOf(uint256)", &args).await?)
-            .map_err(|e| e.0)?;
-    let all_topics = decode_topics(&view(profile, ctx, target, "topicsOf(uint256)", &args).await?)
-        .map_err(|e| e.0)?;
+    let vote = decode_vote(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    let schedule = decode_schedule(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    let all_topics = decode_topics(&reads.next().unwrap()?).map_err(|e| e.0)?;
     if !(1..=5).contains(&case.topic_count) {
         return Err("INVALID_CASE_TOPICS");
     }
     let topics = all_topics[..case.topic_count as usize].to_vec();
-    let refund_owed =
-        Uint256::hex(&view(profile, ctx, target, "refundOwed(uint256)", &args).await?)
-            .map_err(|e| e.0)?;
+    let refund_owed = Uint256::hex(&reads.next().unwrap()?).map_err(|e| e.0)?;
     // Never add a capability/history read to the successful reveal path.
     let outcome_recovery = if case.outcome_seed_block != 0 && [3, 5, 6].contains(&case.phase) {
         view(profile, ctx, target, "outcomeRecoveryOf(uint256)", &args)
@@ -313,11 +318,37 @@ pub(crate) async fn read_case(
     tag: &str,
 ) -> Result<CaseEvidence> {
     address_word(voter)?;
-    let ctx = begin(profile, tag).await?;
-    let (m, f) = moderator_at(profile, &ctx, voter).await?;
-    let result = case_at(profile, &ctx, voter, id, m, f).await?;
-    finish(profile, &ctx).await?;
+    let ctx = select_context(profile, tag, ReadPurpose::Evidence).await?;
+    read_case_at(profile, voter, id, &ctx).await
+}
+async fn read_case_at(
+    profile: &ModeratorProfile,
+    voter: &str,
+    id: Uint256,
+    ctx: &Context,
+) -> Result<CaseEvidence> {
+    verify_context(profile, ctx).await?;
+    let (m, f) = moderator_at(profile, ctx, voter).await?;
+    let result = case_at(profile, ctx, voter, id, m, f).await?;
+    finish(profile, ctx).await?;
     Ok(result)
+}
+pub(crate) async fn read_reveal_pair(
+    profile: &ModeratorProfile,
+    voter: &str,
+    id: Uint256,
+) -> Result<(CaseEvidence, CaseEvidence)> {
+    address_word(voter)?;
+    // Select headers in order so a delayed finalized lookup cannot overtake
+    // an earlier latest sample. Verification/body reads remain concurrent.
+    let finalized = select_context(profile, "finalized", ReadPurpose::Evidence).await?;
+    let latest = select_context(profile, "latest", ReadPurpose::Evidence).await?;
+    let (finalized, latest) = futures_util::future::join(
+        read_case_at(profile, voter, id, &finalized),
+        read_case_at(profile, voter, id, &latest),
+    )
+    .await;
+    Ok((finalized?, latest?))
 }
 pub(crate) async fn read_moderator(
     profile: &ModeratorProfile,

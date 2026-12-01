@@ -117,8 +117,12 @@ fn algorithm(iv: JsValue) -> JsValue {
     ])
 }
 async fn encrypt(payload: &Payload, key: &JsValue, kdf: &Kdf) -> BrowserResult<String> {
+    // Exports may preserve an authenticated legacy overflow. Mutations enforce
+    // normal capacity in persist; every encrypted payload must remain readable.
+    let bytes = serde_json::to_vec(payload).map_err(err)?;
+    Payload::parse_recovery(&bytes).map_err(|e| e.0)?;
     let iv = random_bytes(12)?;
-    let raw = Uint8Array::from(serde_json::to_vec(payload).map_err(err)?.as_slice());
+    let raw = Uint8Array::from(bytes.as_slice());
     let encrypted = call(
         &subtle()?,
         "encrypt",
@@ -163,7 +167,8 @@ async fn decrypt(envelope: &Envelope, key: &JsValue) -> BrowserResult<Payload> {
         )?)
         .await?,
     );
-    let payload = Payload::parse(&raw.to_vec()).map_err(|_| "BACKUP_AUTHENTICATION_FAILED");
+    let payload =
+        Payload::parse_recovery(&raw.to_vec()).map_err(|_| "BACKUP_AUTHENTICATION_FAILED");
     raw.fill(0, 0, raw.length());
     payload
 }
@@ -278,7 +283,14 @@ impl VoteVault {
             .is_some_and(|i| p.backed_up.contains(&s.fingerprints[i])))
     }
     async fn persist(&self, payload: Payload, op: &Operation) -> BrowserResult<()> {
-        let (key, kdf, _) = self.active()?;
+        let (key, kdf, previous) = self.active()?;
+        // A recovered overflow may update backup coverage, never its secrets.
+        if payload.all_votes().count() > recovery::MAX_RECORDS
+            && (payload.votes != previous.votes
+                || payload.archived_votes != previous.archived_votes)
+        {
+            return Err("VAULT_FULL");
+        }
         let mut fingerprints = vec![];
         for v in payload.all_votes() {
             fingerprints.push(fingerprint(v).await?);

@@ -1,0 +1,470 @@
+//! Canonical-block-pinned moderator evidence and authenticated review documents.
+use crate::browser::{
+    transport::{as_str, fetch, parse_block as source, quantity, rpc},
+    BrowserResult as Result,
+};
+use serde_json::{json, Value};
+use swarm_core::moderator::*;
+use swarm_core::review::{parse_metadata, verify_guideline_bytes, Metadata, MAX_REVIEW_BYTES};
+use swarm_core::{selector, ModeratorProfile};
+use web_sys::RequestInit;
+
+#[derive(Clone, Debug)]
+pub(crate) struct ModeratorFunds {
+    pub stake_amount: Uint256,
+    pub balance: Uint256,
+    pub allowance: Uint256,
+}
+#[derive(Clone, Debug)]
+pub(crate) struct ModeratorEvidence {
+    pub source: SourceBlock,
+    pub moderator: StakeInfo,
+    pub funds: ModeratorFunds,
+}
+#[derive(Clone, Debug)]
+pub(crate) struct CaseEvidence {
+    pub snapshot: CaseSnapshot,
+    pub topics: Vec<String>,
+    pub eligibility: Eligibility,
+    pub funds: ModeratorFunds,
+    pub challenge_bound: bool,
+    pub target_moderation: Option<String>,
+}
+pub(crate) struct CasePage {
+    pub source: SourceBlock,
+    pub cases: Vec<CaseEvidence>,
+    pub next_cursor: Option<Uint256>,
+}
+pub(crate) struct VerifiedReview {
+    pub metadata: Option<Metadata>,
+    pub metadata_error: Option<&'static str>,
+    pub guidelines_text: Option<String>,
+    pub guidelines_error: Option<&'static str>,
+}
+struct Context {
+    source: SourceBlock,
+    raw_source: Value,
+    tag: String,
+    pin: Value,
+    purpose: ReadPurpose,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ReadPurpose {
+    Evidence,
+    DeploymentVerification,
+}
+
+impl ReadPurpose {
+    fn error(self, evidence: &'static str, verification: &'static str) -> &'static str {
+        match self {
+            Self::Evidence => evidence,
+            Self::DeploymentVerification => verification,
+        }
+    }
+}
+
+pub(crate) async fn verify_deployment(profile: &ModeratorProfile) -> Result<SourceBlock> {
+    let ctx = begin_for(profile, "latest", ReadPurpose::DeploymentVerification).await?;
+    finish(profile, &ctx).await?;
+    Ok(ctx.source)
+}
+
+async fn chain(profile: &ModeratorProfile) -> Result<()> {
+    if quantity(as_str(&rpc(profile, "eth_chainId", json!([])).await?)?)?
+        != profile.deployment.chain_id
+    {
+        return Err("SOURCE_CHAIN_CHANGED");
+    }
+    Ok(())
+}
+async fn view(
+    profile: &ModeratorProfile,
+    ctx: &Context,
+    target: &str,
+    signature: &str,
+    args: &str,
+) -> Result<String> {
+    Ok(as_str(
+        &rpc(
+            profile,
+            "eth_call",
+            json!([{"to":target,"data":format!("{}{}",selector(signature),args)},ctx.pin]),
+        )
+        .await?,
+    )?
+    .into())
+}
+async fn begin(profile: &ModeratorProfile, tag: &str) -> Result<Context> {
+    begin_for(profile, tag, ReadPurpose::Evidence).await
+}
+async fn begin_for(profile: &ModeratorProfile, tag: &str, purpose: ReadPurpose) -> Result<Context> {
+    let ctx = select_context(profile, tag, purpose).await?;
+    verify_context(profile, &ctx).await?;
+    Ok(ctx)
+}
+async fn select_context(
+    profile: &ModeratorProfile,
+    tag: &str,
+    purpose: ReadPurpose,
+) -> Result<Context> {
+    if !["latest", "finalized"].contains(&tag) {
+        return Err("INVALID_BLOCK_TAG");
+    }
+    chain(profile).await.map_err(|error| {
+        if error == "SOURCE_CHAIN_CHANGED" {
+            purpose.error(error, "DEPLOYMENT_CHAIN_MISMATCH")
+        } else {
+            error
+        }
+    })?;
+    let raw_source = rpc(profile, "eth_getBlockByNumber", json!([tag, false])).await?;
+    if purpose == ReadPurpose::DeploymentVerification {
+        // Preserve setup's validation order and original RPC spelling.
+        quantity(as_str(&raw_source["number"])?)?;
+        quantity(as_str(&raw_source["timestamp"])?)?;
+    }
+    let block = source(&raw_source)?;
+    let hash = match purpose {
+        ReadPurpose::Evidence => block.hash.as_str(),
+        ReadPurpose::DeploymentVerification => as_str(&raw_source["hash"])?,
+    };
+    let ctx = Context {
+        pin: json!({"blockHash":hash,"requireCanonical":true}),
+        source: block,
+        raw_source,
+        tag: tag.into(),
+        purpose,
+    };
+    Ok(ctx)
+}
+async fn verify_context(profile: &ModeratorProfile, ctx: &Context) -> Result<()> {
+    crate::browser::versioning::verify_deployment(
+        &profile.deployment,
+        &ctx.pin,
+        |method, args| rpc(profile, method, args),
+        None,
+        |error, setup_error| ctx.purpose.error(error, setup_error),
+    )
+    .await
+}
+async fn finish(profile: &ModeratorProfile, ctx: &Context) -> Result<()> {
+    let number = match ctx.purpose {
+        ReadPurpose::Evidence => json!(format!("0x{:x}", ctx.source.number)),
+        ReadPurpose::DeploymentVerification => ctx.raw_source["number"].clone(),
+    };
+    let canonical = rpc(profile, "eth_getBlockByNumber", json!([number, false])).await?;
+    let changed = match ctx.purpose {
+        ReadPurpose::Evidence => source(&canonical)? != ctx.source,
+        ReadPurpose::DeploymentVerification => ["number", "hash", "timestamp"]
+            .iter()
+            .any(|field| canonical[field] != ctx.raw_source[field]),
+    };
+    if changed {
+        return Err(ctx.purpose.error(
+            "SOURCE_BLOCK_CHANGED",
+            "SOURCE_BLOCK_CHANGED: refresh the evidence.",
+        ));
+    }
+    if ctx.tag == "finalized"
+        && source(&rpc(profile, "eth_getBlockByNumber", json!(["finalized", false])).await?)?
+            != ctx.source
+    {
+        return Err("FINALIZED_TAG_CHANGED");
+    }
+    chain(profile).await
+}
+fn address_word(voter: &str) -> Result<String> {
+    if voter.len() != 42
+        || !voter.starts_with("0x")
+        || !voter[2..].bytes().all(|b| b.is_ascii_hexdigit())
+        || voter[2..].bytes().all(|b| b == b'0')
+    {
+        return Err("INVALID_ACCOUNT");
+    }
+    Ok(format!("{:0>64}", &voter[2..]))
+}
+async fn moderator_at(
+    profile: &ModeratorProfile,
+    ctx: &Context,
+    voter: &str,
+) -> Result<(StakeInfo, ModeratorFunds)> {
+    let addr = address_word(voter)?;
+    let d = &profile.deployment;
+    let allowance_args = format!("{addr}{}", address_word(&d.stakes.address)?);
+    let mut reads = futures_util::future::join_all([
+        view(profile, ctx, &d.stakes.address, "infoOf(address)", &addr),
+        view(profile, ctx, &d.stakes.address, "stakeAmount()", ""),
+        view(profile, ctx, &d.token.address, "balanceOf(address)", &addr),
+        view(
+            profile,
+            ctx,
+            &d.token.address,
+            "allowance(address,address)",
+            &allowance_args,
+        ),
+    ])
+    .await
+    .into_iter();
+    // Validate in the original order; all reads use the same canonical block pin.
+    let moderator = decode_stake(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    let stake_amount = Uint256::hex(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    let balance = Uint256::hex(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    let allowance = Uint256::hex(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    Ok((
+        moderator,
+        ModeratorFunds {
+            stake_amount,
+            balance,
+            allowance,
+        },
+    ))
+}
+async fn case_at(
+    profile: &ModeratorProfile,
+    ctx: &Context,
+    voter: &str,
+    id: Uint256,
+    moderator: StakeInfo,
+    funds: ModeratorFunds,
+) -> Result<CaseEvidence> {
+    if id == Uint256::ZERO {
+        return Err("INVALID_CASE_ID");
+    }
+    let target = &profile.deployment.moderation.address;
+    let args = id.abi();
+    let voter_args = format!("{args}{}", address_word(voter)?);
+    let mut reads = futures_util::future::join_all([
+        view(profile, ctx, target, "caseInfo(uint256)", &args),
+        view(profile, ctx, target, "voteOf(uint256,address)", &voter_args),
+        view(profile, ctx, target, "pairScheduleOf(uint256)", &args),
+        view(profile, ctx, target, "topicsOf(uint256)", &args),
+        view(profile, ctx, target, "refundOwed(uint256)", &args),
+    ])
+    .await
+    .into_iter();
+    let case = decode_case(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    let target_moderation = crate::browser::versioning::case(profile, &ctx.pin, id, &case).await?;
+    let vote = decode_vote(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    let schedule = decode_schedule(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    let all_topics = decode_topics(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    if !(1..=5).contains(&case.topic_count) {
+        return Err("INVALID_CASE_TOPICS");
+    }
+    let topics = all_topics[..case.topic_count as usize].to_vec();
+    let refund_owed = Uint256::hex(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    // Never add a capability/history read to the successful reveal path.
+    let outcome_recovery = if case.outcome_seed_block != 0 && [3, 5, 6].contains(&case.phase) {
+        view(profile, ctx, target, "outcomeRecoveryOf(uint256)", &args)
+            .await
+            .ok()
+            .and_then(|raw| decode_outcome_recovery(&raw, &case).ok())
+    } else {
+        None
+    };
+    let snapshot = CaseSnapshot {
+        outcome_recovery,
+        case_id: id,
+        source: ctx.source.clone(),
+        case,
+        vote,
+        schedule,
+        moderator,
+        refund_owed,
+    };
+    let eligibility = if committee_at(&snapshot).is_none() {
+        Eligibility::NotOpen
+    } else {
+        match view(
+            profile,
+            ctx,
+            target,
+            "isEligible(uint256,address)",
+            &format!("{args}{}", address_word(voter)?),
+        )
+        .await
+        {
+            Ok(raw) => {
+                if decode_bool(&raw).map_err(|e| e.0)? {
+                    Eligibility::Selected
+                } else {
+                    Eligibility::NotSelected
+                }
+            }
+            Err("SEED_UNAVAILABLE") => Eligibility::SeedUnavailable,
+            Err(e) => return Err(e),
+        }
+    };
+    let challenge_bound = if snapshot.case.phase == 4 {
+        view(profile, ctx, target, "challengeIntentVersion()", "")
+            .await
+            .is_ok_and(|raw| challenge_intent_supported(&raw))
+    } else {
+        false
+    };
+    Ok(CaseEvidence {
+        target_moderation,
+        challenge_bound,
+        snapshot,
+        topics,
+        eligibility,
+        funds,
+    })
+}
+pub(crate) async fn read_case(
+    profile: &ModeratorProfile,
+    voter: &str,
+    id: Uint256,
+    tag: &str,
+) -> Result<CaseEvidence> {
+    address_word(voter)?;
+    let ctx = select_context(profile, tag, ReadPurpose::Evidence).await?;
+    read_case_at(profile, voter, id, &ctx).await
+}
+async fn read_case_at(
+    profile: &ModeratorProfile,
+    voter: &str,
+    id: Uint256,
+    ctx: &Context,
+) -> Result<CaseEvidence> {
+    verify_context(profile, ctx).await?;
+    let (m, f) = moderator_at(profile, ctx, voter).await?;
+    let result = case_at(profile, ctx, voter, id, m, f).await?;
+    finish(profile, ctx).await?;
+    Ok(result)
+}
+pub(crate) async fn read_reveal_pair(
+    profile: &ModeratorProfile,
+    voter: &str,
+    id: Uint256,
+) -> Result<(CaseEvidence, CaseEvidence)> {
+    address_word(voter)?;
+    // Select headers in order so a delayed finalized lookup cannot overtake
+    // an earlier latest sample. Verification/body reads remain concurrent.
+    let finalized = select_context(profile, "finalized", ReadPurpose::Evidence).await?;
+    let latest = select_context(profile, "latest", ReadPurpose::Evidence).await?;
+    let (finalized, latest) = futures_util::future::join(
+        read_case_at(profile, voter, id, &finalized),
+        read_case_at(profile, voter, id, &latest),
+    )
+    .await;
+    Ok((finalized?, latest?))
+}
+pub(crate) async fn read_moderator(
+    profile: &ModeratorProfile,
+    voter: &str,
+) -> Result<ModeratorEvidence> {
+    address_word(voter)?;
+    let ctx = begin(profile, "latest").await?;
+    let (moderator, funds) = moderator_at(profile, &ctx, voter).await?;
+    finish(profile, &ctx).await?;
+    Ok(ModeratorEvidence {
+        source: ctx.source,
+        moderator,
+        funds,
+    })
+}
+fn increment(mut n: Uint256) -> Result<Uint256> {
+    for byte in n.0.iter_mut().rev() {
+        let (v, carry) = byte.overflowing_add(1);
+        *byte = v;
+        if !carry {
+            return Ok(n);
+        }
+    }
+    Err("CASE_CURSOR_OVERFLOW")
+}
+pub(crate) async fn list_cases(
+    profile: &ModeratorProfile,
+    voter: &str,
+    cursor: Uint256,
+    limit: u8,
+) -> Result<CasePage> {
+    if cursor == Uint256::ZERO || !(1..=50).contains(&limit) {
+        return Err("INVALID_CASE_PAGE");
+    }
+    address_word(voter)?;
+    let ctx = begin(profile, "latest").await?;
+    let (m, f) = moderator_at(profile, &ctx, voter).await?;
+    let next = Uint256::hex(
+        &view(
+            profile,
+            &ctx,
+            &profile.deployment.moderation.address,
+            "nextCaseId()",
+            "",
+        )
+        .await?,
+    )
+    .map_err(|e| e.0)?;
+    let mut id = cursor;
+    let mut cases = Vec::new();
+    while id < next && cases.len() < limit as usize {
+        cases.push(case_at(profile, &ctx, voter, id, m.clone(), f.clone()).await?);
+        id = increment(id)?;
+    }
+    finish(profile, &ctx).await?;
+    Ok(CasePage {
+        source: ctx.source,
+        cases,
+        next_cursor: if id < next { Some(id) } else { None },
+    })
+}
+/// Construct a link only. The UI must open it separately with noopener/noreferrer;
+/// downloaded content is never inserted into the application's DOM.
+pub(crate) fn content_url(profile: &ModeratorProfile, hash: &str) -> Result<String> {
+    let origin = web_sys::window()
+        .ok_or("BROWSER_REQUIRED")?
+        .location()
+        .origin()
+        .map_err(|_| "BROWSER_REQUIRED")?;
+    swarm_core::review::separate_content_url(
+        &profile.gateway_url,
+        &profile.content_path,
+        hash,
+        &origin,
+    )
+    .map_err(|e| e.0)
+}
+fn resource_url(profile: &ModeratorProfile, path: &str, hash: &str) -> Result<String> {
+    swarm_core::review::resource_url(&profile.gateway_url, path, hash).map_err(|e| e.0)
+}
+pub(crate) async fn load_review(
+    profile: &ModeratorProfile,
+    meta_hash: &str,
+    topics: &[String],
+) -> Result<VerifiedReview> {
+    let init = RequestInit::new();
+    init.set_method("GET");
+    let guideline_result = async {
+        let bytes = fetch(&profile.guidelines_url, &init, MAX_REVIEW_BYTES).await?;
+        verify_guideline_bytes(&bytes, &profile.deployment.guidelines.hash).map_err(|e| e.0)
+    }
+    .await;
+    let metadata_result = async {
+        let bytes = fetch(
+            &resource_url(profile, &profile.metadata_path, meta_hash)?,
+            &init,
+            MAX_REVIEW_BYTES,
+        )
+        .await?;
+        parse_metadata(&bytes, meta_hash, topics).map_err(|e| e.0)
+    }
+    .await;
+    // Preserve the existing review policy: invalid metadata blocks approving a
+    // listing, but does not prevent a moderator from reviewing and rejecting it.
+    let (metadata, metadata_error) = match metadata_result {
+        Ok(v) => (Some(v), None),
+        Err(e) => (None, Some(e)),
+    };
+    let (guidelines_text, guidelines_error) = match guideline_result {
+        Ok(v) => (Some(v), None),
+        Err(e) => (None, Some(e)),
+    };
+    Ok(VerifiedReview {
+        metadata,
+        metadata_error,
+        guidelines_text,
+        guidelines_error,
+    })
+}

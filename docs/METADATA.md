@@ -41,7 +41,7 @@ invalid field types are refused. Metadata is bounded to 256 KiB. An initial UTF-
 byte-order mark is ignored only after the original bytes are authenticated.
 MIME type components use lowercase letters/digits and the parser's token alphabet;
 parameters use `key=value` syntax. The parser in
-`websites/crates/swarm-core/src/review.rs` defines the exact wire rules.
+`src/protocol/review.rs` defines the exact wire rules.
 
 The item kind and file format serve different purposes: an article can be stored
 as `text/plain` or `text/html`. Correct syntax does not prove that those declarations

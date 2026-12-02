@@ -20,9 +20,10 @@ or the deployed contracts.
 
 1. Use a branch and keep the change focused. Explain its effect on participants,
    operators or protocol state.
-2. Put shared parsing and protocol calculations in `swarm-core`, browser work in
-   `swarm-browser`, and custody/state transitions in the contracts. Keep secrets
-   outside public request history.
+2. Each website owns its code, view and styles under `src/publisher`,
+   `src/moderator` or `src/search`. Put shared browser work in `src/browser`,
+   pure parsing and protocol calculations in `src/protocol` (`swarm-core`), and
+   custody/state transitions in `contracts`. Keep secrets outside public history.
 3. Build the affected components and review their behavior and artifacts. The
    first-party test suite is maintained separately; request it from the maintainer
    when behavioral verification is needed.

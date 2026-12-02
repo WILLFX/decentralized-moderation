@@ -4,9 +4,9 @@ These folders contain complete, checked-in browser builds:
 
 | Site | Complete build | Editable source entry |
 | --- | --- | --- |
-| Publisher | [publisher/](publisher/) | [apps/publisher](../../websites/apps/publisher/) |
-| Moderator | [moderator/](moderator/) | [apps/moderator](../../websites/apps/moderator/) |
-| Reader | [search/](search/) | [apps/search](../../websites/apps/search/) |
+| Publisher | [publisher/](publisher/) | [src/publisher](../../src/publisher/) |
+| Moderator | [moderator/](moderator/) | [src/moderator](../../src/moderator/) |
+| Reader | [search/](search/) | [src/search](../../src/search/) |
 
 Each build contains `index.html`, its JavaScript wrapper, `.wasm.gz`,
 `MODERATION_GUIDELINES.md` and `asset-hashes.json`. Styles and startup code are
@@ -41,10 +41,10 @@ recovery files are not part of these builds.
 Follow the [tool setup](../BUILD_AND_TEST.md), then run:
 
 ```sh
-bash websites/scripts/build.sh publisher
+bash build.sh publisher
 ```
 
-Use `moderator`, `search`, or omit the argument for all three. After packaging succeeds, the build updates both `websites/apps/<role>/static/` and `docs/sites/<role>/`.
+Use `moderator`, `search`, or omit the argument for all three. After packaging succeeds, the build updates both `static/<role>/` and `docs/sites/<role>/`.
 The former is ignored build output; the latter is the Git-visible snapshot to
 include when committing an updated website build. Do not edit generated files.
 Rebuilding does not upload to Swarm or change the published release references.

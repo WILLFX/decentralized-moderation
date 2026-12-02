@@ -47,6 +47,10 @@ changes the index; it does not delete content from Swarm.
 
 ## Operate or contribute
 
+Editable applications live in `src/publisher`, `src/moderator` and `src/search`.
+Shared browser code is in `src/browser`; pure protocol code is in `src/protocol`.
+Run `bash build.sh` from the repository root to build all three into `static/`.
+
 - **Ready-to-deploy websites:** [Publisher](docs/sites/publisher/),
   [Moderator](docs/sites/moderator/), [Reader](docs/sites/search/).
   Each folder includes its HTML, JavaScript wrapper, gzip Wasm and supporting

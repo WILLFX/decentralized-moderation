@@ -31,16 +31,29 @@ Deployed versions remain identified by their release manifests and source revisi
 | `contracts/src/IndexRegistry.sol` | Approved entries and paged topic membership |
 | `contracts/src/ModerationAuthority.sol` | Version authorization, case completion rights and removal ownership |
 | `contracts/src/testnet/ChiadoTestToken.sol` | The release's public TEST faucet |
-| `websites/apps/{publisher,moderator,search}` | Three separate website entry points |
-| `websites/crates/swarm-core` | Profiles, metadata, ABI encoding and protocol calculations |
-| `websites/crates/swarm-browser` | Browser views, requests, wallet connection and storage |
-| `websites/apps/checkpoint` | Native local-chain checkpoint processor |
+| `src/{publisher,moderator,search}` | Each website's workflow, view and styles |
+| `src/protocol` | Profiles, metadata, ABI encoding and protocol calculations |
+| `src/browser` | Shared browser transport, wallet connection, locks and presentation |
+| `tools/checkpoint` | Native local-chain checkpoint processor |
 | `tools` | Packaging, upload and local infrastructure support |
-| `measurement/prior` | Optional analysis of recorded judgments |
+| `tools/measurement` | Optional analysis of recorded judgments |
 
 Rust compiles to WebAssembly (Wasm), executable browser code. Generated JavaScript
 loads its bindings. Node scripts support development and packaging; they do not
 implement the participant workflows.
+
+The root Cargo workspace has one frontend package, the pure `swarm-core` library
+in `src/protocol`, and the native checkpoint tool. The build selects one frontend
+role at a time; the three websites remain independent Wasm applications.
+`src/lib.rs` selects the role's startup function. Each role owns its editable
+HTML and CSS. Shared styles and startup code live in `src/browser`; packaging
+inlines them without changing stylesheet order. `static/<role>` is runnable build
+output, and `docs/sites/<role>` is the checked-in distribution.
+
+Publisher and Moderator discover wallets through EIP-6963 and use the selected
+provider's EIP-1193 interface. A single injected provider is the fallback when no
+wallet announces. The selected provider stays bound to the page's current session;
+a later announcement cannot replace it. Reader has no signing path.
 
 Historical simulation models and their findings are archived separately.
 

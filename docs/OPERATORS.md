@@ -174,8 +174,8 @@ wallet access, cryptography and local storage also depend on the browser context
 Use the complete checked-in builds in [`docs/sites/`](sites/README.md) to deploy
 without installing the compiler. Each site's directory is a separate collection.
 
-Build the three applications with `websites/scripts/build.sh`. Their outputs are
-separate collections in `websites/apps/{publisher,moderator,search}/static`. Each
+Build the three applications with `build.sh`. Their outputs are
+separate collections in `static/{publisher,moderator,search}`. Each
 contains its entry page with inline styles and bootstrap, guidelines, a JavaScript
 wrapper, gzip Wasm and an asset-hash manifest. Upload the
 collection with `index.html` as its default document using your chosen Bee tooling.
@@ -183,7 +183,7 @@ Keep configuration, private keys, drafts and recovery files out of the collectio
 
 The repository's `publish-local.mjs` is specifically for an already running owned
 local Bee-factory environment. It is not a general public-node installer. See
-[website tooling](../websites/README.md) for that route. For other Bee services,
+[website tooling](BUILD_AND_TEST.md) for that route. For other Bee services,
 use their existing upload tooling or the [Bee API](https://docs.ethswarm.org/api/).
 
 Publish each collection's reference together with its source revision and public

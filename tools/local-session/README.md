@@ -8,9 +8,9 @@ Use a current record from an environment you own, not another installation's sav
 Bee-factory artifact. It checks its expected version and bytes before use. This
 command does not start containers, deploy contracts or upload websites.
 
-`bash websites/scripts/build-checkpoint.sh` builds the native checkpoint processor
+`bash tools/checkpoint/build.sh` builds the native checkpoint processor
 under `.tools/`. It does not need a saved checkpoint. The
-[local uploader](../../websites/README.md#owned-local-environment-upload-tool) expects
+[local uploader](../../docs/BUILD_AND_TEST.md#owned-local-environment-upload-tool) expects
 an already running owned environment and its current records. Environment startup
 and service configuration are separate operator responsibilities.
 

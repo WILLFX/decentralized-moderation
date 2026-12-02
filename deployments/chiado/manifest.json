@@ -1,7 +1,7 @@
 {
   "name": "Decentralized Moderation testnet MVP",
-  "publishedDate": "2026-11-20",
-  "sourceRevision": "02a4fac064f2a451acb362c33d48d2dc66c5abb9",
+  "publishedDate": "2026-12-02",
+  "sourceRevision": "3bcfd45618dd761056ca0ba2c136af9fc83faa24",
   "sourceRepository": "https://github.com/WILLFX/decentralized-moderation",
   "moderationChainId": 10200,
   "swarmNetworkId": 10,
@@ -10,8 +10,8 @@
   "sites": [
     {
       "role": "moderator",
-      "swarmReference": "55f21fb925092abc537c82656dbeafcfe905eae6c816532e94a17b8ff39a609b",
-      "archiveSha256": "0a332d8f33af700cfdb45b8d4c964b707ac7df7fee6ee39f7fd33b7fa3e01020",
+      "swarmReference": "191263cb6b3f5fe53372919b0817f2311b56afd8632fda1fc9151c2b1e22ae1a",
+      "archiveSha256": "5da4198e66cb7e6c53e0f0026f9f327de04e875cdf9d7219def463393cb8ae20",
       "assets": [
         {
           "name": "index.html",
@@ -25,25 +25,25 @@
         },
         {
           "name": "swarm_moderator.js",
-          "sha256": "09fcc8ba44b8553799c8c5509ef256406b05295d96b091a17388895b9410519d",
+          "sha256": "e56eb6fe5198c3ba3b130adac5f7cd86489f47f5fd74dbe4a241050f8f92f52a",
           "bytes": 43238
         },
         {
           "name": "swarm_moderator_bg.wasm.gz",
-          "sha256": "761cae6ad6de21d8fe6e9d29d8ffe28eefd34a9463e16c9e392e61ffef72009b",
-          "bytes": 442271
+          "sha256": "1d2ea6d2e2f0f225f3dfcb8ffb666112ac57616afff55a50deb0046b2ba00206",
+          "bytes": 457317
         },
         {
           "name": "asset-hashes.json",
-          "sha256": "12de88bea7cc9c8f4db3e376fdd48a519001a3903e227c6b498b4d55ab522d41",
+          "sha256": "3575371a96252d55f4ec8a73013708b681382e1da3afbe511424bce1fece8d95",
           "bytes": 377
         }
       ]
     },
     {
       "role": "publisher",
-      "swarmReference": "6cfb95a4f4f12d2eb77b273a3e3ee67465c4f2c8a662630f505696240119bdb6",
-      "archiveSha256": "d891ab5a7c913ce5ca8fb74da6b86caa097683d5cfc0390eeddcbf4fffdca31e",
+      "swarmReference": "ef6f8f0ba71ba4eb0dc59127748f0753833635c169e4b2eb28e1995c149f9be4",
+      "archiveSha256": "781c1629badb52868ebef8c0d0c8c0309244f43e85587ae81002e1432cd1095e",
       "assets": [
         {
           "name": "index.html",
@@ -57,25 +57,25 @@
         },
         {
           "name": "swarm_publisher.js",
-          "sha256": "9d3cc21c5bad33b830ad93e3c70b028fa714d005c04689d0506639d25d743b7d",
+          "sha256": "be59e596ac60ca86477e440ed62089dcd7065342b0b73ffdcd2253b52742755b",
           "bytes": 47480
         },
         {
           "name": "swarm_publisher_bg.wasm.gz",
-          "sha256": "57e35fe1566e35e227581271e31570be5a22e93496cc27c090f5fbfcb9e90408",
-          "bytes": 451301
+          "sha256": "12d53f37459851e6dd377c183a108cbc980c5af853ae16e8c2fcee98a705ad30",
+          "bytes": 458233
         },
         {
           "name": "asset-hashes.json",
-          "sha256": "7586ea9df5bc48ad59b523366b80cc5ecb5196ba08bed634d0d2605bbf5d2014",
+          "sha256": "db5f13c31dcfd72fcfc36cc8bf5d49b80dd05c197116157f307211d71e00ea5f",
           "bytes": 377
         }
       ]
     },
     {
       "role": "search",
-      "swarmReference": "cd7ad9d8223a208a275b0bc8bc056c98a14429873cbed2fdf0b09c4e4e1285ec",
-      "archiveSha256": "ec99e5d48501c60fc9d19aa97cb9de7f7a8b4f9cbfb393d0cade76d82e745a48",
+      "swarmReference": "dbd4ab773bba61da2590038a86f3381a7fc387d05b5f20e4be3e6cbddb906eec",
+      "archiveSha256": "d12c15bf1074d185f538cd1f17b1b96146172e4ca9ecaa7376b1d82b85b7691f",
       "assets": [
         {
           "name": "index.html",
@@ -89,17 +89,17 @@
         },
         {
           "name": "swarm_search.js",
-          "sha256": "838edd53ed90f76346671bc89cbb3641c3ec31c8dcb9c2da12e2ba691d257f2b",
+          "sha256": "3be1d7e21fd9534fb696f452a772901cce4ef82b93ed1f8f177b4e39b325da65",
           "bytes": 30094
         },
         {
           "name": "swarm_search_bg.wasm.gz",
-          "sha256": "2196ab3a02693b4aabfa6eed7a3148efee3d92a5b8d206eb3fe195967a4444cc",
-          "bytes": 345379
+          "sha256": "0bd53320d64b3b9b858410d17872fa305b2e350fb711659b1f7c65287f22f2d2",
+          "bytes": 351928
         },
         {
           "name": "asset-hashes.json",
-          "sha256": "76289a8bc9f696c188946bda594bbdd396057fc8afe3c101bdfcd7af0be81e07",
+          "sha256": "1f101e486365e689c5abc0fe7f8382df704bcc651dc422f50f189910aa1d2e4e",
           "bytes": 371
         }
       ]

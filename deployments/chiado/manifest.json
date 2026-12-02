@@ -107,8 +107,8 @@
   ],
   "governance": {
     "authority": {
-      "address": "0x98d7272dcd2523b0c51af5022a7766f655802669",
-      "codeHash": "0xe310994680b028d0fb3cbab80e6a9901401b25673ca23a6f9ba9fffcffb932a6"
+      "address": "0xe0ef92c380a52680c877fc6ce2cad5d2d9272b26",
+      "codeHash": "0x68c2f4a7d78c89538df44a24b6fa9f348150cf623c82d0e4e8488dd998f56b83"
     },
     "authorizerSafe": "0x32d21b0ccc5e7d64ab47cc17359cfb05fe977c30",
     "ownerControl": "founder-controlled",

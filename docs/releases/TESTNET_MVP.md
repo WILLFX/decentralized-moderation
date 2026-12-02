@@ -4,7 +4,9 @@ Released 4 November 2026. The release includes Swarm Publish, Swarm Review and
 Swarm Search, with moderation contracts on Chiado and websites on Swarm testnet.
 The website release information was updated on 2 December 2026.
 
-Source revision: [`3bcfd45618dd761056ca0ba2c136af9fc83faa24`](https://github.com/WILLFX/decentralized-moderation/tree/3bcfd45618dd761056ca0ba2c136af9fc83faa24).
+Website source revision: [`3bcfd45618dd761056ca0ba2c136af9fc83faa24`](https://github.com/WILLFX/decentralized-moderation/tree/3bcfd45618dd761056ca0ba2c136af9fc83faa24).
+Contract source revision: [`f67ac1bb0aa736bee5dbad83824f643b11ba6483`](https://github.com/WILLFX/decentralized-moderation/tree/f67ac1bb0aa736bee5dbad83824f643b11ba6483).
+The current Chiado registry family was activated on 2 December 2026.
 The [release manifest](../../deployments/chiado/manifest.json) contains the website
 references and public asset checksums. Documentation and connection profiles can
 be updated independently of these published application bytes.
@@ -26,7 +28,7 @@ The same released references can also be opened through weeb-3's browser client:
 
 | Access route | Publisher | Moderator | Reader |
 | --- | --- | --- | --- |
-| weeb-3 Â· Swarm testnet | [Open Publisher](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/ef6f8f0ba71ba4eb0dc59127748f0753833635c169e4b2eb28e1995c149f9be4/) | [Open Moderator](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/191263cb6b3f5fe53372919b0817f2311b56afd8632fda1fc9151c2b1e22ae1a/) | [Open Reader](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/dbd4ab773bba61da2590038a86f3381a7fc387d05b5f20e4be3e6cbddb906eec/) |
+| weeb-3 - Swarm testnet | [Open Publisher](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/ef6f8f0ba71ba4eb0dc59127748f0753833635c169e4b2eb28e1995c149f9be4/) | [Open Moderator](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/191263cb6b3f5fe53372919b0817f2311b56afd8632fda1fc9151c2b1e22ae1a/) | [Open Reader](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/dbd4ab773bba61da2590038a86f3381a7fc387d05b5f20e4be3e6cbddb906eec/) |
 
 The `/testnet/` path selects Swarm network 10. Publishing and moderation wallet
 transactions still use Chiado, as described below.
@@ -63,11 +65,11 @@ and staking token, with 16 decimal places.
 
 | Contract | Address |
 | --- | --- |
-| Moderation | [`0x1fc3c373bb6575e92118095746ee4dde9f653d40`](https://gnosis-chiado.blockscout.com/address/0x1fc3c373bb6575e92118095746ee4dde9f653d40) |
-| Stake registry | [`0xddf50f669327b3e4e3981cf12ee77778f00ad1d3`](https://gnosis-chiado.blockscout.com/address/0xddf50f669327b3e4e3981cf12ee77778f00ad1d3) |
-| Topic index | [`0x09418cd42e11b45ce349d3ae7417cbd1d09fa0d3`](https://gnosis-chiado.blockscout.com/address/0x09418cd42e11b45ce349d3ae7417cbd1d09fa0d3) |
+| Moderation | [`0x8e9a95205f038eef6d8e817c5b8780f8a7b7a69b`](https://gnosis-chiado.blockscout.com/address/0x8e9a95205f038eef6d8e817c5b8780f8a7b7a69b) |
+| Stake registry | [`0xf6da05e8ed7340164a2e4ea78089df0c17478be8`](https://gnosis-chiado.blockscout.com/address/0xf6da05e8ed7340164a2e4ea78089df0c17478be8) |
+| Topic index | [`0x68eb54068ed1d6e980b2f69eb1dd0636adafc41c`](https://gnosis-chiado.blockscout.com/address/0x68eb54068ed1d6e980b2f69eb1dd0636adafc41c) |
 | TEST token | [`0xf6edbdb55c58f3fb2a4346bea561af3526119dca`](https://gnosis-chiado.blockscout.com/address/0xf6edbdb55c58f3fb2a4346bea561af3526119dca) |
-| Replacement authority | [`0x98d7272dcd2523b0c51af5022a7766f655802669`](https://gnosis-chiado.blockscout.com/address/0x98d7272dcd2523b0c51af5022a7766f655802669) |
+| Replacement authority | [`0xe0ef92c380a52680c877fc6ce2cad5d2d9272b26`](https://gnosis-chiado.blockscout.com/address/0xe0ef92c380a52680c877fc6ce2cad5d2d9272b26) |
 
 The [deployment configuration](../../deployments/chiado/deployment.json) includes
 the contract code hashes, guidelines identity and known moderation versions used
@@ -93,7 +95,7 @@ It authorizes exact moderation code and settings with a fixed **10-minute notice
 Earlier registered versions retain the ability to finish their existing cases.
 See the [persistent-registry interface](../../specs/persistent-registries.md).
 
-For a stake, case or listing at an earlier standalone deployment, select its
+For a stake, case or listing at an earlier deployment, select its
 [existing-work profile](../../deployments/chiado/existing-work/README.md).
 Those profiles preserve the original source for completion, refunds, eligible
 withdrawals and discovery while blocking new payments and fresh staking in the

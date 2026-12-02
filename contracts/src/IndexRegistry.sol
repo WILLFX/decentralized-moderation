@@ -181,9 +181,19 @@ contract IndexRegistry {
         applied[msg.sender][id] = true;
         bytes32[5] memory topics = m.topicsOf(id);
         if (c.preliminary == 1) {
+            address targetModeration;
+            uint256 targetCaseId;
+            if (c.actionType == 1) {
+                (,, targetModeration, targetCaseId) = authority.registration(msg.sender, id);
+            }
             for (uint256 i; i < c.topicCount; ++i) {
                 if (c.actionType == 1) {
-                    _removeListing(c.claimKey, topics[i]);
+                    Origin storage origin = originOf[entryKeyOf(c.claimKey, topics[i])];
+                    // Removal judges its registered target, not a later approval
+                    // of the same claim. Superseded topics do not block completion.
+                    if (origin.moderation == targetModeration && origin.caseId == targetCaseId) {
+                        _removeListing(c.claimKey, topics[i]);
+                    }
                 } else {
                     _writeEntry(
                         c.claimKey,

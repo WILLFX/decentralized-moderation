@@ -79,6 +79,27 @@ content, metadata and ordered topics. The authority maintains one open removal
 per originating listing across all versions. Any terminal removal releases that
 slot; only finalized approval marks the target removed.
 
+An approved removal applies only to its target approval generation, identified
+by `(targetModeration, targetCaseId)` in the authority registration. For each
+target topic independently, the index removes membership only when the current
+`originOf(entryKeyOf(claimKey, topic))` matches both parts of that identity.
+A newer approval in the same or another moderation version keeps its membership,
+entry facts and provenance. Topics still owned by the target are removed normally;
+their provenance remains recorded.
+
+A fully stale or partially superseded removal does not revert. It still finalizes,
+records its index outcome as applied, releases the target's open-removal slot and
+marks that old target removed. Voters claim and settle against the removal case's
+verdict under the existing reward and freeze rules, even if no current row was
+removed. `ListingRemoved` is emitted only for membership actually removed;
+`OutcomeApplied` and `Removed` still record the completed removal decision.
+This is not a claim-wide ban: a later approved LIST can list the claim again.
+
+The index retains `applyOutcome(uint256)` and the existing storage layout and
+read interfaces. Clients continue to authenticate each current row's origin and
+membership. This source fix does not change an already deployed index: activating
+new moderation logic alone cannot replace the authority's once-bound registry.
+
 ## Configuration and client boundary
 
 `contracts/script/Deploy.s.sol` prepares a new authority, two registries

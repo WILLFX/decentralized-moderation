@@ -25,8 +25,6 @@ From this directory:
 forge build --use 0.8.28
 ```
 
-First-party tests are archived separately. Earlier revisions retain test sources
-in Git history.
 
 ## Deploy and link
 

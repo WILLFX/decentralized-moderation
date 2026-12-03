@@ -29,7 +29,7 @@ contracts/cache-costs/
 **/target/
 contracts/out-*/
 contracts/cache-*/
-# Runtime records stay local; the first-party test suite is archived separately.
+# Runtime records stay local; 
 /tools/local-session/local-config.json
 /tools/local-session/current/
 /tools/local-session/runs/

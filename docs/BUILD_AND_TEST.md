@@ -90,8 +90,7 @@ explains its file-processing role.
 ## Package and publish
 
 The build creates a separate allowlisted collection for each website. Generated
-JavaScript loads Wasm; test-only exports and configuration are excluded from these
-public packages. Publishing is a separate operator action, described in the
+JavaScript loads Wasm; Publishing is a separate operator action, described in the
 [operator guide](OPERATORS.md#publish-website-collections-and-maintain-storage).
 
 ## Owned local-environment upload tool

@@ -24,9 +24,7 @@ or the deployed contracts.
    `src/moderator` or `src/search`. Put shared browser work in `src/browser`,
    pure parsing and protocol calculations in `src/protocol` (`swarm-core`), and
    custody/state transitions in `contracts`. Keep secrets outside public history.
-3. Build the affected components and review their behavior and artifacts. The
-   first-party test suite is maintained separately; request it from the maintainer
-   when behavioral verification is needed.
+3. Build the affected components and review their behavior and artifacts. 
 4. Open a pull request with a clear description, reproduction or example, and the
    commands you ran. Identify protocol or profile compatibility changes explicitly.
 

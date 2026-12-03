@@ -159,36 +159,15 @@ contract Moderation is ReentrancyGuard {
     uint256 public immutable maxWaitForThird; // bounds a case nobody commits to
     uint256 public immutable freezePerLoss; // §2
 
-    /// @dev §4.4's per-committee minimum, counted on REVEALS and not on commits.
-    ///      Commits are the wrong quantity: a clique can commit `k` in each
-    ///      committee to clear a commit floor and then reveal only what helps,
-    ///      because a non-revealed commitment costs nothing to withhold. That
-    ///      clears the floor without producing any evidence — which is exactly
-    ///      what `simulation/FINDINGS-floor-price.md` §G concedes a commit floor
-    ///      cannot do. Counted on reveals, the `k` votes per committee must
-    ///      actually be exposed, and each one carries the ordinary freeze
-    ///      liability.
+    /// @dev Per-committee minimum counted on revealed votes, not commitments.
+    ///      Commitments alone do not expose a choice for the outcome draw.
     uint256 public immutable minRevealsPerCommittee;
     uint256 public immutable seedLag;
     uint256 public immutable feeMin;
 
-    /// @dev The guidelines this deployment judges against: a version integer and the
-    ///      keccak-256 of `MODERATION_GUIDELINES.md`. **Immutable, so every case in
-    ///      this contract was judged under exactly one text, by construction.**
-    ///
-    ///      Moderators are paid for coherence with each other's reading of that
-    ///      document, so which text was in force is part of what a case means. It
-    ///      used to be recorded nowhere: editing the guidelines silently changed how
-    ///      every open case should be judged, and a settled case carried no evidence
-    ///      of the standard it was settled under. `measurement/prior` cannot separate
-    ///      cases judged under different text after the fact, so it could not use the
-    ///      chain as an instrument at all.
-    ///
-    ///      Immutable rather than governed, because the alternative is an owner who
-    ///      can change what every open case means — a trusted party in a design whose
-    ///      premise is that there is none. **A guidelines revision is therefore a new
-    ///      deployment**, and index continuity across one is a client concern, exactly
-    ///      as §7 already makes the meaning of an entry a client concern.
+    /// @dev Immutable guideline version and keccak-256 of MODERATION_GUIDELINES.md.
+    ///      Every case in this contract uses the same text. A guideline revision
+    ///      requires a new deployment; case records retain their original identity.
     uint32 public immutable guidelinesVersion;
     bytes32 public immutable guidelinesHash;
 
@@ -258,20 +237,8 @@ contract Moderation is ReentrancyGuard {
     error OutcomeRecoverable();
     error OutcomeIntentChanged();
 
-    /// @dev The constructor's arguments, as a struct rather than thirteen positional
-    ///      parameters. Two reasons, and the first is not style.
-    ///
-    ///      **Thirteen positional arguments broke the legacy compiler.** Decoding them
-    ///      overflows the stack ("Variable dataEnd is 1 slot too deep"), and while the
-    ///      shipped profile uses `via_ir` and does not care, `tools/mutate.py` compiles
-    ///      through the legacy pipeline for speed — 4.6s against 30s, which is the
-    ///      difference between a half-hour campaign and most of a day. A constructor
-    ///      that only `via_ir` can compile would have turned every mutant INVALID and
-    ///      reported it as a clean sweep. A `memory` struct is one stack slot.
-    ///
-    ///      **And nine of the thirteen were `uint256`.** Any two of them could be
-    ///      transposed and still compile, in a constructor that sets the freeze
-    ///      duration, the fee floor and every phase window. `Deploy` names every field.
+    /// @dev Named constructor settings avoid positional mix-ups between amounts
+    ///      and durations with the same type.
     struct Config {
         address token;
         address stakes;
@@ -441,9 +408,7 @@ contract Moderation is ReentrancyGuard {
             n >>= 1;
             ++bits;
         }
-        // `>` against `>=` here is an EQUIVALENT mutant: at `bits == 4` both
-        // branches yield 0, because `4 - 4` is the same as the else. Mutation
-        // testing will report it as a survivor forever. Do not chase it.
+        // Populations below 32 retain a zero-bit eligibility threshold.
         return bits > 4 ? bits - 4 : 0;
     }
 
@@ -707,14 +672,7 @@ contract Moderation is ReentrancyGuard {
             revert ChallengeIntentChanged();
         }
 
-        // UNREACHABLE BY CONSTRUCTION, and kept as defence in depth. `draw` only
-        // opens `Phase.CHALLENGE` while `c.challenges < MAX_CHALLENGES` and
-        // finalizes otherwise, so a case in this phase has at most
-        // `MAX_CHALLENGES - 1` challenges and this can never fire. Mutation
-        // testing will therefore ALWAYS report `>=` -> `>` here as a survivor: no
-        // test can kill a branch that no state reaches. Do not chase it, and do
-        // not delete it either — it is the only thing standing between a future
-        // change in `draw`'s finalize condition and an uncapped challenge loop.
+        // Enforce the cap here as well as when the draw opens a challenge window.
         if (c.challenges >= MAX_CHALLENGES) revert ChallengeExhausted();
         if (!stakes.isActive(msg.sender) || stakes.isFrozen(msg.sender)) revert NotEligible();
         if (votes[caseId][msg.sender].commitment != bytes32(0)) revert AlreadyVoted();
@@ -893,11 +851,7 @@ contract Moderation is ReentrancyGuard {
                     )
                 )
             );
-            // `<` against `<=` is an EQUIVALENT mutant in every practical sense:
-            // the two differ only when `u * den` exactly equals `num << 128`, which
-            // for a uniform 128-bit `u` happens with probability about 2^-128.
-            // Mutation testing reports it as a survivor and no test can honestly
-            // kill it. Do not chase it.
+            // A ticket approves only when the sample is strictly below the share.
             if (u * den < num << 128) tickets += 1;
         }
         outcome = tickets >= 2 ? uint8(Outcome.APPROVE) : uint8(Outcome.REJECT);

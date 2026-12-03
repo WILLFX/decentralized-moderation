@@ -13,8 +13,7 @@ evm_version = "cancun"          # Gnosis Chain supports Cancun opcodes
 
 optimizer = true
 optimizer_runs = 200
-# Build and ordinary verification use the same IR pipeline. Measure current
-# runtime sizes with `forge build --sizes`; historical sizes are not a release bound.
+# Compile through the IR pipeline with the optimizer settings above.
 via_ir = true
 
 fs_permissions = [

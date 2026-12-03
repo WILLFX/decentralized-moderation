@@ -49,7 +49,7 @@ and the rights retained by earlier versions. The current Chiado values are in th
 [release entry](releases/TESTNET_MVP.md).
 
 Standalone deployments are also supported. For your own deployment, install the
-[build tools](BUILD_AND_TEST.md), provision funds for the deploying account and
+[build tools](BUILD.md), provision funds for the deploying account and
 choose the token, stake, fees, deadlines,
 reveal minimum, freeze duration and guidelines. `contracts/script/Deploy.s.sol`
 creates the stake registry, index and moderation contract and links them.
@@ -181,9 +181,9 @@ wrapper, gzip Wasm and an asset-hash manifest. Upload the
 collection with `index.html` as its default document using your chosen Bee tooling.
 Keep configuration, private keys, drafts and recovery files out of the collection.
 
-The repository's `publish-local.mjs` is specifically for an already running owned
+The repository's `tools/local-bee/publish-sites.mjs` is specifically for an already running owned
 local Bee-factory environment. It is not a general public-node installer. See
-[website tooling](BUILD_AND_TEST.md) for that route. For other Bee services,
+[website tooling](BUILD.md) for that route. For other Bee services,
 use their existing upload tooling or the [Bee API](https://docs.ethswarm.org/api/).
 
 Publish each collection's reference together with its source revision and public

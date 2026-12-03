@@ -10,7 +10,7 @@ command does not start containers, deploy contracts or upload websites.
 
 `bash tools/checkpoint/build.sh` builds the native checkpoint processor
 under `.tools/`. It does not need a saved checkpoint. The
-[local uploader](../../docs/BUILD_AND_TEST.md#owned-local-environment-upload-tool) expects
+[local uploader](../../docs/BUILD.md#owned-local-environment-upload-tool) expects
 an already running owned environment and its current records. Environment startup
 and service configuration are separate operator responsibilities.
 

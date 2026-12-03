@@ -1,35 +1,10 @@
-"""Keccak-256 (the EVM's hash), in pure Python, and refusing to run unvalidated.
+"""Pure-Python Keccak-256, the EVM hash function.
 
-Why this file exists
---------------------
-`DrawProperties.t.sol` checks §4.5's draw against the closed form `f(â)`. That is
-a real check and shares no code with the contract, but it does not cross-check the
-**ticket derivation** — the keccak-domain-separated `u[i]` — which is the
-highest-consequence expression in the system. A second implementation needs
-keccak, and this environment has no `pycryptodome`, `pysha3` or `eth_hash`.
-
-Hand-rolling a hash is exactly the kind of thing that produces a differential
-which *looks* like two-implementation agreement and is not: a wrong keccak here
-and a wrong keccak in a test fixture agree with each other perfectly. Known-answer
-tests are what retire that risk, so this module validates itself at import and
-raises rather than returning numbers if it cannot.
-
-How it is validated, twice and independently
---------------------------------------------
-1. **The permutation and the sponge, against a trusted reference.** NIST SHA3-256
-   and Keccak-256 differ in exactly one byte: the domain-separation pad (`0x06`
-   vs `0x01`). Everything else — the 24-round Keccak-f[1600] permutation, the
-   rate/capacity split, absorbing, squeezing — is shared. `hashlib.sha3_256` is
-   in the standard library and is a trusted implementation, so running THIS
-   sponge in SHA-3 mode against it over many inputs of many lengths validates
-   every part except the pad byte, including multi-block absorption.
-
-2. **The pad byte and the whole of Keccak-256, against published KATs.** Three
-   published Keccak-256 vectors, including the empty string — whose digest
-   `c5d2...a470` is the most widely replicated constant in Ethereum.
-
-Together these pin the entire function. Neither alone would: (1) never exercises
-the Keccak pad, and (2) is three short inputs.
+At import, the module checks its SHA3-256 mode against hashlib across input
+lengths and its Keccak-256 mode against three published known-answer vectors.
+The two modes share the permutation and sponge but use different padding bytes
+(0x06 for SHA3-256 and 0x01 for Keccak-256). Failed validation raises
+KeccakValidationError before callers can use the hash function.
 """
 
 from __future__ import annotations

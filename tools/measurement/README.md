@@ -122,8 +122,7 @@ The existing `n_raters` result field counts these groups; the report labels them
 as configurations. The smoothing adds two pseudo-items, not extra independent
 observations. Their empirical percentiles are not bounds on attacker
 ability. Different item mixes, missing judgments and reference-label errors limit
-all of these summaries. Historical simulation assumptions must be checked
-separately before applying their conclusions to these measurements.
+all of these summaries.
 
 ## Optional research adjustment with external calibration
 
@@ -131,9 +130,8 @@ Use `adjusted_error_correlations(result, items, difficulty_logits)` for pair
 results, or `adjusted_rho(...)` for their equal-weight mean. `report` accepts the
 same `difficulty_logits` keyword and prints raw and adjusted results separately.
 
-This is a separate research capability. The repository's controlled workflow
-records and example corpus do not provide a real-world calibration dataset.
-Neither the default report nor unlabeled-data analysis requires one.
+This adjustment requires independent difficulty calibration. Neither the default
+report nor unlabeled-data analysis requires it.
 
 Supply a mapping from labeled item ID to an independently calibrated difficulty logit.
 For a reference panel's error probability q, the offset is `log(q / (1 - q))`.

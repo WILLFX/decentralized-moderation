@@ -55,8 +55,6 @@ provider's EIP-1193 interface. A single injected provider is the fallback when n
 wallet announces. The selected provider stays bound to the page's current session;
 a later announcement cannot replace it. Reader has no signing path.
 
-Historical simulation models and their findings are archived separately.
-
 ## Public data and private work
 
 Contracts record addresses, commitments, revealed votes, outcomes and payments.

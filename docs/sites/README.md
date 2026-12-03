@@ -38,7 +38,7 @@ recovery files are not part of these builds.
 
 ## Rebuild
 
-Follow the [tool setup](../BUILD_AND_TEST.md), then run:
+Follow the [tool setup](../BUILD.md), then run:
 
 ```sh
 bash build.sh publisher

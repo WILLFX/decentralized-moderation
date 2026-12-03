@@ -130,7 +130,7 @@ async function main() {
     url: `${localEndpoint(session.home)}/bzz/${uploaded.reference}/`,
     assets: collection.entries.map(e => ({ name: e.name, bytes: e.bytes.length, sha256: e.sha256 })),
     publicRoundTripVerified: true, wasmMediaTypeVerified: true,
-    scope: 'New local collection only; original sites and moderation chain unchanged. Browser/MetaMask test pending.' };
+    scope: 'New local collection only; original sites and moderation chain unchanged.' };
   stage = 'Saving the local publication receipt';
   await mkdir(join(root, 'tools', 'local-session', 'receipts'), { recursive: true });
   await writeFile(join(root, 'tools', 'local-session', 'receipts', role === 'moderator' ? 'local-publication.json' : `local-${role}-publication.json`), JSON.stringify(receipt, null, 2) + '\n');

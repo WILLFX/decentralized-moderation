@@ -10,7 +10,7 @@ protocol behavior involved before proposing an implementation.
 - [Protocol](specs/protocol.md): the current rules and their on-chain interfaces.
 - [Metadata](docs/METADATA.md): fields, references and topic normalization.
 - [Operator guide](docs/OPERATORS.md): deployment and service configuration.
-- [Build and test](docs/BUILD_AND_TEST.md): pinned tools and local commands.
+- [Build](docs/BUILD.md): pinned tools and local commands.
 
 The [testnet release](docs/releases/TESTNET_MVP.md) identifies the source used for
 the published applications. Later documentation changes do not change those builds
@@ -40,7 +40,7 @@ Changing that text requires a new guidelines hash and deployment identity.
 ## Keep local material out of contributions
 
 Do not commit wallet keys, credentials, node data, private RPC settings, postage
-operator state, drafts, private recovery files or working reports. The public
+operator state, drafts or private recovery files. The public
 profiles in `deployments/chiado/` contain only release configuration and optional
 local-Bee connection presets. Preserve that boundary when adding examples.
 

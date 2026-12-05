@@ -48,6 +48,12 @@ version; anyone can activate it after the notice period. `verify` checks the bou
 connections. `script/DeployChiado.s.sol` adds the TEST faucet token and enforces
 chain ID 10200. Its `runChiado(deployer, authorizer, noticePeriod)` takes public
 addresses; it does not assume the deployer controls governance.
+For an existing family, `runVersion(config, authority)` creates only the new
+moderation version. It requires the configured token and registries to match the
+already-bound authority, validates the guideline bytes, and leaves proposal and
+activation to the existing authorizer and notice period. `DeployChiado` also
+enforces chain ID 10200 on this path.
+
 A dry script run simulates; broadcasting/signing is a separate operator action.
 
 The root `MODERATION_GUIDELINES.md` supplies the immutable guideline hash. Do not

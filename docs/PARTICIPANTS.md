@@ -112,8 +112,8 @@ If ownership cannot be read, it is shown as unknown; the normal vote and recover
 checks still apply. Older sources without origin records retain their existing
 review and settlement paths.
 
-On deployments with progressive selection, **Selected case** shows the required
-selection bits and the next widening time at the last chain read. Selection widens
+On deployments with progressive selection, case cards and **Selected case** show
+the required selection bits and the next widening time at the last chain read. Selection widens
 every 30 minutes until the committee receives its third valid commitment. That
 commitment locks selection and leaves 15 more minutes to commit. Refresh the case
 to check eligibility; older deployments retain their original selection rules.

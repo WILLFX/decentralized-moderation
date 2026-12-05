@@ -118,6 +118,13 @@ fingerprints and case-completion rights. New runtime hashes and fingerprints mus
 be reviewed before a replacement proposal; existing profile pins do not change
 automatically.
 
+`Deploy.s.sol.runVersion(config, authority)` deploys a replacement into an existing
+family without creating a new stake registry or index. It checks the authority's
+bound addresses and token, and uses the same guideline validation as a new-family
+deployment. The existing authorizer must still propose the exact code/rules hashes
+and wait its notice period. Profiles retain older registered versions for completion
+and recovery while selecting the newly activated version for new submissions.
+
 Profiles for persistent deployments include an explicit `deployment.persistent`
 object with this shape:
 

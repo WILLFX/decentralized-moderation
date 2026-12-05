@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {Moderation} from "../src/Moderation.sol";
 import {Deploy} from "./Deploy.s.sol";
+import {ModerationAuthority} from "../src/ModerationAuthority.sol";
 import {ChiadoTestToken} from "../src/testnet/ChiadoTestToken.sol";
 
 /// @notice Chiado-only deployment with explicit governance. The family starts inactive.
@@ -23,6 +24,12 @@ contract DeployChiado is Deploy {
     {
         requireChiado();
         return super.deploy(cfg, stakeAmount, authorizer, noticePeriod);
+    }
+    function deployVersion(Moderation.Config memory cfg, ModerationAuthority authority_)
+        public override returns (Moderation)
+    {
+        requireChiado();
+        return super.deployVersion(cfg, authority_);
     }
     function runChiado(address deployer, address authorizer, uint256 noticePeriod)
         external returns (Stack memory stack, ChiadoTestToken testToken)

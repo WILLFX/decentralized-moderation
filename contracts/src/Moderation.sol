@@ -431,8 +431,8 @@ contract Moderation is ReentrancyGuard {
 
     /// @dev One vote per case, not per committee. A moderator eligible for both
     ///      committees of a round votes in whichever they reach first.
-    ///      Whether eligibility should instead be one-shot — so that declining
-    ///      committee A forfeits committee B — is open (`specs/protocol.md` §10.2).
+    ///      Declining A does not consume that vote: an otherwise eligible
+    ///      moderator can still join B.
     function commit(uint256 caseId, bytes32 h) external {
         Case storage c = cases[caseId];
         uint8 committee = _currentCommittee(caseId);

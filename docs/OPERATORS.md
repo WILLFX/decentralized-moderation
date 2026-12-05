@@ -48,27 +48,48 @@ The notice period is fixed at authority creation. See the
 and the rights retained by earlier versions. The current Chiado values are in the
 [release entry](releases/TESTNET_MVP.md).
 
-Standalone deployments are also supported. For your own deployment, install the
-[build tools](BUILD.md), provision funds for the deploying account and
-choose the token, stake, fees, deadlines,
-reveal minimum, freeze duration and guidelines. `contracts/script/Deploy.s.sol`
-creates the stake registry, index and moderation contract and links them.
-`DeployChiado.s.sol` additionally creates the public TEST faucet token and requires
-Chiado. Its deployment is six transactions: four contract creations and two links.
+For a new deployment, install the [build tools](BUILD.md) and supply its token,
+stake, fees, reveal/challenge periods, reveal minimum, freeze duration and guidelines.
+The current source fixes widening tiers at 30 minutes and the window after the
+third commitment at 15 minutes. `Deploy.s.sol` creates four contracts: the authority,
+stake registry, index and moderation version. Registry binding and version proposal
+are later authorizer actions; activation follows the notice period.
 
-A Chiado simulation, run from `contracts/`, uses public configuration only:
+`DeployChiado.s.sol` additionally creates the TEST faucet token, for five contract
+creations. Its entry point takes a deployer, authorizer and notice period:
 
 ```sh
 forge script script/DeployChiado.s.sol:DeployChiado \
-  --sig 'runChiado(address)' "$DEPLOYER_ADDRESS" \
+  --sig 'runChiado(address,address,uint256)' \
+  "$DEPLOYER_ADDRESS" "$AUTHORIZER_ADDRESS" "$NOTICE_PERIOD_SECONDS" \
   --sender "$DEPLOYER_ADDRESS" --rpc-url "$CHIADO_RPC"
 ```
 
-Without a broadcast flag this prepares a simulation, not a live deployment. Review
-the chosen parameters and transactions, then use your normal wallet or Foundry
-signer workflow to deploy. Keep keys and signer configuration out of the repository
-and public profiles. For the standalone scripts, complete both registry links;
-a created but unlinked stack cannot perform its intended work.
+Without broadcasting, this command only prepares the calls. Signing and broadcasting
+are separate operator actions. Keep keys and signer configuration out of the repository.
+
+### Replace moderation logic in an existing family
+
+Use `Deploy.s.sol.runVersion(config, authority)` instead of creating another registry
+family. `DeployChiado.s.sol` exposes the same entry point with its Chiado chain check.
+The config must name the existing authority's exact token, stake registry and index.
+The script validates those links and the guideline bytes, then creates only a new
+moderation contract. It does not bind registries, propose or activate a replacement.
+
+For widening, use `commitWindow = 900` and `maxWaitForThird = 1800` (the tier
+interval, not the whole committee timeout). Retain the other reviewed settings and
+existing guideline identity unless a separate protocol change is intended.
+The existing Safe/authorizer then proposes the new runtime hash and `rulesHash()`,
+waits the authority's existing notice period, and activates the candidate.
+Stakes, index entries and outstanding cases remain in their existing contracts.
+
+After activation, select the new moderation address in the Publisher, Moderator
+and Reader profiles, with its actual runtime and rules hashes. Keep every earlier
+registered version and its original guideline pins in `persistent.versions` so
+old cases, private recovery and saved transactions remain accessible. The existing
+authority, stake, index and token pins stay unchanged. Publish matching application
+builds and profiles together; keep released links and records tied to their actual
+source revision until that release is published.
 
 Record the actual addresses and the Keccak-256 hash of each deployed runtime. This
 **code hash** identifies the code at the address. Build profiles from those values,

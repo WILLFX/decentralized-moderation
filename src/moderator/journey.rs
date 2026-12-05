@@ -556,11 +556,14 @@ pub(super) fn work_rows(app: &App) -> Result<()> {
         p.set_class_name("status");
         p.set_text_content(Some(&match result {
             Ok(e) => format!(
-                "{}\n{}{}\nChecked at block {}.",
+                "{}\n{}{}{}\nChecked at block {}.",
                 view::question(&e.snapshot.case),
                 view::own_duty(&e.snapshot, e.eligibility),
                 view::deadline(&e.snapshot)
                     .map(|(label, n)| format!("\n{label}: {}", moment(n)))
+                    .unwrap_or_default(),
+                view::eligibility_guidance(&e.snapshot, e.eligibility_schedule.as_ref())
+                    .map(|text| format!("\n{text}"))
                     .unwrap_or_default(),
                 e.snapshot.source.number
             ),
@@ -592,10 +595,13 @@ pub(super) fn browse_rows(cases: &[CaseEvidence]) {
         article.set_class_name("work-card");
         let p = document().create_element("p").unwrap();
         p.set_text_content(Some(&format!(
-            "Case {} · {}\n{}",
+            "Case {} · {}\n{}{}",
             e.snapshot.case_id,
             case_actions(&e.snapshot, e.eligibility).state,
-            view::question(&e.snapshot.case)
+            view::question(&e.snapshot.case),
+            view::eligibility_guidance(&e.snapshot, e.eligibility_schedule.as_ref())
+                .map(|text| format!("\n{text}"))
+                .unwrap_or_default()
         )));
         article.append_child(&p).unwrap();
         let button = document().create_element("button").unwrap();

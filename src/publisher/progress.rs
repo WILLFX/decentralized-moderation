@@ -50,9 +50,9 @@ fn plan(r: &Ready) -> Plan {
     } else if r.submission_open {
         "Check the saved submission receipt. Do not submit again while the earlier request is unresolved."
     } else if r.existing_work {
-        "Use My publications or Saved requests to continue existing work. New publication payments are disabled in this profile."
+        "Use My submissions or Saved requests to continue existing work. New publication payments are disabled in this profile."
     } else if r.submitted && !r.resubmit {
-        "The matching submission is confirmed. Open it in My publications to check moderation and current listing status. To submit the same publication again, explicitly choose deliberate resubmission below; this pays another fee."
+        "The matching submission is confirmed. Open it in My submissions to check moderation and current listing status. To submit the same publication again, explicitly choose deliberate resubmission below; this pays another fee."
     } else if r.version_closed {
         "This version is closed to new publications. Choose the active version in Source & wallet; existing publications and refunds remain available."
     } else if !r.content {
@@ -201,8 +201,14 @@ pub(super) fn explain(a: &Rc<RefCell<App>>, code: &str, fallback: &str) -> Strin
         return "Choose the wallet you want to connect.".into();
     }
     let help=match code {
+        "REMOVAL_CASE_REQUIRED"=>"Enter the positive case ID of the approved listing, then read its target approval.",
+        "REMOVAL_FAMILY_REQUIRED"=>"Choose a persistent deployment profile that includes the approval's source contract.",
+        "REMOVAL_APPROVED_LIST_REQUIRED"=>"The target must be a finalized, approved listing case.",
+        "REMOVAL_ALREADY_OPEN"=>"A removal review is already open for this approval. Follow that case instead of paying for another request.",
+        "REMOVAL_ALREADY_COMPLETED"=>"An approved removal already completed for this approval. A newer listing has its own source case.",
+        "REMOVAL_REVIEW_REQUIRED"|"REMOVAL_TARGET_CHANGED"=>"Read the target approval again and acknowledge the exact removal request before payment.",
         "OTHER_VERSION_REQUEST_UNRESOLVED"=>"An earlier request in another case contract is unresolved. Select its original contract in Source & wallet and check the saved receipt before trying again.",
-        "EXISTING_WORK_ONLY"=>"This profile is for existing work. Use My publications or Saved requests; new publication payments are disabled.",
+        "EXISTING_WORK_ONLY"=>"This profile is for existing work. Use My submissions or Saved requests; new publication payments are disabled.",
         "VERSION_CLOSED_TO_SUBMISSIONS"=>"This contract is closed to new publications. Choose the active case contract in Source & wallet, or refresh the profile. Existing receipts and refunds are still available.",
         "UNKNOWN_CASE_VERSION"|"DEPLOYMENT_VERSION_MISMATCH"|"SELECTED_VERSION_MISMATCH"|"CASE_VERSION_MISMATCH"=>"The profile and verified case version do not match. Refresh the intended deployment profile; keep existing recovery files and saved requests.",
         "INVALID_FEE_AMOUNT"=>"Enter the publication fee as a plain nonnegative decimal within the profile's precision. Do not use commas or exponents. The exact base-unit amount appears below the field.",
@@ -443,7 +449,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         if ready.submission_open {
             "A submission is unresolved. Check its receipt before sending again."
         } else if ready.submitted && !ready.resubmit {
-            "Matching submission confirmed. Continue in My publications; approval alone never creates a case."
+            "Matching submission confirmed. Continue in My submissions; approval alone never creates a case."
         } else {
             "Submit pays the selected token fee and requests moderation. After broadcast, check the submission receipt here to obtain the verified case ID."
         },
@@ -463,5 +469,6 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     if ready.profile && ready.connected && !ready.journal {
         let _ = el("history-maintenance").set_attribute("open", "");
     }
+    removal::render(a);
     journey::render(a);
 }

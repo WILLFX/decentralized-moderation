@@ -6,13 +6,13 @@ use swarm_core::moderator::{
 
 pub(super) fn validate(record: &Value) -> Result<()> {
     if let Some(hint) = record.get("caseHint").filter(|v| !v.is_null()) {
-        if record["action"] != "submit" {
+        if !history::submission(record) {
             return Err("INVALID_CASE_REFERENCE");
         }
         positive(as_str(hint)?)?;
     }
     if let Some(e) = record.get("caseEvidence").filter(|v| !v.is_null()) {
-        if record["action"] != "submit"
+        if !history::submission(record)
             || ["failed", "cancelled", "rejected"].contains(&record["state"].as_str().unwrap_or(""))
             || e.as_object()
                 .ok_or("INVALID_CASE_REFERENCE")?
@@ -68,7 +68,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) -> Result<()> {
     let submissions = records
         .iter()
         .rev()
-        .filter(|r| r["action"] == "submit")
+        .filter(|r| history::submission(r))
         .collect::<Vec<_>>();
     let pages = submissions.len().div_ceil(ledger::PAGE).max(1);
     let current = a.borrow().publication_page.min(pages - 1);
@@ -95,8 +95,23 @@ pub(super) fn render(a: &Rc<RefCell<App>>) -> Result<()> {
         let heading = doc().create_element("h3").unwrap();
         let id = r["caseEvidence"]["caseId"].as_str();
         heading.set_text_content(Some(
-            &id.map(|id| format!("Case {id}"))
-                .unwrap_or_else(|| "Submission awaiting receipt verification".into()),
+            &id.map(|id| {
+                format!(
+                    "{}Case {id}",
+                    if r["action"] == "remove" {
+                        "Removal request: "
+                    } else {
+                        ""
+                    }
+                )
+            })
+            .unwrap_or_else(|| {
+                if r["action"] == "remove" {
+                    "Removal awaiting receipt verification".into()
+                } else {
+                    "Submission awaiting receipt verification".into()
+                }
+            }),
         ));
         card.append_child(&heading).unwrap();
         let status = doc().create_element("p").unwrap();
@@ -121,6 +136,15 @@ pub(super) fn render(a: &Rc<RefCell<App>>) -> Result<()> {
                 .or(r["hash"].as_str())
                 .unwrap_or("No hash returned")
         )));
+        if r["action"] == "remove" {
+            let target = doc().create_element("p").unwrap();
+            target.set_text_content(Some(&format!(
+                "Removal target: {} / Case {}",
+                r["intent"]["targetModeration"].as_str().unwrap_or(""),
+                r["intent"]["targetCaseId"].as_str().unwrap_or("")
+            )));
+            card.append_child(&target).unwrap();
+        }
         refs.append_child(&body).unwrap();
         card.append_child(&refs).unwrap();
         if !["failed", "cancelled", "rejected"].contains(&r["state"].as_str().unwrap_or(""))
@@ -182,7 +206,7 @@ pub(super) async fn open(a: &Rc<RefCell<App>>) -> Result<()> {
     let records = journal(a).load_current(&p, &who)?;
     let record = records
         .iter()
-        .find(|r| recovery::identity(r) == key && r["action"] == "submit")
+        .find(|r| recovery::identity(r) == key && history::submission(r))
         .ok_or("SAVED_REQUEST_NOT_FOUND")?
         .clone();
     let hash = record["caseEvidence"]["transactionHash"]
@@ -219,9 +243,15 @@ pub(super) fn matches(case: &CaseInfo, topics: &[String], intent: &Value, who: &
         return false;
     };
     let claim = swarm_core::keccak256_hex(&[content, metadata].concat());
-    case.action_type == 0
-        && case.target_case_id == Uint256::ZERO
-        && case.submitter.eq_ignore_ascii_case(who)
+    (if removal::is_intent(intent) {
+        case.action_type == 1
+            && intent["targetCaseId"]
+                .as_str()
+                .and_then(|v| Uint256::decimal(v).ok())
+                == Some(case.target_case_id)
+    } else {
+        case.action_type == 0 && case.target_case_id == Uint256::ZERO
+    }) && case.submitter.eq_ignore_ascii_case(who)
         && case.claim_key == claim
         && case.content_hash == intent["contentHash"]
         && case.meta_hash == intent["metaHash"]
@@ -319,6 +349,9 @@ pub(super) async fn read_case(
     if expected.is_some_and(|intent| !matches(&case, &topics, intent, &who)) {
         return Err("SUBMISSION_MISMATCH");
     }
+    if let Some(intent) = expected {
+        removal::verify_target(&p, &ctx, id, &case, intent).await?;
+    }
     let schedule = decode_schedule(
         &io::view(
             &p,
@@ -330,6 +363,16 @@ pub(super) async fn read_case(
         .await?,
     )
     .map_err(|e| e.0)?;
+    let target_contract = if case.action_type == 1 {
+        Some(
+            crate::browser::versioning::case(&p, &ctx.pin, id, &case)
+                .await?
+                .unwrap_or_else(|| p.deployment.moderation.address.clone()),
+        )
+    } else {
+        None
+    };
+    let mut target_owned = 0;
     let mut listed = 0;
     for topic in topics.iter().take(case.topic_count as usize) {
         let raw = io::view(
@@ -343,6 +386,28 @@ pub(super) async fn read_case(
         let value = Uint256::hex(&raw).map_err(|e| e.0)?;
         if value == Uint256::from_u64(1) {
             listed += 1;
+            if let Some(target) = target_contract
+                .as_ref()
+                .filter(|_| p.deployment.persistent.is_some())
+            {
+                let entry =
+                    swarm_core::search::pair_hash(&case.claim_key, topic).map_err(|e| e.0)?;
+                let raw = io::view(
+                    &p,
+                    &ctx,
+                    &p.deployment.index.address,
+                    "originOf(bytes32)",
+                    &entry[2..],
+                )
+                .await?;
+                let origin =
+                    swarm_core::versioning::decode_origin(&p.deployment, &raw).map_err(|e| e.0)?;
+                if origin.moderation.eq_ignore_ascii_case(target)
+                    && origin.case_id == case.target_case_id
+                {
+                    target_owned += 1;
+                }
+            }
         } else if value != Uint256::ZERO {
             return Err("INVALID_MEMBERSHIP");
         }
@@ -401,7 +466,13 @@ pub(super) async fn read_case(
     };
     let height = crate::browser::transport::quantity(as_str(&ctx.source["number"])?)?;
     let refund = crate::browser::token_amounts::describe(owed, p.display.as_ref());
-    let body=format!("Case {id}\n{}\n{phase}{when}{draw}{completed}\n{} outcome: {decision}\nCurrent index membership: {listed} of {} submitted topics listed.\nRefund owed: {refund}; recipient {}.\n{next}\nSource: block {height}, {}. Refresh for current evidence.\nContent: {}\nMetadata: {}",
+    let target_note = target_contract.as_ref().map(|target| {
+        let ownership = if p.deployment.persistent.is_some() {
+            format!(" Still listed under target: {target_owned}; under another approval: {}.", listed - target_owned)
+        } else { String::new() };
+        format!("\nRemoval target: {target} / Case {}.{ownership} Current membership is not a count of rows deleted by this removal.",case.target_case_id)
+    }).unwrap_or_default();
+    let body=format!("Case {id}\n{}\n{phase}{when}{draw}{completed}\n{} outcome: {decision}\nCurrent index membership: {listed} of {} submitted topics listed.{target_note}\nRefund owed: {refund}; recipient {}.\n{next}\nSource: block {height}, {}. Refresh for current evidence.\nContent: {}\nMetadata: {}",
         crate::browser::presentation::question(&case),if case.phase==5 {"Final"} else {"Preliminary"},case.topic_count,case.submitter,time(now),case.content_hash,case.meta_hash);
     let publication_key = if expected.is_some() {
         a.borrow().publication_target.clone()
@@ -420,7 +491,7 @@ pub(super) async fn read_case(
             }
         ),
         membership: format!(
-            "Current index: {listed} of {} submitted topics listed.",
+            "Current index: {listed} of {} submitted topics listed.{target_note}",
             case.topic_count
         ),
         next: if owed != Uint256::ZERO {

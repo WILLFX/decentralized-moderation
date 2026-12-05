@@ -2,6 +2,11 @@
 use super::*;
 pub(super) fn feedback(action: Action) -> &'static str {
     match action {
+        Action::ReadRemoval
+        | Action::RemovalMinimum
+        | Action::ApproveRemoval
+        | Action::SubmitRemoval
+        | Action::CheckRemovalReceipt => "removal-feedback",
         a if a.is_archive() => "archive-feedback",
         a if a.is_content() => "content-feedback",
         Action::OpenPublication => "publication-feedback",
@@ -21,6 +26,7 @@ pub(super) fn feedback(action: Action) -> &'static str {
 // Capture the workspace before awaiting. A late result stays with its initiating task.
 pub(super) fn task_feedback(action: Action, view: journey::View) -> &'static str {
     match view {
+        journey::View::Removal => "removal-feedback",
         journey::View::Source if action == Action::ApplyBee => "bee-feedback",
         journey::View::Source => "setup-feedback",
         journey::View::Records
@@ -93,6 +99,7 @@ pub(super) fn summary(r: &Value, display: Option<&swarm_core::Display>) -> Strin
             format!("Allow the moderation contract to spend exactly {amount}. This permission does not pay the publication fee.\nToken: {}",r["to"].as_str().unwrap_or(""))
         },
         "submit" => format!("Pay the publication fee and submit this content for moderation.\nFee: {}\nContent: {}\nMetadata: {}\nTopic keys: {}",r["intent"]["fee"].as_str().and_then(|v|Uint256::decimal(v).ok()).map(|v|crate::browser::token_amounts::describe(v,display)).unwrap_or_else(||"Unavailable".into()),r["intent"]["contentHash"].as_str().unwrap_or(""),r["intent"]["metaHash"].as_str().unwrap_or(""),r["intent"]["topics"]),
+        "remove" => format!("Pay {} for a removal review. Target approval: {} / Case {}. Newer approvals remain protected.\nContent: {}\nMetadata: {}\nTopic keys: {}",r["intent"]["fee"].as_str().and_then(|v|Uint256::decimal(v).ok()).map(|v|crate::browser::token_amounts::describe(v,display)).unwrap_or_else(||"Unavailable".into()),r["intent"]["targetModeration"].as_str().unwrap_or(""),r["intent"]["targetCaseId"].as_str().unwrap_or(""),r["intent"]["contentHash"].as_str().unwrap_or(""),r["intent"]["metaHash"].as_str().unwrap_or(""),r["intent"]["topics"]),
         "refund" => format!("Withdraw the existing fee refund for Case {} to its original submitter.",r["caseId"].as_str().unwrap_or("")),
         _ => "Unknown request. Do not send it.".into(),
     };

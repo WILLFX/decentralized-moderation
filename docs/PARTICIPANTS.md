@@ -57,7 +57,7 @@ not an upload batch.
    for the displayed moderation contract. Approval does not pay the fee or submit
    a case. Submit explicitly and check the transaction receipt.
 
-Use **My publications** to return to submitted cases. Submission is not approval;
+Use **My submissions** to return to submitted cases. Submission is not approval;
 a preliminary outcome is not final. If a case becomes unresolved, the website can
 show a refund owed to the original submitter. Withdrawing that refund is a separate
 transaction. A later removal can take an approved listing out of the index.
@@ -65,6 +65,23 @@ transaction. A later removal can take an approved listing out of the index.
 Draft files keep authoring text. They do not restore wallet connection, uploaded
 metadata checks or permission to send. **Saved requests** retains transaction
 follow-up. See [publisher history](PUBLISHER_HISTORY.md) for backup and archive use.
+
+## Request removal
+
+In Publisher, choose **Request removal**. Select the approval contract from the
+loaded profile and enter its approved LIST case ID. Reader's listing evidence
+shows both values. The target must belong to the same persistent registry family
+as the active submitting contract; separate deployments are not interchangeable.
+
+Read the target, review its references and current topic ownership, choose the
+fee and acknowledge the request. Approve the exact fee if needed, check that
+receipt, then submit the removal explicitly. No content or metadata upload is
+needed: the contract copies the target approval's references and topics.
+
+Use **Saved requests** for interrupted transactions and **My submissions** to
+reopen the removal case. An approved removal can leave newer approvals listed.
+The case verdict and current index membership are separate facts. An unresolved
+case can have a fee refund payable to its original submitter.
 
 ## Moderate content
 
@@ -84,6 +101,16 @@ In **Selected case**, read the question, content, metadata, topics and guideline
 For a listing, decide whether it belongs in the index. For a removal, decide whether
 an existing listing should be taken out. The practical choices differ: **Approve
 on a removal means remove**, not approve the original content again.
+
+For a removal, **Load and verify review documents** also reads current topic
+ownership. **Refresh listing status** updates it separately during follow-up.
+The panel distinguishes topics listed under the target approval, topics listed
+under another approval, and topics not listed. These observations are dated to
+the same chain block as the case. They do not establish which transaction removed
+a topic, and they do not cancel an existing vote's reveal or settlement duties.
+If ownership cannot be read, it is shown as unknown; the normal vote and recovery
+checks still apply. Older sources without origin records retain their existing
+review and settlement paths.
 
 On deployments with progressive selection, **Selected case** shows the required
 selection bits and the next widening time at the last chain read. Selection widens

@@ -2,7 +2,7 @@
 
 Publisher keeps transaction follow-up in browser storage, scoped to the account,
 chain and moderation contract. These records contain public request data, not
-wallet keys. They help **My publications** find submitted cases and **Saved
+wallet keys. They help **My submissions** find submitted cases and **Saved
 requests** resume receipt checks.
 
 A transaction hash is not a confirmed receipt. Check the affected record after a
@@ -25,7 +25,7 @@ A download alone does not archive anything. Failed or changed backups leave the
 records active. Uncertain records cannot be archived. Archiving does not cancel a
 transaction, settle a case or remove publication follow-up.
 
-Archived records remain available to history, My publications and receipt checks.
+Archived records remain available to history, My submissions and receipt checks.
 A later receipt change can make a record active again until another backup covers
 it. A confirmed submission may still need moderation or have a refund owed.
 
@@ -53,3 +53,12 @@ hosted domain are different origins. Keep exported history when moving between
 them. Public history is separate from authoring drafts and Moderator's encrypted
 private-vote recovery. Older publisher builds may not read the current journal
 format; use the matching release when recovering it.
+
+Removal submissions use the same journal, backup and receipt-recovery flow as
+listing submissions. Their saved action is `remove`; the intent includes
+`targetModeration` and `targetCaseId` alongside the copied content, metadata,
+topics and fee. Receipt verification checks the removal events and the registered
+target before binding a case. Existing listing, approval, refund and archive
+records keep their original formats and remain readable in the updated client.
+Older clients that do not recognize removal records must not be used to edit
+a history containing those requests.

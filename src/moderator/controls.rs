@@ -102,6 +102,7 @@ const IDS: &[&str] = &[
     "read-case",
     "case-id",
     "load-review",
+    "refresh-removal-status",
     "guidelines-read",
     "content-read",
     "draft-approve",
@@ -230,6 +231,11 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
     bind(app.clone(), "refresh-action-time", Command::RefreshSelected);
     bind(app.clone(), "refresh-stake", Command::ReadStake);
     bind(app.clone(), "load-review", Command::Review);
+    bind(
+        app.clone(),
+        "refresh-removal-status",
+        Command::RemovalStatus,
+    );
     bind(app.clone(), "unlock-vault", Command::Unlock);
     bind(app.clone(), "export-vault", Command::Export);
     bind(app.clone(), "verify-backup", Command::Verify);
@@ -464,6 +470,7 @@ pub(super) fn clear_dom() {
     for id in [
         "case-note",
         "review-note",
+        "removal-note",
         "vault-note",
         "vote-note",
         "stake-note",
@@ -701,6 +708,15 @@ pub(super) fn render(app: &App) {
         "refresh-action-time",
         !current || app.controls.selected.is_none(),
     );
+    disabled(
+        "refresh-removal-status",
+        !current
+            || app
+                .controls
+                .selected
+                .as_ref()
+                .is_none_or(|e| e.snapshot.case.action_type != 1 || e.target_moderation.is_none()),
+    );
     if !current {
         return;
     }
@@ -932,6 +948,7 @@ enum Command {
     RefreshSelected,
     ReadStake,
     Review,
+    RemovalStatus,
     Unlock,
     Export,
     Verify,
@@ -1010,6 +1027,7 @@ fn feedback_id(command: Command) -> &'static str {
             "case-note"
         }
         Command::Review => "review-note",
+        Command::RemovalStatus => "removal-note",
         Command::Unlock | Command::Export | Command::Import | Command::Verify => "vault-note",
         Command::Draft(_)
         | Command::Change(_)
@@ -1422,6 +1440,23 @@ fn choose(app: &Rc<RefCell<App>>, e: CaseEvidence) {
     );
 }
 
+async fn removal_case(s: &Session, id: Uint256) -> Result<CaseEvidence> {
+    let mut e = s.read(id, "latest").await?;
+    if e.snapshot.case.action_type == 1 && e.target_moderation.is_some() {
+        let status = evidence::read_removal_status(&s.profile, &e).await;
+        s.current()?;
+        if matches!(
+            status,
+            Err("SOURCE_BLOCK_CHANGED" | "SOURCE_CHAIN_CHANGED" | "CONTEXT_CHANGED")
+        ) {
+            return Err(status.unwrap_err());
+        }
+        e.removal_status = Some(status);
+    }
+    s.current()?;
+    Ok(e)
+}
+
 async fn show_case(app: &Rc<RefCell<App>>, s: &Session, id: Uint256) -> Result<()> {
     app.borrow_mut().controls.case_current = false;
     text(
@@ -1774,8 +1809,32 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
             show_case(app, &s, id).await?;
             notice("Selected case refreshed from verified evidence.")
         }
+        Command::RemovalStatus => {
+            let id = app
+                .borrow()
+                .controls
+                .selected
+                .as_ref()
+                .ok_or("SELECT_CASE_FIRST")?
+                .snapshot
+                .case_id;
+            app.borrow_mut().controls.case_current = false;
+            let e = removal_case(&s, id).await?;
+            let checked = e.removal_status.as_ref().is_some_and(|r| r.is_ok());
+            choose(app, e);
+            notice(if checked {
+                "Current topic ownership checked. The case decision and your vote duties are unchanged."
+            } else {
+                "Listing status could not be checked. Case and vote actions still use their own fresh evidence."
+            })
+        }
         Command::Review => {
-            let e = selected(&app.borrow())?.clone();
+            let mut e = selected(&app.borrow())?.clone();
+            if e.snapshot.case.action_type == 1 {
+                app.borrow_mut().controls.case_current = false;
+                e = removal_case(&s, e.snapshot.case_id).await?;
+                choose(app, e.clone());
+            }
             app.borrow_mut().controls.review = None;
             input("guidelines-read").set_checked(false);
             input("content-read").set_checked(false);

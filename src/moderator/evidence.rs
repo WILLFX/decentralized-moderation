@@ -30,6 +30,13 @@ pub(crate) struct CaseEvidence {
     pub funds: ModeratorFunds,
     pub challenge_bound: bool,
     pub target_moderation: Option<String>,
+    // Presentation only. Signing and reveal reads leave this unset.
+    pub removal_status: Option<Result<Vec<RemovalTopic>>>,
+}
+#[derive(Clone, Debug)]
+pub(crate) struct RemovalTopic {
+    pub key: String,
+    pub origin: Option<swarm_core::versioning::Origin>,
 }
 pub(crate) struct CasePage {
     pub source: SourceBlock,
@@ -323,6 +330,7 @@ async fn case_at(
         false
     };
     Ok(CaseEvidence {
+        removal_status: None,
         target_moderation,
         challenge_bound,
         snapshot,
@@ -354,6 +362,61 @@ async fn read_case_at(
     finish(profile, ctx).await?;
     Ok(result)
 }
+/// Advisory ownership at the selected case's authenticated block. Only explicit
+/// review/follow-up calls use this; never add it to read_case or reveal guards.
+pub(crate) async fn read_removal_status(
+    profile: &ModeratorProfile,
+    e: &CaseEvidence,
+) -> Result<Vec<RemovalTopic>> {
+    if e.snapshot.case.action_type != 1
+        || profile.deployment.persistent.is_none()
+        || e.target_moderation.is_none()
+    {
+        return Err("REMOVAL_ORIGIN_UNAVAILABLE");
+    }
+    let block = &e.snapshot.source;
+    let ctx = Context {
+        source: block.clone(),
+        raw_source: json!({"number":format!("0x{:x}",block.number),"hash":block.hash,"timestamp":format!("0x{:x}",block.timestamp)}),
+        pin: json!({"blockHash":block.hash,"requireCanonical":true}),
+        tag: "latest".into(),
+        purpose: ReadPurpose::Evidence,
+    };
+    let rows = futures_util::future::join_all(e.topics.iter().map(|topic| async {
+        let index = &profile.deployment.index.address;
+        let listed = decode_bool(
+            &view(
+                profile,
+                &ctx,
+                index,
+                "isListed(bytes32,bytes32)",
+                &format!("{}{}", &e.snapshot.case.claim_key[2..], &topic[2..]),
+            )
+            .await?,
+        )
+        .map_err(|err| err.0)?;
+        let origin = if listed {
+            let key = swarm_core::search::pair_hash(&e.snapshot.case.claim_key, topic)
+                .map_err(|err| err.0)?;
+            let raw = view(profile, &ctx, index, "originOf(bytes32)", &key[2..]).await?;
+            Some(
+                swarm_core::versioning::decode_origin(&profile.deployment, &raw)
+                    .map_err(|err| err.0)?,
+            )
+        } else {
+            None
+        };
+        Ok(RemovalTopic {
+            key: topic.clone(),
+            origin,
+        })
+    }))
+    .await;
+    // A changed canonical source is not a recoverable display-only failure.
+    finish(profile, &ctx).await?;
+    rows.into_iter().collect()
+}
+
 pub(crate) async fn read_reveal_pair(
     profile: &ModeratorProfile,
     voter: &str,

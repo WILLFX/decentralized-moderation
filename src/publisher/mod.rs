@@ -10,6 +10,7 @@ mod presentation;
 mod progress;
 mod publications;
 mod recovery;
+mod removal;
 mod setup;
 mod transfers;
 mod validation;
@@ -30,6 +31,11 @@ use web_sys::{Element, HtmlInputElement};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
+    ReadRemoval,
+    RemovalMinimum,
+    ApproveRemoval,
+    SubmitRemoval,
+    CheckRemovalReceipt,
     PrepareArchive,
     VerifyArchive,
     CommitArchive,
@@ -93,7 +99,10 @@ impl Action {
     fn writes_history(self) -> bool {
         matches!(
             self,
-            Self::Approve
+            Self::ApproveRemoval
+                | Self::SubmitRemoval
+                | Self::CheckRemovalReceipt
+                | Self::Approve
                 | Self::Submit
                 | Self::Refund
                 | Self::CheckReceipt
@@ -167,6 +176,7 @@ struct App {
     authoring_storage_blocked: bool,
     publication_target: Option<String>,
     refund_ready: bool,
+    removal: Option<removal::Target>,
     funding: Option<progress::FundingRead>,
     setup_candidate: Option<setup::Candidate>,
     setup_accepted: Option<setup::Candidate>,
@@ -222,7 +232,7 @@ fn authoring_metadata() -> Result<Value> {
     authoring_fields().metadata().map_err(|e| e.0)
 }
 fn value(id: &str) -> String {
-    if ["entrytype", "mimechoice"].contains(&id) {
+    if ["entrytype", "mimechoice", "removal-contract"].contains(&id) {
         el(id)
             .dyn_into::<web_sys::HtmlSelectElement>()
             .unwrap()
@@ -249,6 +259,8 @@ fn invalidate_review(a: &Rc<RefCell<App>>) {
     s.recovery_target = None;
     s.publication_target = None;
     s.refund_ready = false;
+    s.removal = None;
+    input("removal-ack").set_checked(false);
     s.epoch = s.epoch.wrapping_add(1);
     s.draft = None;
     s.uploaded = false;
@@ -335,7 +347,10 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
                 } else if action.is_archive()
                     || matches!(
                         action,
-                        Action::Approve
+                        Action::ApproveRemoval
+                            | Action::SubmitRemoval
+                            | Action::CheckRemovalReceipt
+                            | Action::Approve
                             | Action::Submit
                             | Action::Refund
                             | Action::CheckReceipt
@@ -451,6 +466,11 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
     match action {
         Action::ExportDraft | Action::ImportDraft => authoring::transfer(a, action).await?,
         Action::UseMinimum => progress::minimum(a)?,
+        Action::ReadRemoval => outcome.message = removal::review(a).await?,
+        Action::RemovalMinimum => removal::minimum(a)?,
+        Action::CheckRemovalReceipt => {
+            outcome.message = progress::check_latest(a, "remove").await?
+        }
         Action::PrepareArchive => outcome.message = archive::prepare(a)?,
         Action::VerifyArchive => outcome.message = archive::verify(a).await?,
         Action::CommitArchive => outcome.message = archive::commit(a).await?,
@@ -602,10 +622,17 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             a.borrow_mut().uploaded = true;
             outcome.message = "Uploaded metadata bytes verified. This does not establish persistence or replication.".into();
         }
-        Action::Approve | Action::Submit | Action::Refund => {
+        Action::Approve
+        | Action::Submit
+        | Action::ApproveRemoval
+        | Action::SubmitRemoval
+        | Action::Refund => {
+            let removing = matches!(action, Action::ApproveRemoval | Action::SubmitRemoval);
+            let approving = matches!(action, Action::Approve | Action::ApproveRemoval);
             let request = match action {
-                Action::Approve => "approve",
+                Action::Approve | Action::ApproveRemoval => "approve",
                 Action::Submit => "submit",
+                Action::SubmitRemoval => "remove",
                 Action::Refund => "refund",
                 _ => unreachable!(),
             };
@@ -616,7 +643,7 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
                 .purpose
                 .check_publication(request)
                 .map_err(|e| e.0)?;
-            if action != Action::Refund {
+            if action != Action::Refund && !removing {
                 content::require(a)?;
             }
             a.borrow_mut().funding = None;
@@ -630,6 +657,7 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             if action != Action::Refund {
                 crate::browser::versioning::require_active(&p, &c.pin).await?;
             }
+            let mut removal_intent = None;
             let (to, data) = if action == Action::Refund {
                 let id = positive(&value("caseid"))?;
                 let (case, owed, _) = io::case(&p, &c, id).await?;
@@ -652,6 +680,41 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
                         id.abi()
                     ),
                 )
+            } else if removing {
+                let intent = removal::fresh(a, &p, &c).await?;
+                let amount = fee(as_str(&intent["fee"])?).map_err(|e| e.0)?;
+                let (min, balance, allowance) = io::funds(&p, &c, &who).await?;
+                if amount < min {
+                    return Err("FEE_TOO_LOW".into());
+                }
+                if balance < amount {
+                    return Err("INSUFFICIENT_BALANCE".into());
+                }
+                let call = if approving {
+                    if allowance >= amount {
+                        return Err("APPROVAL_NOT_NEEDED".into());
+                    }
+                    (
+                        p.deployment.token.address.clone(),
+                        encode_approve(&p.deployment.moderation.address, amount)
+                            .map_err(|e| e.0)?,
+                    )
+                } else {
+                    if allowance < amount {
+                        return Err("INSUFFICIENT_ALLOWANCE".into());
+                    }
+                    (
+                        p.deployment.moderation.address.clone(),
+                        swarm_core::publisher::encode_removal(
+                            as_str(&intent["targetModeration"])?,
+                            positive(as_str(&intent["targetCaseId"])?)?,
+                            amount,
+                        )
+                        .map_err(|e| e.0)?,
+                    )
+                };
+                removal_intent = Some(intent);
+                call
             } else {
                 let d = {
                     let s = a.borrow();
@@ -693,7 +756,9 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             io::finish(&p, &c).await?;
             wallet::check(p.deployment.chain_id, &who).await?;
             active(a, epoch)?;
-            let intended = if action == Action::Submit {
+            let intended = if action == Action::SubmitRemoval {
+                removal_intent
+            } else if action == Action::Submit {
                 let s = a.borrow();
                 let d = s.draft.as_ref().ok_or("DRAFT_REQUIRED")?;
                 Some(
@@ -838,6 +903,17 @@ pub fn start_publisher() -> std::result::Result<(), JsValue> {
     presentation::bind_requests(&a)?;
     publications::bind(&a)?;
     for (id, action, event) in [
+        ("read-removal", Action::ReadRemoval, "click"),
+        ("removal-minimum", Action::RemovalMinimum, "click"),
+        ("removal-funds-refresh", Action::ReadFunds, "click"),
+        ("approve-removal", Action::ApproveRemoval, "click"),
+        ("submit-removal", Action::SubmitRemoval, "click"),
+        (
+            "removal-approval-receipt",
+            Action::CheckApprovalReceipt,
+            "click",
+        ),
+        ("removal-receipt", Action::CheckRemovalReceipt, "click"),
         ("preparearchive", Action::PrepareArchive, "click"),
         ("verifyarchive", Action::VerifyArchive, "click"),
         ("commitarchive", Action::CommitArchive, "click"),
@@ -880,6 +956,7 @@ pub fn start_publisher() -> std::result::Result<(), JsValue> {
     ] {
         bind(&a, id, action, event);
     }
+    removal::bind(&a)?;
     for id in [
         "reference",
         "entrytype",

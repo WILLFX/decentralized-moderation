@@ -17,7 +17,7 @@ impl ProfilePurpose {
 
     /// This only checks profile policy; existing action and contract checks remain required.
     pub fn check_publication(self, action: &str) -> Result<(), CoreError> {
-        if self == Self::ExistingWork && matches!(action, "approve" | "submit") {
+        if self == Self::ExistingWork && matches!(action, "approve" | "submit" | "remove") {
             Err(CoreError("EXISTING_WORK_ONLY"))
         } else {
             Ok(())

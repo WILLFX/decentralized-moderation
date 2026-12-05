@@ -5,6 +5,7 @@ pub(super) enum View {
     #[default]
     Editor,
     Review,
+    Removal,
     Publications,
     Source,
     Records,
@@ -14,6 +15,7 @@ impl View {
         match self {
             Self::Editor => "editor",
             Self::Review => "review",
+            Self::Removal => "removal",
             Self::Publications => "publications",
             Self::Source => "source",
             Self::Records => "records",
@@ -23,6 +25,7 @@ impl View {
         match self {
             Self::Editor => "editor-heading",
             Self::Review => "review-heading",
+            Self::Removal => "removal-heading",
             Self::Publications => "publications-heading",
             Self::Source => "source-heading",
             Self::Records => "records-heading",
@@ -32,6 +35,7 @@ impl View {
         Some(match s {
             "editor" => Self::Editor,
             "review" => Self::Review,
+            "removal" => Self::Removal,
             "publications" => Self::Publications,
             "source" => Self::Source,
             "records" => Self::Records,
@@ -153,6 +157,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         "recovery-feedback",
         "archive-feedback",
         "case-feedback",
+        "removal-feedback",
         "authoring-note",
     ]
     .iter()
@@ -182,6 +187,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             match s.journey.notice_view {
                 View::Editor => "Working in the editor…",
                 View::Review => "Working in Review & submit…",
+                View::Removal => "Working on the removal request…",
                 View::Source => "Working in Source & wallet…",
                 View::Publications => "Refreshing publication status…",
                 View::Records => "Checking saved request history…",
@@ -425,6 +431,14 @@ pub(super) fn request_summary(r: &Value, display: Option<&swarm_core::Display>) 
                 .map(|v| short_amount(v, display))
                 .unwrap_or_else(|| "unavailable amount".into())
         ),
+        "remove" => format!(
+            "Pay {} to request removal of Case {} at {}",
+            amount
+                .map(|v| short_amount(v, display))
+                .unwrap_or_else(|| "unavailable amount".into()),
+            r["intent"]["targetCaseId"].as_str().unwrap_or(""),
+            r["intent"]["targetModeration"].as_str().unwrap_or("")
+        ),
         "refund" => format!(
             "Withdraw existing refund for Case {} to the original submitter",
             r["caseId"].as_str().unwrap_or("")
@@ -479,11 +493,11 @@ pub(super) fn after_action(a: &Rc<RefCell<App>>, action: Action, ok: bool, revis
                     focus("publication-current-heading");
                 }
             }
-            Action::CheckSubmissionReceipt | Action::CheckReceipt => {
+            Action::CheckSubmissionReceipt | Action::CheckRemovalReceipt | Action::CheckReceipt => {
                 if let Ok((p, who, _)) = context(a) {
                     if let Ok(records) = journal(a).load_current(&p, &who) {
                         if records.iter().any(|r| {
-                            r["action"] == "submit"
+                            history::submission(r)
                                 && r["state"] == "confirmed"
                                 && (r["hash"] == value("txhash")
                                     || r["resolution"]["hash"] == value("txhash"))
@@ -570,6 +584,7 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
         "#transaction-recovery" => View::Records,
         "#setup-task" => View::Source,
         "#review" => View::Review,
+        "#removal" => View::Removal,
         _ => a.borrow().journey.view,
     };
     a.borrow_mut().journey.view = initial_view;

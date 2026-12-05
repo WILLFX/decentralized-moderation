@@ -222,6 +222,7 @@ pub(super) fn render(app: &App) {
             .or_else(|| j.follow_case.map(|id| format!("Case {id} · follow-up")))
             .unwrap_or_else(|| "Case workspace".into()),
     );
+    removal_status(app, e);
     if let Some(e) = e {
         let s = &e.snapshot;
         let actions = case_actions(s, e.eligibility);
@@ -372,6 +373,116 @@ pub(super) fn render(app: &App) {
         text("return-note", "");
     }
 }
+fn removal_status(app: &App, evidence: Option<&CaseEvidence>) {
+    let Some(e) = evidence.filter(|e| e.snapshot.case.action_type == 1) else {
+        hidden("removal-review", true);
+        for id in [
+            "removal-origin",
+            "removal-membership",
+            "removal-topics",
+            "removal-note",
+        ] {
+            text(id, "");
+        }
+        return;
+    };
+    hidden("removal-review", false);
+    let c = &e.snapshot.case;
+    let target = e
+        .target_moderation
+        .as_deref()
+        .or_else(|| {
+            app.profile
+                .as_ref()
+                .map(|p| p.deployment.moderation.address.as_str())
+        })
+        .unwrap_or("Unknown source");
+    text(
+        "removal-origin",
+        &format!("Target approval: Case {} at {target}", c.target_case_id),
+    );
+    let decision = match (c.phase, c.preliminary) {
+        (5, 1) => "Removal approved.",
+        (5, 2) => "Removal rejected.",
+        (6, _) => "Unresolved removal.",
+        _ => "Removal review is still open.",
+    };
+    text("removal-decision", decision);
+    let result = if !app.controls.case_current {
+        text(
+            "removal-membership",
+            "Previous listing evidence is no longer current. Refresh listing status.",
+        );
+        None
+    } else {
+        match &e.removal_status {
+            Some(Ok(rows)) => Some(rows),
+            Some(Err(_)) => {
+                text("removal-membership", "Current topic ownership could not be checked. This does not cancel the case or a recorded vote.");
+                None
+            }
+            None => {
+                text(
+                    "removal-membership",
+                    if e.target_moderation.is_some() {
+                        "Current topic ownership has not been checked. Load review documents or refresh listing status."
+                    } else {
+                        "This source does not expose approval ownership. Existing case and vote actions remain available."
+                    },
+                );
+                None
+            }
+        }
+    };
+    if let Some(rows) = result {
+        let owned = rows
+            .iter()
+            .filter(|r| {
+                r.origin.as_ref().is_some_and(|o| {
+                    o.moderation.eq_ignore_ascii_case(target) && o.case_id == c.target_case_id
+                })
+            })
+            .count();
+        let absent = rows.iter().filter(|r| r.origin.is_none()).count();
+        let other = rows.len() - owned - absent;
+        text("removal-membership", &format!("Current topics: {owned} under the target approval; {other} under other approvals; {absent} not listed. Checked at block {}, {}.", e.snapshot.source.number, moment(e.snapshot.source.timestamp)));
+        let details = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let status = match &r.origin {
+                    None => "Not listed".into(),
+                    Some(o)
+                        if o.moderation.eq_ignore_ascii_case(target)
+                            && o.case_id == c.target_case_id =>
+                    {
+                        "Listed under the target approval".into()
+                    }
+                    Some(o) => format!(
+                        "Listed under another approval: {} / Case {}",
+                        o.moderation, o.case_id
+                    ),
+                };
+                format!("Topic {}: {status}\n{}", i + 1, r.key)
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        text(
+            "removal-topics",
+            &format!("{details}\n\nSource block hash: {}", e.snapshot.source.hash),
+        );
+    } else {
+        text(
+            "removal-topics",
+            &e.removal_status
+                .as_ref()
+                .and_then(|r| r.as_ref().err())
+                .map(|code| format!("Details: {code}"))
+                .unwrap_or_else(|| "No current ownership evidence.".into()),
+        );
+    }
+}
+
 pub(super) fn elapsed(app: &App) {
     let j = &app.controls.journey;
     let Some(e) = app.controls.selected.as_ref() else {

@@ -34,6 +34,15 @@
     <section class="current-duty" aria-labelledby="next-heading"><h2 id="next-heading">Next step</h2><p id="next-step">Open a case to see its current duty.</p><div id="participation-links" hidden><a id="participation-stake" href="#stake-section" data-view-link="stake" hidden>Check Stake</a><a id="participation-browse" href="#browse-section" data-view-link="browse" hidden>Browse other cases</a></div></section>
     <div class="case-layout">
       <div class="evidence-column">
+        <section id="removal-review" class="task-panel" hidden aria-labelledby="removal-heading">
+          <h2 id="removal-heading">Removal target and current listings</h2>
+          <p id="removal-origin" class="long-value"></p><p id="removal-decision"></p>
+          <p id="removal-membership" class="status"></p>
+          <p class="hint">The case verdict and current listings are separate facts. A changed listing does not cancel your recorded vote or settlement duty.</p>
+          <button id="refresh-removal-status" class="secondary" type="button">Refresh listing status</button>
+          <p id="removal-note" class="status" role="status" aria-live="polite"></p>
+          <details><summary>Topic ownership at this read</summary><pre id="removal-topics"></pre><p class="hint">Current absence does not prove this removal deleted a topic. Other approvals can also change what is listed.</p></details>
+        </section>
         <details id="review-documents" class="task-panel" open><summary>Content and review documents</summary><button id="load-review" type="button">Load and verify review documents</button><p id="review-note" class="status"></p><h3>Submitted metadata</h3><pre id="metadata">No metadata loaded.</pre><p><a id="content-link" class="content-link" target="_blank" rel="noopener noreferrer">Open content separately</a></p><details><summary>Read the pinned guidelines</summary><pre id="guidelines">Not loaded.</pre></details><label class="check"><input type="checkbox" id="guidelines-read">I have read the verified guidelines.</label><label class="check"><input type="checkbox" id="content-read">I have reviewed the submitted content.</label></details>
         <details class="evidence-details"><summary>Case evidence and timing details</summary><p id="case-context" class="hint"></p><pre id="case-facts">No selected case.</pre><p id="phase-timing" class="status"></p></details>
       </div>

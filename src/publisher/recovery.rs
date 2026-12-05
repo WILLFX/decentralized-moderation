@@ -310,10 +310,14 @@ pub(super) async fn check(a: &Rc<RefCell<App>>) -> Result<ReceiptOutcome> {
         "A mined self-transfer consumed the original request's nonce. The saved request is cancelled; this does not approve a fee or submit a publication.".into()
     } else if !success {
         "The matching transaction was mined but reverted. The saved request is marked failed. Refresh the relevant case or allowance before preparing another transaction.".into()
-    } else if record["action"] == "submit" {
+    } else if history::submission(record) {
         let id = io::submission_receipt(&p, &receipt, &record["intent"], &who).await?;
         submission = Some(id);
-        format!("Submission confirmed and exact intent matched: Case {id}. This entered moderation; it does not yet mean the content is listed. Open it from My publications for current status.")
+        if record["action"] == "remove" {
+            format!("Removal request confirmed and exact target matched: Case {id}. The listing has not been removed by submission. Open it from My submissions for current status.")
+        } else {
+            format!("Submission confirmed and exact intent matched: Case {id}. This entered moderation; it does not yet mean the content is listed. Open it from My submissions for current status.")
+        }
     } else if record["action"] == "approve" {
         "Approval confirmed. The recipient and exact amount match the saved request. Verify current allowance before submitting.".into()
     } else {

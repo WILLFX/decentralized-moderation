@@ -224,7 +224,12 @@ pub(super) async fn submission_receipt(
     if logs.len() > 512 {
         return Err("RECEIPT_LOG_LIMIT");
     }
-    let signature = swarm_core::keccak256_hex(b"Submitted(uint256,address,bytes32)");
+    let removing = super::removal::is_intent(intent);
+    let signature = swarm_core::keccak256_hex(if removing {
+        b"RemovalSubmitted(uint256,uint256,address)"
+    } else {
+        b"Submitted(uint256,address,bytes32)"
+    });
     let mut found = None;
     for l in logs {
         if !l["address"]
@@ -236,7 +241,7 @@ pub(super) async fn submission_receipt(
         }
         if found.is_some()
             || l["removed"] == true
-            || l["topics"].as_array().map(Vec::len) != Some(3)
+            || l["topics"].as_array().map(Vec::len) != Some(if removing { 4 } else { 3 })
             || l["blockHash"] != receipt["blockHash"]
             || l["transactionHash"] != receipt["transactionHash"]
         {
@@ -246,7 +251,15 @@ pub(super) async fn submission_receipt(
         if id == Uint256::ZERO {
             return Err("INVALID_SUBMITTED_EVENT");
         }
-        if !as_str(&l["topics"][2])?.eq_ignore_ascii_case(&format!("0x{:0>64}", &who[2..])) {
+        if removing {
+            if Uint256::hex(as_str(&l["topics"][2])?).map_err(|e| e.0)?
+                != Uint256::decimal(as_str(&intent["targetCaseId"])?).map_err(|e| e.0)?
+                || !as_str(&l["topics"][3])?.eq_ignore_ascii_case(&format!("0x{:0>64}", &who[2..]))
+                || l["data"] != "0x"
+            {
+                return Err("SUBMISSION_MISMATCH");
+            }
+        } else if !as_str(&l["topics"][2])?.eq_ignore_ascii_case(&format!("0x{:0>64}", &who[2..])) {
             return Err("SUBMISSION_MISMATCH");
         }
         let mut bytes = hex::decode(
@@ -264,31 +277,46 @@ pub(super) async fn submission_receipt(
             .map_err(|_| "INVALID_INTENT")?,
         );
         let claim = swarm_core::keccak256_hex(&bytes);
-        if l["data"] != claim {
+        if !removing && l["data"] != claim {
             return Err("SUBMISSION_MISMATCH");
         }
         let (c, _, topics) = case(p, &ctx, id).await?;
-        let expected = intent["topics"].as_array().ok_or("INVALID_INTENT")?;
-        if !(1..=5).contains(&expected.len()) || topics.len() != 5 {
-            return Err("INVALID_INTENT");
-        }
-        if c.action_type != 0
-            || c.target_case_id != Uint256::ZERO
-            || !c.submitter.eq_ignore_ascii_case(who)
-            || c.content_hash != intent["contentHash"]
-            || c.meta_hash != intent["metaHash"]
-            || c.claim_key != claim
+        if !super::publications::matches(&c, &topics, intent, who)
             || c.pot != swarm_core::publisher::fee(as_str(&intent["fee"])?).map_err(|e| e.0)?
-            || c.topic_count as usize != expected.len()
-            || !expected
-                .iter()
-                .enumerate()
-                .all(|(i, v)| v.as_str() == topics.get(i).map(String::as_str))
-            || topics[expected.len()..]
-                .iter()
-                .any(|s| s[2..].bytes().any(|b| b != b'0'))
         {
             return Err("SUBMISSION_MISMATCH");
+        }
+        super::removal::verify_target(p, &ctx, id, &c, intent).await?;
+        if removing {
+            let cross =
+                swarm_core::keccak256_hex(b"CrossVersionRemovalSubmitted(uint256,address,uint256)");
+            let events =
+                logs.iter()
+                    .filter(|e| {
+                        e["address"].as_str().is_some_and(|v| {
+                            v.eq_ignore_ascii_case(&p.deployment.moderation.address)
+                        }) && e["topics"][0] == cross
+                    })
+                    .collect::<Vec<_>>();
+            if events.len() != 1 {
+                return Err("SUBMISSION_MISMATCH");
+            }
+            let e = events[0];
+            if e["removed"] == true
+                || e["topics"].as_array().map(Vec::len) != Some(4)
+                || e["data"] != "0x"
+                || e["blockHash"] != receipt["blockHash"]
+                || e["transactionHash"] != receipt["transactionHash"]
+                || Uint256::hex(as_str(&e["topics"][1])?).map_err(|e| e.0)? != id
+                || !as_str(&e["topics"][2])?.eq_ignore_ascii_case(&format!(
+                    "0x{}",
+                    swarm_core::versioning::address_word(as_str(&intent["targetModeration"])?)
+                        .map_err(|e| e.0)?
+                ))
+                || Uint256::hex(as_str(&e["topics"][3])?).map_err(|e| e.0)? != c.target_case_id
+            {
+                return Err("SUBMISSION_MISMATCH");
+            }
         }
         found = Some(id);
     }

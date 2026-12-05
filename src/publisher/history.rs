@@ -68,6 +68,10 @@ impl WalletRequest {
     }
 }
 
+pub(super) fn submission(record: &Value) -> bool {
+    matches!(record["action"].as_str(), Some("submit" | "remove"))
+}
+
 pub(super) fn resolved(record: &Value) -> bool {
     ["confirmed", "failed", "cancelled", "rejected"]
         .contains(&record["state"].as_str().unwrap_or(""))
@@ -215,7 +219,8 @@ pub(super) fn validate_retained(
         if r["chainId"] != p.deployment.chain_id
             || r["contract"] != p.deployment.moderation.address
             || r["publisher"] != who
-            || !["approve", "submit", "refund"].contains(&r["action"].as_str().unwrap_or(""))
+            || !["approve", "submit", "remove", "refund"]
+                .contains(&r["action"].as_str().unwrap_or(""))
             || ![
                 "requesting",
                 "unknown",
@@ -243,19 +248,29 @@ pub(super) fn validate_retained(
                 return Err("INVALID_HISTORY");
             }
         }
-        if r["action"] == "submit" {
+        if submission(r) {
             let intent = r["intent"].as_object().ok_or("INVALID_HISTORY")?;
-            if intent
-                .keys()
-                .any(|k| !["contentHash", "metaHash", "topics", "fee"].contains(&k.as_str()))
+            let allowed = if r["action"] == "remove" {
+                &[
+                    "contentHash",
+                    "metaHash",
+                    "topics",
+                    "fee",
+                    "targetModeration",
+                    "targetCaseId",
+                ][..]
+            } else {
+                &["contentHash", "metaHash", "topics", "fee"][..]
+            };
+            if intent.len() != allowed.len()
+                || intent.keys().any(|k| !allowed.contains(&k.as_str()))
             {
                 return Err("INVALID_HISTORY");
             }
             for field in ["contentHash", "metaHash"] {
-                if Uint256::hex(r["intent"][field].as_str().ok_or("INVALID_HISTORY")?)
-                    .map_err(|_| "INVALID_HISTORY")?
-                    == Uint256::ZERO
-                {
+                let hash = Uint256::hex(r["intent"][field].as_str().ok_or("INVALID_HISTORY")?)
+                    .map_err(|_| "INVALID_HISTORY")?;
+                if r["action"] == "submit" && hash == Uint256::ZERO {
                     return Err("INVALID_HISTORY");
                 }
             }
@@ -318,6 +333,23 @@ pub(super) fn validate_retained(
                         .map_err(|_| "INVALID_HISTORY")?,
                 )
                 .map_err(|_| "INVALID_HISTORY")?
+            }
+            "remove" => {
+                let i = &r["intent"];
+                // Copy the on-chain target exactly, even if its metadata is unusable.
+                // LIST authoring restrictions must not prevent removing a bad approval.
+                for topic in i["topics"].as_array().ok_or("INVALID_HISTORY")? {
+                    if Uint256::hex(as_str(topic)?).map_err(|e| e.0)? == Uint256::ZERO {
+                        return Err("INVALID_HISTORY");
+                    }
+                }
+                let amount = fee(as_str(&i["fee"])?).map_err(|e| e.0)?;
+                swarm_core::publisher::encode_removal(
+                    as_str(&i["targetModeration"])?,
+                    positive(as_str(&i["targetCaseId"])?)?,
+                    amount,
+                )
+                .map_err(|e| e.0)?
             }
             "refund" => {
                 let id = positive(r["caseId"].as_str().ok_or("INVALID_HISTORY")?)?;
@@ -635,24 +667,36 @@ fn guard_state(records: &[Value], action: &str, intent: &Value, caseid: &str) ->
                         && r["intent"]["metaHash"] == intent["metaHash"]
                         && r["intent"]["topics"] == intent["topics"])
             }
+            "remove" => {
+                r["action"] == "approve"
+                    || r["action"] == "remove"
+                        && same_hex_bytes(
+                            &r["intent"]["targetModeration"],
+                            &intent["targetModeration"],
+                            Some(20),
+                        )
+                        && r["intent"]["targetCaseId"] == intent["targetCaseId"]
+            }
             "refund" => r["action"] == "refund" && r["caseId"] == caseid,
             _ => false,
         };
         if matching && !resolved(r) {
             return Err("CHECK_PRIOR_TRANSACTION_BEFORE_RESENDING");
         }
-        repeated |=
-            matching && r["state"] == "confirmed" && r["action"] == "submit" && action == "submit";
+        repeated |= matching
+            && r["state"] == "confirmed"
+            && r["action"] == action
+            && ["submit", "remove"].contains(&action);
     }
     Ok(repeated)
 }
 fn related_submissions(records: &[Value], action: &str) -> Vec<Value> {
-    if action != "submit" {
+    if !["submit", "remove"].contains(&action) {
         return vec![];
     }
     records
         .iter()
-        .filter(|r| r["action"] == "submit")
+        .filter(|r| r["action"] == action)
         .cloned()
         .collect()
 }
@@ -665,7 +709,7 @@ pub(super) fn guard_family(
     intent: &Value,
     caseid: &str,
 ) -> Result<()> {
-    if action != "submit" {
+    if !["submit", "remove"].contains(&action) {
         return guard(records, action, intent, caseid);
     }
     let mut all = records.to_vec();
@@ -689,7 +733,7 @@ pub(super) fn guard_family(
     guard(&all, action, intent, caseid)
 }
 pub(super) fn guard(records: &[Value], action: &str, intent: &Value, caseid: &str) -> Result<()> {
-    if guard_state(records,action,intent,caseid)? && !web_sys::window().unwrap().confirm_with_message("This exact publication already has a confirmed submission. Submit it again deliberately?").map_err(|_|"CONFIRMATION_FAILED")? {return Err("RESUBMISSION_CANCELLED");}
+    if guard_state(records,action,intent,caseid)? && !web_sys::window().unwrap().confirm_with_message(if action == "remove" { "A removal of this exact approval already has a confirmed submission. Request another review deliberately and pay another fee?" } else { "This exact publication already has a confirmed submission. Submit it again deliberately?" }).map_err(|_|"CONFIRMATION_FAILED")? {return Err("RESUBMISSION_CANCELLED");}
     Ok(())
 }
 pub(super) fn record(

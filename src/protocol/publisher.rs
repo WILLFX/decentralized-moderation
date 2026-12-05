@@ -1,4 +1,4 @@
-//! Exact metadata authoring and unsigned LIST publication for unchanged contracts.
+//! Exact metadata authoring and unsigned listing/removal requests.
 use crate::moderator::Uint256;
 use crate::review::{normalize_topic_text, parse_metadata, swarm_reference};
 use crate::{keccak256_hex, selector, CoreError};
@@ -157,6 +157,20 @@ pub fn encode_submission_parts(
     }
     Ok(data)
 }
+/// Removal targets an existing approval generation; its content is copied on chain.
+pub fn encode_removal(target: &str, id: Uint256, amount: Uint256) -> Result<String> {
+    if id == Uint256::ZERO || amount.0[..16].iter().any(|b| *b != 0) {
+        return Err(CoreError("INVALID_INPUT"));
+    }
+    Ok(format!(
+        "{}{}{}{}",
+        selector("submitRemoval(address,uint256,uint256)"),
+        crate::versioning::address_word(target)?,
+        id.abi(),
+        amount.abi()
+    ))
+}
+
 pub fn claim_key(draft: &Draft) -> Result<String> {
     let mut raw = hex::decode(&hash(&draft.content_hash)?[2..])
         .map_err(|_| CoreError("INVALID_REFERENCE"))?;

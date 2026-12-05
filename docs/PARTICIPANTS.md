@@ -85,6 +85,12 @@ For a listing, decide whether it belongs in the index. For a removal, decide whe
 an existing listing should be taken out. The practical choices differ: **Approve
 on a removal means remove**, not approve the original content again.
 
+On deployments with progressive selection, **Selected case** shows the required
+selection bits and the next widening time at the last chain read. Selection widens
+every 30 minutes until the committee receives its third valid commitment. That
+commitment locks selection and leaves 15 more minutes to commit. Refresh the case
+to check eligibility; older deployments retain their original selection rules.
+
 ### Save, commit and reveal
 
 1. Create or unlock private vote storage in **Recovery**. Save your choice, export

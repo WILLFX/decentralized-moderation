@@ -1,6 +1,7 @@
 # Moderation protocol
 
-This reference describes the implemented protocol used by the [testnet MVP](../docs/releases/TESTNET_MVP.md).
+This reference describes the current contract source. The [testnet release](../docs/releases/TESTNET_MVP.md)
+identifies the deployed revision; existing deployments retain their original rules.
 Deployment parameters are constructor values. The release entry gives the Chiado
 values; another deployment can choose different values. Browser procedures are in
 the [participant guide](../docs/PARTICIPANTS.md).
@@ -45,7 +46,8 @@ Let `S` be the number of staked addresses when a case opens. Define:
 
 ```text
 N = floor(log2(max(S, 1)))
-bits = max(N - 4, 0)
+startingBits = max(N - 4, 0)
+bits = max(startingBits - floor(secondsSinceCommitteeOpened / 1800), 0)
 selection probability = 1 / 2^bits
 ```
 
@@ -67,7 +69,26 @@ Previously used addresses cannot vote again in the case.
 For example, 64 staked addresses produce `bits = 2`, a one-in-four selection chance
 and an expected 16 passing addresses before participation and other exclusions.
 At 1,000, the expectation is 31.25. Below 32, all addresses pass the lottery.
-These are selection expectations, not fixed group sizes or guaranteed attendance.
+These are the initial selection expectations, not fixed group sizes or guaranteed
+attendance. Before the third valid commitment, each full 30-minute interval removes
+one required bit. The same seed and hash input remain in use, so qualification is
+nested: every previously selected address remains selected. Current stake, freeze
+and unused-vote checks still apply.
+
+A and B have independent clocks in every round. The third valid commitment locks
+the threshold in effect at its execution timestamp. The committee remains open
+for 15 more minutes; later commitments neither widen selection nor extend closing.
+A third commitment at minute 29 locks the initial threshold and closes at minute
+44. At exactly minute 30 it locks the threshold with one fewer bit and closes at
+minute 45, provided that committee has not already timed out.
+
+Each committee receives a full 30-minute interval at zero bits, including one that
+starts at zero. With starting bits 2, for example, its tiers are 2 for minutes
+0–30, 1 for 30–60, then 0 for 60–90. Without a third commitment it closes at minute
+90. A zero-bit committee closes at minute 30 unless its third commitment arrives
+strictly before that deadline. At zero, the hash is irrelevant and no seed lookup
+is required. Every currently staked, unfrozen address with an unused case vote
+can commit while the window is open.
 `isEligible` reports the current selection/time result; the committing call also
 checks stake, freeze, the unused vote slot and the commitment.
 
@@ -81,42 +102,74 @@ and 2; 0 means no outcome.
 
 ### 4.1 Scheduling, commitment and revelation
 
-Use `M = maxWaitForThird`, `W = commitWindow` and `g = seedLag`. At opening block
-`b0` and timestamp `t0`, the first group's seed target is `b0 + g`. The pair schedule
-starts with:
+For this contract version, `maxWaitForThird` is the eligibility-tier interval
+`T = 30 minutes`, and `commitWindow` is `W = 15 minutes`; the constructor enforces
+both values. Let `L = (startingBits + 1) * T` and `g = seedLag`. At opening block
+`b0` and timestamp `t0`, A's seed target is `b0 + g`. The initial schedule is:
 
 ```text
-A deadline = t0 + M
-B deadline = t0 + 2*M
-B seed target = b0 + ceil(M/5) + g
+A opens = t0
+A deadline = t0 + L
+B opens = A deadline
+B deadline = A deadline + L
+B seed target = b0 + ceil(L/5) + g
 ```
 
-The first group's third valid commitment at block `b3`, timestamp `t3`, revises
-that schedule once:
+A's third valid commitment at block `b3`, timestamp `t3`, revises the schedule once:
 
 ```text
 A deadline = t3 + W
-B deadline = t3 + W + M
+B opens = A deadline
+B deadline = A deadline + L
 B seed target = b3 + ceil(W/5) + g
 ```
 
-The third commitment is refused if the old/new target cannot remain valid and
-future. Later commitments cannot revise the pair. This scheduling uses a minimum
-five-second block timestamp step. The target height is known before its block
-hash exists; seed lag is not a finality rule.
+The revision must leave B's target in the future, as in the preceding contract
+version. It uses the same minimum five-second block timestamp-step assumption.
+B's target is selected before B opens and before the target hash exists. Seed lag
+is not finality. B's clock starts at A's scheduled deadline, independent of a
+closing transaction or B's first voter. Positive-bit admission waits for the
+scheduled hash to become available; zero-bit admission does not require it.
 
-A uses the execution block hash only after its target and through target + 250.
-Unavailable seed evidence can prevent a commitment before the time deadline.
-B's first valid commitment reads its exact target from the EIP-2935 history service
-and caches that hash with the vote. Unavailable, malformed, zero or out-of-window
-history refuses entry. Invalid votes cannot activate or cache B. Subsequent B
-commitments use the cached seed. The third B commitment sets B's deadline to
-its timestamp plus `W`; subsequent commitments cannot extend it.
+B's third valid commitment locks its own threshold and sets its deadline to
+`t3_B + W`. At either committee's closing timestamp, admission is already closed.
+Before the third commitment, the threshold is calculated from chain time on each
+read or transaction: no widening transaction is needed. Challenge rounds reset
+both clocks and seed caches while retaining the case's original starting bits.
+
+For positive-bit selection, both committees use their exact original target hash:
+the recent-block opcode first, then EIP-2935 history through target + 8191 blocks.
+A successful positive-bit commitment retains that hash for the rest of the round.
+Later commitments use the retained hash. No earlier cache transaction is required,
+and no replacement seed is accepted. At zero bits, admission does not read a hash.
+
+The supported Chiado operating range for this schedule is fewer than 134,217,728
+staked addresses at case opening, with `seedLag = 2` and a minimum five-second
+block timestamp step. Within that range, a quiet committee reaches zero bits
+before its original hash can leave the history window. A third commitment cannot
+keep a positive threshold open past that boundary at a smaller population; its
+15-minute extension ends earlier, and its seed has already been retained.
+This calculation applies to A and to B, including B's revised future target.
+
+This operating range is not an enforced staking cap. At 134,217,728 addresses,
+the starting threshold is 23 bits: the earliest seed expiry is 11 hours 22 minutes
+50 seconds after the committee opens, while zero-bit admission starts at 11 hours
+30 minutes. If no positive-bit commitment retained the seed, admission during
+that gap can refuse with `SeedUnavailable`; zero-bit admission remains available.
+Larger populations or different chain timing require a separate operating review.
 
 A commitment must execute strictly before the relevant deadline. After A's
 deadline, `commit` can route directly to B without a separate closing call.
 Stored `COMMIT_A` may therefore coexist with B's effective admission interval.
 Clients read `pairScheduleOf` for effective deadlines, not only the stored phase.
+`eligibilityScheduleOf(caseId, committee)` returns version 1, opening timestamp,
+current required bits, next widening timestamp (zero when none), locked status,
+cached original hash and seed target. These reads describe the same pinned block
+as `caseInfo`; a displayed countdown never authorizes a commitment.
+
+The existing `caseInfo`, `voteOf` and `pairScheduleOf` response layouts are unchanged.
+Older deployments without this schedule read retain their original selection
+thresholds, timeouts and seed rules.
 
 #### Private votes and advancement calls
 
@@ -331,10 +384,12 @@ an address can withdraw even after its freeze ends.
 
 ## 11. Deployment parameters
 
-Deployments choose their token, fixed stake, commit/reveal/challenge periods,
-maximum wait for the third commitment, freeze duration, minimum reveals, positive
-seed lag, fee floor and guidelines identity. The contract constants cap topics at
-five and challenges at two. The [release entry](../docs/releases/TESTNET_MVP.md)
+Deployments choose their token, fixed stake, reveal/challenge periods, freeze
+duration, minimum reveals, positive seed lag, fee floor and guidelines identity.
+This version fixes the eligibility-tier interval at 30 minutes and the window
+after the third commitment at 15 minutes. The total wait before three commitments
+is derived from the case's starting bits, not a fixed one-hour timeout.
+The contract constants cap topics at five and challenges at two. The [release entry](../docs/releases/TESTNET_MVP.md)
 records the Chiado values; another deployment must publish its own.
 
 The [operator guide](../docs/OPERATORS.md) covers configuration and storage. The

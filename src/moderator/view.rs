@@ -105,7 +105,7 @@ pub(crate) fn participation_hint(block: ParticipationBlock) -> &'static str {
     match block {
         ParticipationBlock::InactiveStake => "This account has no active stake. Check Stake before joining new votes.",
         ParticipationBlock::FrozenStake => "Stake is frozen for new votes. Check Stake for the end time.",
-        ParticipationBlock::NotSelected => "This account is not selected for this committee. Browse other cases.",
+        ParticipationBlock::NotSelected => "This account is not selected at this read. Refresh eligibility or browse other cases.",
         ParticipationBlock::SeedUnavailable => "Selection evidence is unavailable. Refresh case evidence or browse other cases.",
         ParticipationBlock::ScheduleUnavailable => "The committee schedule cannot accept a new vote at this read. Refresh or browse other cases.",
     }
@@ -477,4 +477,28 @@ pub(crate) fn error(code: &str) -> String {
         _ => "The action could not complete. Its checks remain in force. Refresh the relevant evidence before continuing; check wallet activity and any receipt before retrying a send.",
     };
     format!("{explanation}\nDetails: {code}")
+}
+
+/// The chain read owns the threshold; local time never authorizes a commitment.
+pub(crate) fn eligibility_guidance(
+    s: &CaseSnapshot,
+    schedule: Option<&EligibilitySchedule>,
+) -> Option<String> {
+    let committee = committee_at(s)?;
+    let e = schedule?;
+    let group = if committee == 1 { "A" } else { "B" };
+    let status = if e.locked {
+        "Threshold locked by the third commit; later commits do not extend closing.".to_string()
+    } else if e.next_widen_at != 0 {
+        format!(
+            "Widens again in {} at this read. Refresh to check selection.",
+            duration(e.next_widen_at.saturating_sub(s.source.timestamp))
+        )
+    } else {
+        "Selection is open to all active, unfrozen moderators with an unused case vote.".to_string()
+    };
+    Some(format!(
+        "Committee {group}: {} required zero bits. {status}",
+        e.bits
+    ))
 }

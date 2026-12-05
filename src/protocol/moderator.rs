@@ -340,6 +340,70 @@ pub fn decode_outcome_recovery(raw: &str, c: &CaseInfo) -> Result<OutcomeRecover
     }
     Ok(r)
 }
+/// Version-1 progressive selection details at the case's canonical block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EligibilitySchedule {
+    pub bits: u8,
+    pub next_widen_at: u64,
+    pub locked: bool,
+}
+pub fn decode_eligibility_schedule(
+    raw: &str,
+    s: &CaseSnapshot,
+    committee: u8,
+) -> Result<EligibilitySchedule> {
+    let w = words(raw, 7)?;
+    if w[0] != Uint256::from_u64(1) || !matches!(committee, 1 | 2) {
+        return Err(CoreError("ELIGIBILITY_SCHEDULE_UNSUPPORTED"));
+    }
+    let opened = bounded(w[1], 40)?;
+    let bits = bounded(w[2], 8)? as u8;
+    let next = bounded(w[3], 40)?;
+    let locked = boolean(w[4])?;
+    let target = bounded(w[6], 40)?;
+    let c = &s.case;
+    let (commits, deadline, seed) = if committee == 1 {
+        (c.commits_a, s.schedule.deadline_a, c.seed_block_a)
+    } else {
+        (c.commits_b, s.schedule.deadline_b, c.seed_block_b)
+    };
+    if opened > s.source.timestamp
+        || bits > c.elig_bits
+        || locked != (commits >= 3)
+        || target != seed
+        || committee == 2 && opened != s.schedule.deadline_a
+    {
+        return Err(CoreError("INVALID_ABI_RESULT"));
+    }
+    let at = if locked {
+        deadline
+            .checked_sub(900)
+            .ok_or(CoreError("INVALID_ABI_RESULT"))?
+    } else {
+        s.source.timestamp
+    };
+    let elapsed = at
+        .checked_sub(opened)
+        .ok_or(CoreError("INVALID_ABI_RESULT"))?;
+    let expected_bits = u64::from(c.elig_bits).saturating_sub(elapsed / 1800);
+    let expected_next = if !locked && bits != 0 && s.source.timestamp < deadline {
+        opened + (u64::from(c.elig_bits - bits) + 1) * 1800
+    } else {
+        0
+    };
+    if u64::from(bits) != expected_bits
+        || next != expected_next
+        || !locked && deadline != opened + (u64::from(c.elig_bits) + 1) * 1800
+    {
+        return Err(CoreError("INVALID_ABI_RESULT"));
+    }
+    Ok(EligibilitySchedule {
+        bits,
+        next_widen_at: next,
+        locked,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Eligibility {
     Selected,

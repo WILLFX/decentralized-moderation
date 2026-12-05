@@ -26,6 +26,7 @@ pub(crate) struct CaseEvidence {
     pub snapshot: CaseSnapshot,
     pub topics: Vec<String>,
     pub eligibility: Eligibility,
+    pub eligibility_schedule: Option<EligibilitySchedule>,
     pub funds: ModeratorFunds,
     pub challenge_bound: bool,
     pub target_moderation: Option<String>,
@@ -295,6 +296,25 @@ async fn case_at(
             Err(e) => return Err(e),
         }
     };
+    // Optional display capability for newer deployments. Never add reads to reveal.
+    let eligibility_schedule = if let Some(committee) = committee_at(&snapshot) {
+        match view(
+            profile,
+            ctx,
+            target,
+            "eligibilityScheduleOf(uint256,uint8)",
+            &format!("{args}{}", Uint256::from_u64(committee.into()).abi()),
+        )
+        .await
+        {
+            Ok(raw) => {
+                Some(decode_eligibility_schedule(&raw, &snapshot, committee).map_err(|e| e.0)?)
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     let challenge_bound = if snapshot.case.phase == 4 {
         view(profile, ctx, target, "challengeIntentVersion()", "")
             .await
@@ -308,6 +328,7 @@ async fn case_at(
         snapshot,
         topics,
         eligibility,
+        eligibility_schedule,
         funds,
     })
 }

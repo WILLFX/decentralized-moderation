@@ -269,6 +269,9 @@ pub(super) fn render(app: &App) {
                 .unwrap_or_else(|| "No current phase deadline.".into())
         };
         text("case-timing", &timing);
+        let selection = view::eligibility_guidance(s, e.eligibility_schedule.as_ref());
+        text("eligibility-timing", selection.as_deref().unwrap_or(""));
+        hidden("eligibility-timing", selection.is_none());
         let draw_note = view::draw_phase_note(s);
         text("draw-phase-note", draw_note.as_deref().unwrap_or(""));
         hidden("draw-guidance", draw_note.is_none());

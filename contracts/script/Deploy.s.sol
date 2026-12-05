@@ -53,7 +53,7 @@ contract Deploy is Script {
     }
     function defaults(address token) public view returns (Moderation.Config memory) {
         return Moderation.Config(token, address(0), address(0), 15 minutes, 30 minutes,
-            1 hours, 1 hours, 8 days, 2, 1e14, 3, 1,
+            1 hours, 30 minutes, 8 days, 2, 1e14, 3, 1,
             keccak256(bytes(vm.readFile("../MODERATION_GUIDELINES.md"))));
     }
 

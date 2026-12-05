@@ -75,6 +75,18 @@ Record the actual addresses and the Keccak-256 hash of each deployed runtime. Th
 the chain ID and the immutable guidelines version/hash. Do not use a bytecode
 template or predicted address as the identity of an already deployed contract.
 
+## Committee selection history
+
+Progressive selection uses the original scheduled block hash from native history
+or EIP-2935. Successful positive-bit commitments retain it for later voters.
+Zero-bit admission needs no hash. No separate seed-caching transaction or archive
+state-proof RPC is required within the [supported scheduling range](../specs/protocol.md#41-scheduling-commitment-and-revelation).
+
+For Chiado with a two-block seed lag and minimum five-second block timestamp
+step, that range is fewer than 134,217,728 staked addresses at case opening.
+It is an operating bound, not an enforced registry cap. Different chain timing,
+seed lag or larger populations require review before deployment.
+
 ## Fund test accounts
 
 The released TEST token has 16 decimal places. Its public `faucet()` mints 1,000

@@ -50,11 +50,12 @@ reload or unavailable receipt cannot authorize an unsafe retry.
 
 ## Timing and original hashes
 
-Group scheduling assumes a minimum five-second timestamp step. The first group
-uses the native block-hash window; the second uses the exact EIP-2935 target and
-caches it with its first valid vote. Outcome draws use their originally armed hash,
-with native history, extended history or a round-specific cache. A cached original
-has no draw-age limit. Missing history does not permit a replacement sample.
+Group scheduling assumes a minimum five-second timestamp step. Progressive-selection
+contracts read both groups' original hashes from native or EIP-2935 history and
+retain them with positive-bit commitments. Earlier deployments keep their original
+seed access rules. Outcome draws use their originally armed hash, with native
+history, extended history or a round-specific cache. A cached original has no
+draw-age limit. Missing history does not permit a replacement sample.
 
 An uncached outcome can expire only beyond the precise on-chain history boundary.
 Initial expiry refunds the fee; challenge expiry uses the last completed outcome
@@ -64,7 +65,16 @@ no recovery, settlement or payment.
 
 ## Participation and incentives
 
-Selection uses the staked-address count fixed at case opening. It is not a fixed
+Progressive-selection contracts widen each committee's threshold every 30 minutes
+until its third commitment, then lock it for the remaining 15-minute window.
+Widening is derived from chain time and needs no transaction. Original seeds come
+from native or EIP-2935 history and are retained by positive-bit commitments.
+Quiet committees reach zero before history expiry within the protocol's stated
+Chiado operating range. Outside that range an uncached, expired seed can prevent
+positive-bit admission. Zero-bit admission needs no seed lookup. Earlier
+deployments retain their original rules.
+
+Selection starts from the staked-address count fixed at case opening. It is not a fixed
 admission roster: new identities can stake after a selection seed becomes known.
 One stake per address and frozen time impose costs; they do not identify a unique
 person. Block-derived randomness can also be influenced by block production.

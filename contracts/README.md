@@ -26,6 +26,19 @@ forge build --use 0.8.28
 ```
 
 
+## Progressive committee selection
+
+The current source uses 30-minute eligibility tiers and a 15-minute window after
+the third valid commitment. The constructor requires `maxWaitForThird = 1800` and
+`commitWindow = 900`. The starting threshold is pinned at case opening; each round
+has fresh A/B clocks and original seed caches. See [scheduling](../specs/protocol.md#41-scheduling-commitment-and-revelation)
+for exact boundaries and the supported Chiado population range. Positive-bit
+commitments retain the original seed; zero-bit admission needs no seed lookup.
+
+These rules require a new moderation deployment. Existing on-chain versions and
+public profiles retain their current behavior. No deployed state is migrated by
+compiling this source.
+
 ## Deploy and link
 
 `script/Deploy.s.sol` takes a `Moderation.Config`, stake amount, authorizer and

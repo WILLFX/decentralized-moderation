@@ -28,9 +28,9 @@ interface IIndexRegistry {
 /// The lifecycle, §4:
 ///
 ///     submit
-///       │  R_A = blockhash at submission
+///       │  R_A = original future block hash for this round
 ///       ├── committee A commits      closes 15 min after the 3rd commit
-///       │  R_B = scheduled future history hash, cached by the first valid B vote
+///       │  R_B = scheduled future hash, retained without rerolls
 ///       ├── committee B commits      closes 15 min after the 3rd commit
 ///       ├── A and B reveal together  30 min
 ///       ├── 3 tickets on the combined tally -> PRELIMINARY OUTCOME (published)
@@ -43,7 +43,7 @@ interface IIndexRegistry {
 /// **Committee B's target is scheduled before its hash exists.** Pair opening
 /// sets a fallback; the third valid A commitment can revise it once. Under the
 /// five-second minimum timestamp-step assumption, its hash arrives after A closes.
-/// The first valid B commitment caches that exact hash and activates B.
+/// Positive-bit B commitments retain that exact hash for the rest of the round.
 ///
 /// **Neither committee sees the other's votes.** Both reveal in the same phase
 /// (`Phase.REVEAL`), so B commits with no tally to follow. Payment is for
@@ -132,8 +132,8 @@ contract Moderation is ReentrancyGuard {
     uint8 public constant MAX_CHALLENGES = 2;
     uint256 public constant MAX_TOPICS = 5;
 
-    /// @dev Committee A retains its eligibility horizon. Outcome recovery uses
-    ///      the original opcode/history hash and a separate round-scoped cache.
+    /// @dev Retained public constant for older clients. Eligibility uses the
+    ///      original opcode/history hash and a persistent round cache.
     uint256 public constant BLOCKHASH_HORIZON = 250;
     address public constant BLOCK_HISTORY = 0x0000F90827F1C53a10cb7A02335B175320002935;
     uint256 public constant BLOCK_HISTORY_WINDOW = 8191;
@@ -156,7 +156,7 @@ contract Moderation is ReentrancyGuard {
     uint256 public immutable commitWindow; // 15 min, from the 3rd commit
     uint256 public immutable revealWindow; // 30 min
     uint256 public immutable challengeWindow; // 1 hour
-    uint256 public immutable maxWaitForThird; // bounds a case nobody commits to
+    uint256 public immutable maxWaitForThird; // 30 minutes per eligibility tier
     uint256 public immutable freezePerLoss; // §2
 
     /// @dev Per-committee minimum counted on revealed votes, not commitments.
@@ -183,6 +183,13 @@ contract Moderation is ReentrancyGuard {
     // Round-scoped original hashes survive all history windows. Never accept a caller hash.
     mapping(uint256 => mapping(uint8 => bytes32)) internal outcomeHashes;
     mapping(uint256 => bool) public outcomeExpired;
+
+    // Appended state: existing case, vote and pair-schedule layouts stay unchanged.
+    struct EligibilityClock {
+        uint40 openedAtA;
+        bytes32 entropyA;
+    }
+    mapping(uint256 => EligibilityClock) internal eligibilityClocks;
 
     /// @dev A listing may have at most one removal case open at a time, and a
     ///      listing already removed cannot be removed again.
@@ -256,7 +263,7 @@ contract Moderation is ReentrancyGuard {
     }
 
     constructor(Config memory cfg, ModerationAuthority authority_) {
-        if (cfg.seedLag == 0 || cfg.commitWindow == 0 || cfg.maxWaitForThird == 0) revert BadSchedule();
+        if (cfg.seedLag == 0 || cfg.commitWindow != 15 minutes || cfg.maxWaitForThird != 30 minutes) revert BadSchedule();
         token = IERC20(cfg.token);
         stakes = IStakeRegistry(cfg.stakes);
         index = IIndexRegistry(cfg.index);
@@ -381,25 +388,33 @@ contract Moderation is ReentrancyGuard {
 
     function _schedulePair(uint256 caseId) internal {
         Case storage c = cases[caseId];
-        uint256 deadlineA = block.timestamp + maxWaitForThird;
-        uint256 deadlineB = deadlineA + maxWaitForThird;
-        uint256 target = _futureTarget(maxWaitForThird);
+        uint256 wait = _committeeWait(c);
+        uint256 deadlineA = block.timestamp + wait;
+        uint256 deadlineB = deadlineA + wait;
+        if (deadlineB > type(uint40).max) revert BadSchedule();
+        uint256 target = _futureTarget(wait);
+        eligibilityClocks[caseId] = EligibilityClock(uint40(block.timestamp), bytes32(0));
         pairSchedules[caseId] = PairSchedule(uint40(deadlineA), uint40(deadlineB), bytes32(0), false);
         c.seedBlockB = uint40(target);
         c.phaseDeadline = uint40(deadlineA);
         emit PairScheduled(caseId, c.challenges, target, deadlineA, deadlineB);
     }
 
+    function _committeeWait(Case storage c) internal view returns (uint256) {
+        // Include a complete interval at zero, even when the initial threshold is zero.
+        return (uint256(c.eligBits) + 1) * maxWaitForThird;
+    }
+
     function _futureTarget(uint256 window) internal view returns (uint256 target) {
         target = block.number + window / MIN_BLOCK_SECONDS
             + (window % MIN_BLOCK_SECONDS == 0 ? 0 : 1) + seedLag;
-        if (target > type(uint40).max || block.timestamp + window + maxWaitForThird > type(uint40).max) {
+        if (target > type(uint40).max) {
             revert BadSchedule();
         }
     }
 
     /// @dev Pin N-4 from the total STAKED count at submission. Commit rejects
-    ///      frozen callers separately. Challenges retain the original threshold,
+    ///      frozen callers separately. Challenges retain the original starting threshold,
     ///      even if moderators later stake, leave, freeze or thaw.
     function _eligBits() internal view returns (uint8) {
         uint256 n = stakes.stakedCount();
@@ -427,7 +442,10 @@ contract Moderation is ReentrancyGuard {
         if (block.timestamp >= (committee == 1 ? schedule.deadlineA : schedule.deadlineB)) revert TooLate();
         if (!stakes.isActive(msg.sender) || stakes.isFrozen(msg.sender)) revert NotEligible();
         if (votes[caseId][msg.sender].commitment != bytes32(0)) revert AlreadyVoted();
-        bytes32 entropy = _eligibilitySeed(caseId, committee);
+        // Zero bits means universal selection: no seed lookup can exclude a voter.
+        // B still opens only after A closes; positive thresholds use its future seed.
+        bytes32 entropy = _requiredBits(caseId, committee) == 0
+            ? bytes32(0) : _eligibilitySeed(caseId, committee);
         if (!_matchesEligibility(caseId, msg.sender, committee, entropy)) revert NotEligible();
 
         votes[caseId][msg.sender] =
@@ -437,6 +455,7 @@ contract Moderation is ReentrancyGuard {
 
         uint32 n;
         if (committee == 1) {
+            if (entropy != bytes32(0)) eligibilityClocks[caseId].entropyA = entropy;
             n = ++c.commitsA;
             if (n == 3) {
                 if (schedule.revised || block.number >= c.seedBlockB || schedule.entropyB != bytes32(0)) {
@@ -444,7 +463,9 @@ contract Moderation is ReentrancyGuard {
                 }
                 uint256 target = _futureTarget(commitWindow);
                 schedule.deadlineA = uint40(block.timestamp + commitWindow);
-                schedule.deadlineB = uint40(block.timestamp + commitWindow + maxWaitForThird);
+                uint256 deadlineB = block.timestamp + commitWindow + _committeeWait(c);
+                if (deadlineB > type(uint40).max) revert BadSchedule();
+                schedule.deadlineB = uint40(deadlineB);
                 schedule.revised = true;
                 c.seedBlockB = uint40(target);
                 c.phaseDeadline = schedule.deadlineA;
@@ -455,9 +476,13 @@ contract Moderation is ReentrancyGuard {
                 c.phase = uint8(Phase.COMMIT_B);
                 emit PhaseChanged(caseId, uint8(Phase.COMMIT_A), uint8(Phase.COMMIT_B));
             }
-            schedule.entropyB = entropy;
+            if (entropy != bytes32(0)) schedule.entropyB = entropy;
             n = ++c.commitsB;
-            if (n == 3) schedule.deadlineB = uint40(block.timestamp + commitWindow);
+            if (n == 3) {
+                uint256 deadline = block.timestamp + commitWindow;
+                if (deadline > type(uint40).max) revert BadSchedule();
+                schedule.deadlineB = uint40(deadline);
+            }
             c.phaseDeadline = schedule.deadlineB;
         }
 
@@ -883,31 +908,59 @@ contract Moderation is ReentrancyGuard {
         if (value == bytes32(0)) revert SeedUnavailable();
     }
 
-    function _eligibilitySeed(uint256 caseId, uint8 committee) internal view returns (bytes32) {
+    function _eligibilitySeed(uint256 caseId, uint8 committee) internal view returns (bytes32 value) {
         Case storage c = cases[caseId];
-        if (committee == 2) {
-            bytes32 cached = pairSchedules[caseId].entropyB;
-            return cached == bytes32(0) ? _historyB(c.seedBlockB) : cached;
+        value = committee == 1 ? eligibilityClocks[caseId].entropyA : pairSchedules[caseId].entropyB;
+        if (value != bytes32(0)) return value;
+        uint256 target = committee == 1 ? c.seedBlockA : c.seedBlockB;
+        if (target == 0 || block.number <= target) revert SeedUnavailable();
+        if (block.number - target <= 256) value = blockhash(target);
+        if (value == bytes32(0)) value = _historyB(target);
+    }
+
+    function _requiredBits(uint256 caseId, uint8 committee) internal view returns (uint8) {
+        Case storage c = cases[caseId];
+        PairSchedule storage p = pairSchedules[caseId];
+        uint256 opened = committee == 1 ? eligibilityClocks[caseId].openedAtA : p.deadlineA;
+        bool locked = (committee == 1 ? c.commitsA : c.commitsB) >= 3;
+        // A locked deadline identifies the timestamp of the third valid commit.
+        uint256 at = locked ? (committee == 1 ? p.deadlineA : p.deadlineB) - commitWindow : block.timestamp;
+        uint256 steps = at > opened ? (at - opened) / maxWaitForThird : 0;
+        return steps >= c.eligBits ? 0 : c.eligBits - uint8(steps);
+    }
+
+    /// @notice Versioned eligibility details at this block. No history or RPC-dependent read.
+    function eligibilityScheduleOf(uint256 caseId, uint8 committee) external view returns
+        (uint8 version, uint40 openedAt, uint8 bits, uint40 nextWidenAt, bool locked, bytes32 originalHash, uint40 target)
+    {
+        Case storage c = cases[caseId];
+        if (c.phase == uint8(Phase.NONE) || (committee != 1 && committee != 2)) revert BadPhase();
+        PairSchedule storage p = pairSchedules[caseId];
+        openedAt = committee == 1 ? eligibilityClocks[caseId].openedAtA : p.deadlineA;
+        bits = _requiredBits(caseId, committee);
+        locked = (committee == 1 ? c.commitsA : c.commitsB) >= 3;
+        uint256 deadline = committee == 1 ? p.deadlineA : p.deadlineB;
+        if (!locked && bits != 0 && block.timestamp < deadline) {
+            nextWidenAt = uint40(uint256(openedAt) + (uint256(c.eligBits - bits) + 1) * maxWaitForThird);
         }
-        uint256 sb = c.seedBlockA;
-        if (sb == 0 || block.number <= sb || block.number > sb + BLOCKHASH_HORIZON) {
-            revert SeedUnavailable();
-        }
-        return blockhash(sb);
+        originalHash = committee == 1 ? eligibilityClocks[caseId].entropyA : p.entropyB;
+        target = committee == 1 ? c.seedBlockA : c.seedBlockB;
+        version = 1;
     }
 
     function _matchesEligibility(uint256 caseId, address m, uint8 committee, bytes32 seed)
         internal view returns (bool)
     {
-        Case storage c = cases[caseId];
-        if (c.eligBits == 0) return true;
+        uint8 bits = _requiredBits(caseId, committee);
+        if (bits == 0) return true;
         uint256 h = uint256(
             keccak256(abi.encode(ELIGIBILITY_DOMAIN, block.chainid, address(this), caseId, committee, seed, m))
         );
-        return h >> (256 - c.eligBits) == 0;
+        return h >> (256 - bits) == 0;
     }
 
     function _eligible(uint256 caseId, address m, uint8 committee) internal view returns (bool) {
+        if (_requiredBits(caseId, committee) == 0) return true;
         return _matchesEligibility(caseId, m, committee, _eligibilitySeed(caseId, committee));
     }
 

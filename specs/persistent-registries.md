@@ -110,6 +110,14 @@ code hash and expected configuration fingerprint, available as `rulesHash()` on
 the reviewed version. The script does not read a signing key or assume
 the deploying account is the authorizer. Broadcasting is a separate operator action.
 
+The current source prefixes the configuration fingerprint with
+`keccak256("moderation-progressive-eligibility-v1")`. This distinguishes the new
+30-minute eligibility tiers from earlier fixed-threshold rules even if other
+configuration values agree. Existing registered versions keep their recorded
+fingerprints and case-completion rights. New runtime hashes and fingerprints must
+be reviewed before a replacement proposal; existing profile pins do not change
+automatically.
+
 Profiles for persistent deployments include an explicit `deployment.persistent`
 object with this shape:
 

@@ -62,6 +62,10 @@ a preliminary outcome is not final. If a case becomes unresolved, the website ca
 show a refund owed to the original submitter. Withdrawing that refund is a separate
 transaction. A later removal can take an approved listing out of the index.
 
+The same tab can resume a listing after a completed metadata upload. It rechecks
+the saved upload without uploading it again; reconnect and renew the content and
+review acknowledgements before paying. Save a draft file before closing the tab.
+
 Draft files keep authoring text. They do not restore wallet connection, uploaded
 metadata checks or permission to send. **Saved requests** retains transaction
 follow-up. See [publisher history](PUBLISHER_HISTORY.md) for backup and archive use.
@@ -172,7 +176,7 @@ pages are separate: an incomplete collection is not proof that no more matches
 exist. Use the displayed continuation or paging controls.
 
 A result shows its authenticated description and the listing that introduced it.
-Choose **Check current listing** before opening content. That refreshes membership
+Select a result to expand it and check its current listing. That refreshes membership
 and metadata at a new chain block. Content opens separately, leaving your search
 available. Use a profile with the content access mode chosen for that submission.
 
@@ -190,3 +194,21 @@ the same wallet elsewhere does not recover a private vote by itself.
 
 Send feedback through [GitHub Issues](https://github.com/WILLFX/decentralized-moderation/issues).
 Include public case/transaction details where relevant, not private recovery data.
+
+## Interface shortcuts
+
+Moderator opens on **My work**, with due actions first. **Browse cases** finds new
+work; wallet, stake, recovery and transaction history are under **Account**.
+The selected case keeps its next action beside the instruction. **Unlock saved
+vote** returns to that case after unlocking or importing recovery. A returned
+transaction hash means submitted; confirmed status comes from receipt recovery.
+
+Publisher's **Format** selector sets the MIME value immediately. **Custom format**
+accepts an exact MIME value; **Category** remains separate. Payment shows the exact
+approval amount when needed, then **Submit for moderation**. Uncertain payments
+must be checked before another submission. Confirmed submissions link to their
+case rather than claiming a final moderation outcome.
+
+Selecting a verified Reader result expands it and checks its current listing.
+**Open content** is offered only after that check; it remains a separate user
+choice. An unavailable check does not mean the listing was removed.

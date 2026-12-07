@@ -10,9 +10,9 @@
 <body>
   <a class="skip" href="#query">Skip to search</a>
   <header class="site-header"><div class="header-inner"><a class="brand" href="#query">Swarm <span>Search</span></a><span id="source-summary">No source selected</span><a id="source-link" href="#source-settings">Source</a></div></header>
-  <main>
+  <main id="search-main">
     <p id="boot" role="status">Loading search…</p>
-    <details id="source-settings" open>
+    <details id="source-settings" class="step-card" open>
       <summary>Search source <span id="source-state">· choose once for this tab</span></summary>
       <div class="settings">
         <p>Get a public search profile and its fingerprint from the deployment operator you intend to use. A profile selects the chain, contracts and gateways. No wallet is needed.</p>
@@ -26,15 +26,15 @@
           <p class="hint">The file is read when selected. Profiles stay in this tab; reload requires setup again.</p>
         </div></div>
         <p id="source-feedback" role="status" aria-live="polite"></p>
-        <div id="candidate" hidden><h2>Review this source</h2><pre id="profile-review"></pre><details><summary>Full profile identity</summary><pre id="profile-pins"></pre></details><label class="check"><input id="trust-profile" type="checkbox">This is the deployment I intend to search.</label><button id="use-profile">Use this source</button></div>
+        <div id="candidate" hidden><h2>Review this source</h2><details open><summary>Source to accept</summary><pre id="profile-review"></pre></details><details><summary>Full profile identity</summary><pre id="profile-pins"></pre></details><label class="check"><input id="trust-profile" type="checkbox">This is the deployment I intend to search.</label><button id="use-profile">Use this source</button></div>
         <details id="active-details" hidden><summary>Active source details</summary><pre id="active-profile"></pre><p class="hint">Runtime and canonical-block checks verify identity and consistency through this RPC. They do not independently verify blockchain consensus.</p></details>
       </div>
     </details>
-    <section id="query" class="query" aria-labelledby="query-heading">
-      <h1 id="query-heading">Find content</h1>
+    <section id="query" class="query step-card" aria-labelledby="query-heading">
+      <h1 id="query-heading">Find content</h1><p id="search-prerequisite" class="hint">Choose a search source to begin.</p>
       <label for="topic">Topic</label>
-      <div class="query-line"><input id="topic" placeholder="e.g. biology" maxlength="4096" aria-describedby="topic-help topic-feedback"><button id="search">Search topic</button></div>
-      <p id="topic-help" class="hint">Matches a complete topic, such as “biology”. Case and extra spaces are normalized.</p>
+      <div class="query-line"><input id="topic" placeholder="e.g. biology" maxlength="4096" aria-describedby="topic-help topic-feedback"><button id="search" data-primary="true">Search topic</button></div>
+      <details><summary>How topic matching works</summary><p id="topic-help" class="hint">Matches a complete topic, such as “biology”. Case and extra spaces are normalized.</p></details>
       <p id="topic-feedback" role="status" aria-live="polite"></p>
       <details id="category-query"><summary>Search categories instead</summary>
         <label for="graph">Local category graph</label><input type="file" id="graph" accept="application/json,.json">
@@ -43,15 +43,15 @@
         <label class="check"><input type="checkbox" id="expanded" checked>Include descendants</label>
         <label class="check"><input type="checkbox" id="all" checked>Match every selected group (uncheck for any group)</label>
         <p id="category-preview" class="hint"></p><details><summary>Expanded topic keys</summary><pre id="category-keys"></pre></details><p id="category-feedback" role="status" aria-live="polite"></p>
-        <button id="category-search">Search categories</button>
+        <button id="category-search" data-primary="true">Search categories</button>
       </details>
       <p id="pending-query" class="hint" role="status" aria-live="polite"></p>
     </section>
     <section id="result-section" aria-labelledby="results-heading">
       <div class="result-heading"><h2 id="results-heading" tabindex="-1">Results</h2><span id="range"></span></div>
       <p id="applied-query"></p><p id="read-context" class="hint"></p>
-      <p id="notice" role="status" aria-live="polite">Choose a source to start.</p>
-      <p id="search-error" class="error" role="alert"></p>
+      <p id="notice" class="callout info" role="status" aria-live="polite">Choose a source to start.</p>
+      <p id="search-error" class="callout error" role="alert"></p>
       <div id="results"></div>
       <div class="navigation" aria-label="Search progress and pages">
         <button id="continue" hidden>Continue collecting</button><button id="previous" class="secondary" hidden>Previous page</button><button id="next" hidden>Next page</button><button id="retry" class="secondary" hidden>Retry metadata on this page</button><button id="cancel" class="secondary" hidden>Cancel read</button><button id="fresh" class="secondary" hidden>Search again at a fresh block</button>

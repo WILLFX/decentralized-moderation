@@ -76,6 +76,7 @@ pub(super) fn bind_requests(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsV
             );
             text("recovery-feedback","Selected this saved request. Check its original hash, or paste the speed-up or cancellation hash from wallet activity. The application will verify the relationship before resolving it.");
             journey::open_records(&state);
+            let _ = el("manual-followup").set_attribute("open", "");
             let _ = input("txhash").focus();
             Ok(())
         })();
@@ -108,6 +109,7 @@ pub(super) fn summary(r: &Value, display: Option<&swarm_core::Display>) -> Strin
 }
 pub(super) fn busy(a: &Rc<RefCell<App>>, value: bool) {
     a.borrow_mut().busy = value;
+    let _ = el("app").set_attribute("aria-busy", if value { "true" } else { "false" });
     for tag in ["button", "input", "textarea", "select"] {
         let fields = doc().get_elements_by_tag_name(tag);
         for i in 0..fields.length() {
@@ -128,6 +130,9 @@ pub(super) fn pending(a: &Rc<RefCell<App>>) {
     journey::render(a);
     let a = a.borrow();
     if let Some(p) = &a.journal.pending() {
+        if !history::resolved(&p.record) {
+            journey::open_receipts();
+        }
         journey::hidden(
             "wallet-request",
             !["requesting", "unknown", "unchecked"]

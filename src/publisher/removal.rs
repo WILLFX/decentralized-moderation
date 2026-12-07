@@ -157,6 +157,7 @@ pub(super) async fn fresh(
     if !input("removal-ack").checked() {
         return Err("REMOVAL_REVIEW_REQUIRED");
     }
+    let epoch = a.borrow().epoch;
     let old = a
         .borrow()
         .removal
@@ -172,7 +173,9 @@ pub(super) async fn fresh(
     if old.intent(amount) != current.intent(amount) {
         return Err("REMOVAL_TARGET_CHANGED");
     }
+    active(a, epoch)?;
     a.borrow_mut().removal = Some(current.clone());
+    render(a);
     Ok(current.intent(amount))
 }
 pub(super) fn minimum(a: &Rc<RefCell<App>>) -> Result<()> {
@@ -259,6 +262,34 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             .unwrap_or_else(|| "Choose a source and connect your wallet first.".into()),
     );
     text("removal-funds", &journey::review_cost(&s));
+    let _ = el("removal-submit-card").set_attribute(
+        "data-ready",
+        if s.removal.is_some() { "true" } else { "false" },
+    );
+    text(
+        "removal-target-summary",
+        &s.removal
+            .as_ref()
+            .map(|t| {
+                format!(
+                    "Approval Case {}: {} of {} topics currently belong to this approval.",
+                    t.id,
+                    t.owned,
+                    t.topics.len()
+                )
+            })
+            .unwrap_or_else(|| "Read an approval before preparing payment.".into()),
+    );
+    let zero_owned = s.removal.as_ref().is_some_and(|t| t.owned == 0);
+    journey::hidden("removal-owned-warning", !zero_owned);
+    text(
+        "removal-owned-warning",
+        if zero_owned {
+            "0 topics are currently listed under this target approval. They are unlisted or belong to newer approvals. This request still costs a fee and may remove no current listing."
+        } else {
+            ""
+        },
+    );
     text("removal-target", &s.removal.as_ref().map(|t| format!("Target approval: {} / Case {}\nContent: {}\nMetadata: {}\nTopic keys: {}\nStill listed under this approval: {} of {} topics. Newer approvals are not removed by this request.",t.contract,t.id,t.case.content_hash,t.case.meta_hash,t.topics.join(", "),t.owned,t.topics.len())).unwrap_or_else(||"Read an approved listing to prepare a removal request.".into()));
     let amount = amount(a).ok();
     text(
@@ -306,6 +337,10 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         .as_ref()
         .zip(amount)
         .is_some_and(|(f, n)| f.allowance >= n);
+    journey::hidden("approve-removal", allowed);
+    journey::hidden("submit-removal", !allowed);
+    let _ = el("approve-removal").set_attribute("data-primary", "true");
+    let _ = el("submit-removal").set_attribute("data-primary", "true");
     for (id, yes) in [
         ("read-removal", permitted),
         ("removal-funds-refresh", s.account.is_some()),
@@ -338,6 +373,30 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             "Choose a persistent source and connect your wallet before requesting removal."
         } else if unsettled {
             "Check the saved request before sending again. If its hash is missing, use Saved requests."
+        } else if s.removal.is_none() {
+            "Read the target approval first."
+        } else if amount.is_none() {
+            "Enter a valid removal fee."
+        } else if s.funding.is_none() {
+            "Refresh the fee and balances."
+        } else if s
+            .funding
+            .as_ref()
+            .zip(amount)
+            .is_some_and(|(f, n)| n < f.minimum)
+        {
+            "The fee is below the current minimum."
+        } else if s
+            .funding
+            .as_ref()
+            .zip(amount)
+            .is_some_and(|(f, n)| f.balance < n)
+        {
+            "The token balance is below this fee. Fund the account before continuing."
+        } else if !input("removal-ack").checked() {
+            "Acknowledge the exact target approval and fee."
+        } else if s.journal.has_faults() || records.is_err() {
+            "Resolve the saved-request storage problem before payment."
         } else if ready && allowed {
             "Submit explicitly to pay the fee and open a removal case."
         } else if ready {

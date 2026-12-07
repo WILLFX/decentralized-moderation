@@ -116,7 +116,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) -> Result<()> {
         card.append_child(&heading).unwrap();
         let status = doc().create_element("p").unwrap();
         status.set_text_content(Some(&if let Some(id)=id {
-            format!("Case {id} was verified from its submission receipt at block {}. Opening it rechecks the receipt and current case. Read the dated status below for moderation and current index membership.",r["caseEvidence"]["blockNumber"].as_str().unwrap_or(""))
+            format!("Submitted for moderation · Case {id}. View the case for its current outcome.")
         } else if !r["caseHint"].is_null() {
             format!("Imported case hint: {}. This is not verified case identity. Check the actual submission receipt before opening a case.",r["caseHint"].as_str().unwrap_or(""))
         } else {format!("Saved submission state: {}. A broadcast or approval alone does not verify a submitted case.",r["state"].as_str().unwrap_or(""))}));
@@ -156,8 +156,8 @@ pub(super) fn render(a: &Rc<RefCell<App>>) -> Result<()> {
                 .set_attribute("data-publication", &recovery::identity(r))
                 .unwrap();
             button.set_text_content(Some(
-                &id.map(|id| format!("Read Case {id} and refresh publication status"))
-                    .unwrap_or_else(|| "Verify submission receipt and open publication".into()),
+                &id.map(|id| format!("View case {id}"))
+                    .unwrap_or_else(|| "Check payment and view case".into()),
             ));
             if a.borrow().busy {
                 button.set_attribute("disabled", "").unwrap();
@@ -274,7 +274,7 @@ pub(super) fn stage(
 ) -> (&'static str, Option<u64>) {
     match c.phase {
         1 if now < schedule.deadline_a => (
-            "Under review — committee A commitments",
+            "In moderation · committee A commitments",
             Some(schedule.deadline_a),
         ),
         1 | 2
@@ -282,14 +282,14 @@ pub(super) fn stage(
                 && !(c.phase == 1 && c.challenges == 0 && c.commits_a == 0) =>
         {
             (
-                "Under review — committee B commitments",
+                "In moderation · committee B commitments",
                 Some(schedule.deadline_b),
             )
         }
         1 | 2 => ("Commit windows closed — awaiting case progress", None),
         3 if c.outcome_seed_block != 0 => ("Awaiting outcome draw", None),
         3 if now >= c.phase_deadline => ("Reveal deadline reached — awaiting case progress", None),
-        3 => ("Under review — reveal phase", Some(c.phase_deadline)),
+        3 => ("In moderation · reveal phase", Some(c.phase_deadline)),
         4 => (
             "Preliminary outcome — challenge phase",
             Some(c.phase_deadline),

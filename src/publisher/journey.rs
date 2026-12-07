@@ -46,6 +46,7 @@ impl View {
 #[derive(Default, Clone, Copy)]
 pub(super) struct ReviewState {
     pub approve: bool,
+    pub has_allowance: bool,
     pub submit: bool,
     pub approval_open: bool,
     pub submission_open: bool,
@@ -109,6 +110,11 @@ fn show(a: &Rc<RefCell<App>>, view: View, user: bool) {
     render(a);
     focus(view.heading());
 }
+pub(super) fn open_receipts() {
+    for id in ["payment-followup", "removal-followup", "manual-followup"] {
+        let _ = el(id).set_attribute("open", "");
+    }
+}
 pub(super) fn open_records(a: &Rc<RefCell<App>>) {
     show(a, View::Records, true);
 }
@@ -144,6 +150,10 @@ fn feedback_visible(id: &str, view: View) -> bool {
 pub(super) fn render(a: &Rc<RefCell<App>>) {
     let s = a.borrow();
     let view = s.journey.view;
+    hidden(
+        "draft-tools",
+        !matches!(view, View::Editor | View::Review | View::Source),
+    );
     let notice = el("notice").text_content().unwrap_or_default();
     let duplicates = [
         "setup-feedback",
@@ -339,6 +349,26 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         .unwrap_or_else(|| "Choose a source and the account that will pay.".into()),
     );
     text("review-cost", &review_cost(&s));
+    let resumed_upload = s.draft.as_ref().is_some_and(authoring::previous_upload);
+    text(
+        "upload",
+        if resumed_upload {
+            "Verify saved upload"
+        } else {
+            "Upload metadata"
+        },
+    );
+    text(
+        "upload-progress",
+        if s.uploaded {
+            "Upload complete"
+        } else if resumed_upload {
+            "Upload completed before interruption. Recheck it before payment."
+        } else {
+            ""
+        },
+    );
+    hidden("upload-progress", !s.uploaded && !resumed_upload);
     let closed = s
         .funding
         .as_ref()
@@ -362,13 +392,68 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     hidden("metadata-ack", s.draft.is_none() || !s.guidelines);
     hidden("upload", s.uploaded || s.draft.is_none());
     hidden("metadata-upload-effect", s.uploaded || s.draft.is_none());
+    let format = value("mimechoice");
+    let exact = value("contenttype");
+    if format != "custom" && format != exact {
+        let selector = el("mimechoice")
+            .dyn_into::<web_sys::HtmlSelectElement>()
+            .unwrap();
+        selector.set_value(&exact);
+        if selector.value().is_empty() {
+            selector.set_value("custom");
+        }
+    }
+    hidden("custom-format-field", value("mimechoice") != "custom");
     let r = s.journey.readiness;
     let capacity_blocked = s.profile.is_some() && s.account.is_some() && !r.journal;
     hidden("records-limit-note", !capacity_blocked);
 
-    hidden("approve", !r.approve);
-    hidden("submit", !r.submit);
+    hidden(
+        "approve",
+        r.has_allowance || (r.submitted && !input("resubmit").checked()),
+    );
+    hidden(
+        "submit",
+        !r.has_allowance || (r.submitted && !input("resubmit").checked()),
+    );
+    let _ = el("approve").set_attribute("data-primary", "true");
+    let _ = el("submit").set_attribute("data-primary", "true");
+    for (id, pending) in [
+        ("approvalreceipt", r.approval_open),
+        ("submissionreceipt", r.submission_open),
+    ] {
+        let destination = el(if pending {
+            "payment-recovery-action"
+        } else {
+            "payment-receipt-controls"
+        });
+        let button = el(id);
+        if button
+            .parent_element()
+            .is_none_or(|p| p.id() != destination.id())
+        {
+            let _ = destination.append_child(&button);
+        }
+    }
     hidden("approvalreceipt", !r.approval_open);
+    text("approvalreceipt", "Check payment");
+    text("submissionreceipt", "Check payment");
+    let _ = el("approvalreceipt").set_attribute(
+        "data-primary",
+        if r.approval_open { "true" } else { "false" },
+    );
+    let _ = el("submissionreceipt").set_attribute(
+        "data-primary",
+        if !r.approval_open && r.submission_open {
+            "true"
+        } else {
+            "false"
+        },
+    );
+    if r.approval_open || r.submission_open {
+        hidden("approve", true);
+        hidden("submit", true);
+    }
     hidden("submissionreceipt", !r.submission_open);
     hidden(
         "resubmit-label",
@@ -379,7 +464,38 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         "submission-note",
         !(r.submit || r.submission_open || r.submitted),
     );
-    hidden("payment-next", true);
+    let payment_state = s.journal.pending().filter(|p| {
+        s.account.as_ref().is_some_and(|account| {
+            p.record["publisher"]
+                .as_str()
+                .is_some_and(|v| v.eq_ignore_ascii_case(account))
+        }) && s.profile.as_ref().is_some_and(|profile| {
+            p.record["chainId"] == profile.deployment.chain_id
+                && p.record["contract"]
+                    .as_str()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(&profile.deployment.moderation.address))
+        })
+    });
+    let payment_message = payment_state
+        .as_ref()
+        .map(|p| match p.record["state"].as_str() {
+            Some("requesting") if s.busy => "Waiting for your wallet confirmation.",
+            Some("unchecked") => "Transaction submitted. Check payment to confirm its result.",
+            Some("requesting" | "unknown") => {
+                "Payment result uncertain. Check the saved request before sending again."
+            }
+            Some("confirmed") => "Transaction confirmed.",
+            Some("rejected") => "Cancelled in the wallet. No transaction hash was returned.",
+            Some("reverted") => {
+                "Transaction failed on-chain. Check payment details before trying again."
+            }
+            _ => "Check the saved payment request for its result.",
+        })
+        .unwrap_or("");
+    text("payment-state", payment_message);
+    hidden("payment-state", payment_message.is_empty());
+    hidden("publisher-next", true);
+    hidden("payment-next", false);
     hidden("publication-current", s.journey.publication.is_none());
     if let Some(v) = &s.journey.publication {
         text("publication-current-heading", &format!("Case {}", v.id));
@@ -481,7 +597,18 @@ pub(super) fn after_action(a: &Rc<RefCell<App>>, action: Action, ok: bool, revis
                 focus("source-candidate")
             }
             Action::UseProfile if a.borrow().journey.view == View::Source => focus("connect"),
-            Action::Connect if a.borrow().journey.view == View::Source => focus("source-return"),
+            Action::Connect if a.borrow().journey.view == View::Source => {
+                let resume = a
+                    .borrow()
+                    .draft
+                    .as_ref()
+                    .is_some_and(authoring::previous_upload);
+                if resume {
+                    show(a, View::Review, false);
+                } else {
+                    focus("source-return");
+                }
+            }
             Action::PreviewDraft => show(a, View::Review, false),
             Action::ImportDraft => show(a, View::Editor, false),
             Action::UploadContent | Action::CheckContent => {

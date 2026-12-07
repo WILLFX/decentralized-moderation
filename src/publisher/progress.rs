@@ -267,6 +267,9 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     };
     let result = context(a).and_then(|(p, who, _)| journal(a).load_current(&p, &who));
     let records = result.as_deref().unwrap_or(&[]);
+    if records.iter().any(|r| !history::resolved(r)) || journal(a).has_faults() {
+        journey::open_receipts();
+    }
     let approval = latest(records, "approve");
     let submission = latest(records, "submit");
     let selected = amount(a).ok();
@@ -318,7 +321,21 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         resubmit: input("resubmit").checked(),
     };
     let plan = plan(&ready);
-    let next = if busy {
+    text(
+        "approve",
+        &selected
+            .map(|n| {
+                format!(
+                    "Approve {}",
+                    token_amounts::describe(n, p.as_ref().and_then(|p| p.display.as_ref()))
+                )
+            })
+            .unwrap_or_else(|| "Approve fee".into()),
+    );
+    text("submit", "Submit for moderation");
+    let next = if ready.submitted && !ready.resubmit {
+        "Submission confirmed. Open My submissions to view the case and its current outcome."
+    } else if busy {
         "An action is running. Its controls are locked. Read its status beside the active task; review any open request in wallet."
     } else {
         plan.next
@@ -460,6 +477,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     archive::render(a);
     a.borrow_mut().journey.readiness = journey::ReviewState {
         approve: plan.approve,
+        has_allowance: ready.allowance,
         submit: plan.submit,
         approval_open: ready.approval_open,
         submission_open: ready.submission_open,

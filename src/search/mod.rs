@@ -82,7 +82,7 @@ struct App {
     last_query: Option<Query>,
     editing_category: bool,
     busy: Option<Task>,
-    row_callbacks: Vec<Closure<dyn FnMut()>>,
+    row_callbacks: Vec<Closure<dyn FnMut(web_sys::Event)>>,
 }
 type Shared = Rc<RefCell<App>>;
 fn element(app: &Shared, id: &str) -> web_sys::Element {
@@ -182,30 +182,45 @@ fn bind_focus_intent(app: &Shared) -> std::result::Result<(), JsValue> {
     blurred.forget();
     Ok(())
 }
+// Revoke the old row read before clearing its visible evidence. Its cloned
+// Reader keeps the old expected generation and cannot publish a late result.
+fn clear_listing_check(app: &Shared) {
+    let count = {
+        let mut a = app.borrow_mut();
+        let next = a.generation.get().wrapping_add(1);
+        a.generation.set(next);
+        a.busy = None;
+        if let Some(s) = a.session.as_mut() {
+            s.reader.expected = next;
+            for row in &mut s.rows {
+                row.link = None;
+                row.checked = None;
+                row.error = None;
+            }
+            s.rows.len()
+        } else {
+            0
+        }
+    };
+    for row in 0..count {
+        update_row(app, row);
+    }
+}
 fn start_work<F, Fut>(app: Shared, task: Task, work: F)
 where
     F: FnOnce(Shared) -> Fut + 'static,
     Fut: std::future::Future<Output = Result<()>> + 'static,
 {
-    if app.borrow().busy.is_some() {
+    let busy = app.borrow().busy;
+    if busy.is_some() && !matches!(busy, Some(Task::Row(_))) {
         return;
+    }
+    if matches!(busy, Some(Task::Row(_))) || matches!(task, Task::Row(_)) {
+        clear_listing_check(&app);
     }
     let focus_revision = app.borrow().focus_revision.get();
     app.borrow_mut().busy = Some(task);
     let generation = app.borrow().generation.get();
-    if let Task::Row(i) = task {
-        if let Some(row) = app
-            .borrow_mut()
-            .session
-            .as_mut()
-            .and_then(|s| s.rows.get_mut(i))
-        {
-            row.link = None;
-            row.checked = None;
-            row.error = None;
-        }
-        update_row(&app, i);
-    }
     text(&app, "search-error", "");
     refresh(&app);
     spawn_local(async move {
@@ -834,7 +849,15 @@ async fn open(app: Shared, index: usize) -> Result<()> {
             return Err("ENTRY_CONTEXT_CHANGED");
         }
     }
-    membership(&s, &ctx, &b, &row.topic).await?;
+    if let Err(error) = membership(&s, &ctx, &b, &row.topic).await {
+        if error == "ENTRY_NO_LONGER_LISTED" {
+            s.reader.finish(&ctx).await?;
+            s.reader.live()?;
+            s.rows[index].checked = Some((ctx.source.clone(), js_sys::Date::now()));
+            app.borrow_mut().session = Some(s);
+        }
+        return Err(error);
+    }
     // A category AND result must still match every current membership requirement.
     if s.category {
         let mut current = Vec::new();

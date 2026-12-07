@@ -94,7 +94,9 @@ pub(super) fn show_failure(app: &Shared, task: Task, code: &'static str) {
             {
                 row.error = Some(code);
                 row.link = None;
-                row.checked = None;
+                if code != "ENTRY_NO_LONGER_LISTED" {
+                    row.checked = None;
+                }
             }
             update_row(app, i);
         }
@@ -106,16 +108,31 @@ pub(super) fn refresh(app: &Shared) {
     let busy = a.busy.is_some();
     let task = a.busy;
     let profile = a.profile.is_some();
-    disabled(app, "load-profile-url", busy);
-    disabled(app, "profile", busy);
+    let _ =
+        element(app, "search-main").set_attribute("aria-busy", if busy { "true" } else { "false" });
+    text(
+        app,
+        "search-prerequisite",
+        if !profile {
+            "Choose a search source to begin. No wallet is needed."
+        } else if busy {
+            "Reading and verifying listings…"
+        } else {
+            ""
+        },
+    );
+    hidden(app, "search-prerequisite", profile && !busy);
+    let source_busy = busy && !matches!(task, Some(Task::Row(_)));
+    disabled(app, "load-profile-url", source_busy);
+    disabled(app, "profile", source_busy);
     for id in ["profile-url", "profile-pin", "trust-profile"] {
-        disabled(app, id, busy);
+        disabled(app, id, source_busy);
     }
     disabled(app, "graph", busy);
     disabled(
         app,
         "use-profile",
-        busy || a.candidate.is_none() || !input(app, "trust-profile").checked(),
+        source_busy || a.candidate.is_none() || !input(app, "trust-profile").checked(),
     );
     disabled(app, "search", busy || !profile);
     disabled(app, "category-search", busy || !profile);
@@ -350,20 +367,58 @@ pub(super) fn render_rows(app: &Shared) {
     };
     let hi = (lo + s.profile.page_size).min(s.rows.len());
     for i in lo..hi {
-        let article = app.borrow().document.create_element("article").unwrap();
+        let article = app.borrow().document.create_element("details").unwrap();
         article.set_id(&format!("result-{i}"));
+        article.set_class_name("listing-card");
         article
             .set_attribute("aria-labelledby", &format!("title-{i}"))
             .unwrap();
         // Only this static template is HTML. Every fetched value is inserted as text.
-        article.set_inner_html(&format!(r#"<h3 id="title-{i}"></h3><p id="description-{i}" class="description"></p><p id="attributes-{i}" class="attributes"></p><p id="publisher-source-{i}" class="hint"></p><div class="row-actions"><button id="check-{i}" class="secondary">Check current listing</button><a id="open-{i}" class="open-content" target="_blank" rel="noopener noreferrer" hidden>Open content separately</a></div><p id="row-status-{i}" class="row-status" role="status" aria-live="polite"></p><details class="evidence"><summary>Listing evidence</summary><pre id="evidence-{i}"></pre></details>"#));
+        article.set_inner_html(&format!(r#"<summary id="select-{i}"><h3 id="title-{i}"></h3></summary><p id="description-{i}" class="description"></p><p id="attributes-{i}" class="attributes"></p><p id="publisher-source-{i}" class="hint"></p><div class="row-actions"><button id="check-{i}" class="secondary">Check current listing</button><a id="open-{i}" class="open-content" target="_blank" rel="noopener noreferrer" hidden>Open content separately</a></div><p id="row-status-{i}" class="row-status" role="status" aria-live="polite"></p><details class="evidence"><summary>Listing evidence</summary><pre id="evidence-{i}"></pre></details>"#));
         root.append_child(&article).unwrap();
         let a = app.clone();
-        let cb = Closure::<dyn FnMut()>::new(move || {
-            if a.borrow().session.as_ref().is_some_and(|s| !s.blocked) {
+        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+            let busy = a.borrow().busy;
+            if busy.is_some() && !matches!(busy, Some(Task::Row(_))) {
+                event.prevent_default();
+                return;
+            }
+            let is_summary = event
+                .current_target()
+                .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
+                .is_some_and(|n| n.tag_name() == "SUMMARY");
+            let card = element(&a, &format!("result-{i}"));
+            if is_summary {
+                event.prevent_default();
+                if card.has_attribute("open") {
+                    clear_listing_check(&a);
+                    let _ = card.remove_attribute("open");
+                    refresh(&a);
+                    return;
+                }
+                let _ = card.set_attribute("open", "");
+            }
+            if !card.has_attribute("open") {
+                return;
+            }
+            if a.borrow().session.as_ref().is_some_and(|s| {
+                !s.blocked
+                    && !collecting(s)
+                    && !s.binding_limit
+                    && !s.row_limit
+                    && s.rows
+                        .get(i)
+                        .is_some_and(|r| matches!(r.resolution, Resolution::Resolved(_)))
+            }) {
                 start_work(a.clone(), Task::Row(i), move |a| open(a, i));
+            } else {
+                clear_listing_check(&a);
+                refresh(&a);
             }
         });
+        element(app, &format!("select-{i}"))
+            .add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
+            .unwrap();
         element(app, &format!("check-{i}"))
             .add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
             .unwrap();
@@ -438,8 +493,11 @@ pub(super) fn update_row(app: &Shared, i: usize) {
             &format!("Check current listing for {title}, result {position}"),
         )
         .unwrap();
-    let actionable =
-        r.metadata.is_some() && !s.blocked && !collecting(s) && !s.binding_limit && !s.row_limit;
+    let actionable = matches!(r.resolution, Resolution::Resolved(_))
+        && !s.blocked
+        && !collecting(s)
+        && !s.binding_limit
+        && !s.row_limit;
     hidden(app, &format!("check-{i}"), !actionable);
     // aria-disabled preserves the focused button while its asynchronous read runs.
     action
@@ -448,14 +506,40 @@ pub(super) fn update_row(app: &Shared, i: usize) {
             if a.busy.is_some() { "true" } else { "false" },
         )
         .unwrap();
+    let _ = element(app, &format!("select-{i}")).set_attribute(
+        "aria-disabled",
+        if a.busy.is_some() && !matches!(a.busy, Some(Task::Row(_))) {
+            "true"
+        } else {
+            "false"
+        },
+    );
     let busy = a.busy == Some(Task::Row(i));
+    let _ = element(app, &format!("result-{i}"))
+        .set_attribute("aria-busy", if busy { "true" } else { "false" });
+    action.set_text_content(Some(if r.error.is_some() {
+        "Retry listing check"
+    } else {
+        "Recheck listing"
+    }));
     let status = if busy {
         "Checking current listing…".into()
+    } else if s.blocked {
+        "Couldn't check listing. Refresh the source before retrying.".into()
     } else if let Some(e) = r.error {
-        message(e)
+        if e == "ENTRY_NO_LONGER_LISTED" {
+            r.checked
+                .as_ref()
+                .map(|(_, at)| format!("No longer listed. Checked {}.", time(*at)))
+                .unwrap_or_else(|| "No longer listed".into())
+        } else if matches!(e, "ENTRY_CONTEXT_CHANGED" | "CATEGORY_MEMBERSHIP_CHANGED") {
+            "The listing changed since this search. Run a fresh search.".into()
+        } else {
+            format!("Couldn't check listing · Retry. {}", message(e))
+        }
     } else if let Some((block, at)) = &r.checked {
         format!(
-            "Listed at block {} · checked {}. Opens in another tab.",
+            "Still listed · checked at block {} on {}.",
             block.number,
             time(*at)
         )
@@ -465,7 +549,19 @@ pub(super) fn update_row(app: &Shared, i: usize) {
         match &r.resolution{Resolution::Unresolved=>"No unique finalized LIST record found; content is unavailable.",Resolution::Ambiguous=>"Conflicting LIST records; content is unavailable.",Resolution::Resolved(_) if r.metadata.is_some()=>"Metadata authenticated · historical LIST provenance · current listing not rechecked.",_=>"Historical LIST record found; metadata is not verified."}.into()
     };
     text(app, &format!("row-status-{i}"), &status);
+    element(app, &format!("row-status-{i}")).set_class_name(if busy {
+        "row-status callout info"
+    } else if r.error == Some("ENTRY_NO_LONGER_LISTED") {
+        "row-status callout warning"
+    } else if r.error.is_some() || s.blocked {
+        "row-status callout error"
+    } else if r.checked.is_some() {
+        "row-status callout success"
+    } else {
+        "row-status"
+    });
     let link = element(app, &format!("open-{i}"));
+    link.set_text_content(Some("Open content"));
     hidden(app, &format!("open-{i}"), r.link.is_none() || !actionable);
     if let Some(url) = &r.link {
         link.set_attribute("href", url).unwrap();

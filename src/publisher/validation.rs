@@ -34,8 +34,11 @@ pub(super) fn apply_format(a: &Rc<RefCell<App>>) -> Result<String> {
     if format.is_empty() {
         return Err("MIME_FORMAT_REQUIRED");
     }
+    if format != "custom" {
+        input("contenttype").set_value(&format);
+    }
     invalidate_review(a);
-    input("contenttype").set_value(&format);
+    journey::hidden("custom-format-field", format != "custom");
     field("contenttype", None);
     authoring::save_tab(a);
     refresh(a);

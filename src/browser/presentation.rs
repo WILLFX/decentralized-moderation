@@ -31,3 +31,10 @@ pub(crate) fn duration(seconds: u64) -> String {
         seconds % 60
     )
 }
+
+pub(crate) fn moment(seconds: u64) -> String {
+    format!(
+        "{} (UTC)",
+        String::from(js_sys::Date::new(&((seconds as f64) * 1000.0).into()).to_iso_string())
+    )
+}

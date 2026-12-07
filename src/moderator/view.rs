@@ -1,4 +1,4 @@
-pub(crate) use crate::browser::presentation::{choice, duration, question};
+pub(crate) use crate::browser::presentation::{choice, duration, moment, question};
 // Human-facing descriptions. These never authorize a protocol action.
 use swarm_core::{moderator::*, review::Metadata};
 
@@ -143,7 +143,7 @@ pub(crate) fn own_duty(s: &CaseSnapshot, eligibility: Eligibility) -> &'static s
             "Reveal is no longer available at this read. Keep recovery until settlement."
         }
         WorkKind::Preparation => {
-            "You can review and prepare a vote. No on-chain vote is recorded for this account."
+            "You are eligible to vote. Review the content before deciding whether to join."
         }
         WorkKind::Other => participation_block(s, eligibility)
             .map(participation_hint)
@@ -491,8 +491,9 @@ pub(crate) fn eligibility_guidance(
         "Threshold locked by the third commit; later commits do not extend closing.".to_string()
     } else if e.next_widen_at != 0 {
         format!(
-            "Widens again in {} at this read. Refresh to check selection.",
-            duration(e.next_widen_at.saturating_sub(s.source.timestamp))
+            "Widens in {} at this read · {}. Refresh to check selection.",
+            duration(e.next_widen_at.saturating_sub(s.source.timestamp)),
+            moment(e.next_widen_at)
         )
     } else {
         "Selection is open to all active, unfrozen moderators with an unused case vote.".to_string()

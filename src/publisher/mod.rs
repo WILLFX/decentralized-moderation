@@ -249,6 +249,7 @@ fn invalidate(a: &Rc<RefCell<App>>) {
     a.borrow_mut().funding = None;
     text("funds-feedback","Funding evidence cleared after the deployment or wallet context changed. Refresh before preparing a payment.");
     invalidate_review(a);
+    authoring::restore_upload(a, false);
 }
 fn invalidate_review(a: &Rc<RefCell<App>>) {
     let mut s = a.borrow_mut();
@@ -422,7 +423,14 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
                 .focus();
         }
         if action == Action::UseMimeType && same_workspace {
-            let _ = input("contenttype").focus();
+            let _ = el(if value("mimechoice") == "custom" {
+                "contenttype"
+            } else {
+                "mimechoice"
+            })
+            .dyn_into::<web_sys::HtmlElement>()
+            .unwrap()
+            .focus();
         }
         journey::after_action(&a, action, succeeded, navigation_revision);
         if same_workspace && succeeded && action == Action::UseProfile && wallet::needs_selection()
@@ -567,27 +575,7 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             if !validation::check(a, true) {
                 return Err("AUTHOR_FIELDS_INVALID".into());
             }
-            let mut metadata = authoring_metadata()?;
-            // Preserve ECMAScript contextual Unicode lowercase (including final sigma).
-            // Rust owns authoring and validation; the browser supplies its string semantics.
-            let mut case_changes = Vec::new();
-            if let Some(topics) = metadata["topics"].as_array_mut() {
-                for topic in topics {
-                    let original = topic.as_str().ok_or("INVALID_TOPICS")?.to_owned();
-                    let lowered = js_sys::JsString::from(original.as_str())
-                        .normalize("NFC")
-                        .to_lower_case()
-                        .normalize("NFC")
-                        .as_string()
-                        .ok_or("INVALID_TOPICS")?;
-                    if original != lowered {
-                        case_changes.push(format!("{} → {}", original, lowered));
-                    }
-                    *topic = json!(lowered);
-                }
-            }
-            let mut draft = create_draft(&value("reference"), &metadata).map_err(|e| e.0)?;
-            draft.changes.extend(case_changes);
+            let draft = authoring::current_draft()?;
             text(
                 "preview",
                 &format!(
@@ -615,12 +603,18 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
                     s.upload.clone().ok_or("UPLOAD_CONFIG_REQUIRED")?,
                 )
             };
-            io::upload(&upload, &draft).await?;
+            if authoring::previous_upload(&draft) {
+                io::verify_upload(&upload, &draft.bytes, &draft.meta_hash).await?;
+            } else {
+                io::upload(&upload, &draft).await?;
+            }
             active(a, epoch)?;
             wallet::check(p.deployment.chain_id, &who).await?;
             active(a, epoch)?;
             a.borrow_mut().uploaded = true;
-            outcome.message = "Uploaded metadata bytes verified. This does not establish persistence or replication.".into();
+            authoring::remember_upload(&draft);
+            outcome.message =
+                "Upload complete. Metadata verified. Continue with payment below.".into();
         }
         Action::Approve
         | Action::Submit
@@ -936,6 +930,7 @@ pub fn start_publisher() -> std::result::Result<(), JsValue> {
         ("paymentfunds", Action::ReadFunds, "click"),
         ("useminimum", Action::UseMinimum, "click"),
         ("usemimetype", Action::UseMimeType, "click"),
+        ("mimechoice", Action::UseMimeType, "change"),
         ("approvalreceipt", Action::CheckApprovalReceipt, "click"),
         ("submissionreceipt", Action::CheckSubmissionReceipt, "click"),
         ("draft", Action::PreviewDraft, "click"),

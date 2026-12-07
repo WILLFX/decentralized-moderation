@@ -157,6 +157,13 @@ pub(super) async fn upload_bytes(config: &Value, bytes: &[u8], reference: &str) 
     {
         return Err("UPLOAD_REFERENCE_MISMATCH");
     }
+    verify_upload(config, bytes, reference).await
+}
+pub(super) async fn verify_upload(config: &Value, bytes: &[u8], reference: &str) -> Result<()> {
+    let endpoint = config["endpoint"]
+        .as_str()
+        .ok_or("UPLOAD_CONFIG_REQUIRED")?;
+    let url = swarm_core::review::resource_url(endpoint, "bytes", reference).map_err(|e| e.0)?;
     let get = web_sys::RequestInit::new();
     let read_headers = web_sys::Headers::new().map_err(|_| "UPLOAD_FAILED")?;
     read_headers

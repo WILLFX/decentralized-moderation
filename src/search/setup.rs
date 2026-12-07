@@ -107,7 +107,10 @@ pub(super) async fn load(app: Shared, remote: bool) -> Result<()> {
     Ok(())
 }
 pub(super) fn accept(app: Shared) {
-    if app.borrow().busy.is_some() || !input(&app, "trust-profile").checked() {
+    let busy = app.borrow().busy;
+    if busy.is_some() && !matches!(busy, Some(Task::Row(_)))
+        || !input(&app, "trust-profile").checked()
+    {
         return;
     }
     let Some(c) = app.borrow_mut().candidate.take() else {

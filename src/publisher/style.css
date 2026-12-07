@@ -1,7 +1,7 @@
 :root {
   --accent: var(--purple); --accent-hover: var(--purple-hover); --on-accent: #ffffff; --accent-edge: var(--purple);
-  --header: var(--orange); --on-header: var(--ink); --header-mark: var(--purple);
-  --soft: #f4e6ff; --page: #fffcf8;
+  --header: var(--orange); --on-header: #18121f; --header-mark: var(--purple);
+  --soft: #352143; --page: #151019;
 }
 /* @shared foundation */
 /* @shared visibility */
@@ -26,7 +26,7 @@ section[data-view] { padding-top: .35rem; }
 .review-layout > section { border-top: 1px solid var(--line); padding-top: 1.2rem; }
 .heading-line { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .5rem 1.5rem; }
 label { display: block; font-weight: 600; margin: 1rem 0 .35rem; overflow-wrap: anywhere; }
-input:not([type="checkbox"]), textarea, select { display: block; width: 100%; min-width: 0; max-width: 100%; padding: .65rem; border: 1px solid var(--field-line); border-radius: .3rem; background: white; color: var(--ink); font: inherit; }
+input:not([type="checkbox"]), textarea, select { display: block; width: 100%; min-width: 0; max-width: 100%; padding: .65rem; border: 1px solid var(--field-line); border-radius: .3rem; background: var(--surface); color: var(--ink); font: inherit; }
 textarea { resize: vertical; }
 input[type="file"] { padding: .5rem; }
 input[type="checkbox"] { width: 1.15rem; height: 1.15rem; flex: 0 0 auto; margin: .2rem 0 0; accent-color: var(--accent); }
@@ -44,23 +44,23 @@ details { margin: .5rem 0; }
 pre { font: inherit; font-size: .9rem; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .hint, footer, #authoring-note, #entrytype-help, #contenttype-help { font-size: .9rem; color: var(--muted); }
 .context, #review-cost { white-space: pre-wrap; }
-#publication-review, #publication-current, .request-card { background: white; border: 1px solid var(--line); border-radius: .6rem; padding: 1.2rem; margin: 1rem 0; overflow-wrap: anywhere; }
+#publication-review, #publication-current, .request-card { background: var(--surface); border: 1px solid var(--line); border-radius: .6rem; padding: 1.2rem; margin: 1rem 0; overflow-wrap: anywhere; }
 #publication-current { border-left: 4px solid var(--accent); }
 .wallet-banner { border: 2px solid var(--accent); border-radius: .5rem; background: var(--soft); padding: 1rem; margin: 1rem 0; }
 #publisher-next { border-left: 3px solid var(--accent); padding-left: .8rem; }
 #publisher-steps li { padding: .3rem 0; }
 #notice, [id$="feedback"], #authoring-note { white-space: pre-wrap; overflow-wrap: anywhere; }
-.field-error { color: #94271d; border-left: 3px solid #94271d; padding-left: .7rem; }
+.field-error { color: #ffacb9; border-left: 3px solid #ffacb9; padding-left: .7rem; }
 .field-error:empty, #field-summary:empty { display: none; }
-[aria-invalid="true"] { border: 2px solid #94271d !important; }
-#field-summary { border: 2px solid #94271d; padding: .5rem 1rem; }
+[aria-invalid="true"] { border: 2px solid #ffacb9 !important; }
+#field-summary { border: 2px solid #ffacb9; padding: .5rem 1rem; }
 .long-value { overflow-wrap: anywhere; }
 footer { border-top: 1px solid var(--line); margin-top: 2.5rem; padding-top: 1rem; }
 @media (max-width: 52rem) { .editor-layout, .review-layout { grid-template-columns: minmax(0,1fr); gap: 1.5rem; } }
 @media (max-width: 28rem) { main { padding: 0 .9rem 2rem; } .site-header { gap: .4rem 1rem; } #publisher-context { order: 3; width: 100%; } .actions > *, .route-choice button { width: 100%; text-align: center; } .route-choice { display: block; } #publication-review, #publication-current, .request-card { padding: 1rem; } }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
 
-#wallet-picker { display: block; width: 100%; max-width: 32rem; min-width: 0; min-height: 2.75rem; box-sizing: border-box; font: inherit; line-height: 1.4; margin: .4rem 0; padding: .6rem; border: 1px solid var(--field-line); border-radius: .3rem; background: white; color: var(--ink); }
+#wallet-picker { display: block; width: 100%; max-width: 32rem; min-width: 0; min-height: 2.75rem; box-sizing: border-box; font: inherit; line-height: 1.4; margin: .4rem 0; padding: .6rem; border: 1px solid var(--field-line); border-radius: .3rem; background: var(--surface); color: var(--ink); }
 
 .version-settings { min-width: 0; max-width: 100%; flex-basis: 100%; overflow-wrap: anywhere; }
 .version-settings select { min-width: 0; width: 100%; max-width: 100%; }
@@ -68,3 +68,5 @@ footer { border-top: 1px solid var(--line); margin-top: 2.5rem; padding-top: 1re
 /* Interface identity stays consistent through the existing task views. */
 /* @shared identity */
 .site-header { padding: 1.1rem 1.25rem; border-radius: 0 0 .85rem .85rem; }
+
+/* @shared calm-layout */

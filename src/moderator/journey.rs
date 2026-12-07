@@ -56,6 +56,7 @@ pub(super) struct State {
     pub follow_case: Option<Uint256>,
     pub operation: Option<String>,
     pub operation_case: Option<Uint256>,
+    pub return_to_vote: Option<Uint256>,
 }
 pub(super) fn hidden(id: &str, yes: bool) {
     if yes {
@@ -99,7 +100,9 @@ pub(super) fn show(app: &Rc<RefCell<App>>, view: View, user: bool) {
             a.controls.journey.revision = a.controls.journey.revision.wrapping_add(1);
         }
     }
+    let _ = element("account-menu").remove_attribute("open");
     render(&app.borrow());
+    super::presentation_state(&app.borrow());
     focus(view.heading());
 }
 pub(super) fn now() -> Option<f64> {
@@ -208,10 +211,59 @@ pub(super) fn render(app: &App) {
             || tx.is_none_or(|tx| tx.stake || tx.case_id.is_none())
             || !app.wallet.connected,
     );
+    let last = app.controls.last_transaction.as_ref().filter(|tx| {
+        !tx.stake
+            && tx.case_id.is_some()
+            && app.profile.as_ref().is_some_and(|p| {
+                p.deployment.chain_id == tx.profile.deployment.chain_id
+                    && p.deployment
+                        .moderation
+                        .address
+                        .eq_ignore_ascii_case(&tx.profile.deployment.moderation.address)
+            })
+            && app
+                .controls
+                .selected
+                .as_ref()
+                .is_none_or(|e| Some(e.snapshot.case_id) == tx.case_id)
+    });
+    hidden("case-send-status", last.is_none());
+    if let Some(tx) = last {
+        let rows = crate::moderator::requests::load(&tx.profile, &tx.voter).ok();
+        let record = rows.as_ref().and_then(|rs| {
+            rs.iter().find(|r| {
+                (r.hash.as_deref() == Some(tx.hash.as_str())
+                    || r.resolved_hash.as_deref() == Some(tx.hash.as_str()))
+                    && r.case_id.as_deref() == tx.case_id.map(|id| id.to_decimal()).as_deref()
+            })
+        });
+        let label = match record.map(|r| r.action.as_str()) {
+            Some("reveal") => "Reveal",
+            Some("commit") => "Commit",
+            _ => "Transaction",
+        };
+        let state = match record
+            .filter(|r| r.settled)
+            .and_then(|r| r.resolved_outcome())
+        {
+            Some("confirmed") => "confirmed",
+            Some("reverted") => "reverted",
+            Some("cancelled") => "cancelled",
+            _ if tx.hash.is_empty() => "result uncertain",
+            _ => "submitted · awaiting confirmation",
+        };
+        text(
+            "case-send-summary",
+            &format!(
+                "{label} {state}. Account {}. Refresh the case after checking the receipt.",
+                tx.voter
+            ),
+        );
+    }
     let e = app.controls.selected.as_ref();
     hidden("challenge-section", e.is_none());
     hidden("case-content", e.is_none());
-    hidden("case-empty", e.is_some());
+    hidden("case-empty", e.is_some() || last.is_some());
     hidden(
         "resume-case",
         j.follow_case.is_none() || !app.wallet.connected,
@@ -270,6 +322,9 @@ pub(super) fn render(app: &App) {
                 .unwrap_or_else(|| "No current phase deadline.".into())
         };
         text("case-timing", &timing);
+        if recorded && s.vote.revealed == 0 && [1, 2].contains(&s.case.phase) {
+            text("case-timing", &format!("Commit confirmed. Reveal becomes possible after both committees close. Committee B is currently scheduled to close at {}. Refresh then for the actual reveal deadline.", moment(s.schedule.deadline_b)));
+        }
         let selection = view::eligibility_guidance(s, e.eligibility_schedule.as_ref());
         text("eligibility-timing", selection.as_deref().unwrap_or(""));
         hidden("eligibility-timing", selection.is_none());
@@ -340,13 +395,28 @@ pub(super) fn render(app: &App) {
             .any(|a| actions.allowed(*a))
                 && view::draw_window(s) == view::DrawWindow::Unarmed,
         );
+        hidden(
+            "unlock-saved-vote",
+            !recorded
+                || s.vote.settled
+                || s.vote.revealed != 0
+                || (app.vault.is_unlocked() && local_record(app, e).is_ok()),
+        );
+        text(
+            "unlock-saved-vote",
+            if app.vault.is_unlocked() {
+                "Open saved-vote recovery"
+            } else {
+                "Unlock saved vote"
+            },
+        );
         // Choice preparation is local. Corrections retain earlier encrypted secrets.
         text(
             "commit-duty",
             if recorded {
                 view::own_duty(s, e.eligibility)
             } else {
-                "After commitment: return to reveal on time, then settle. Missing reveal can add frozen time. Keep your recovery file and password."
+                "You will need to return and reveal this vote. Missing the reveal can freeze your stake."
             },
         );
         text(
@@ -484,6 +554,19 @@ fn removal_status(app: &App, evidence: Option<&CaseEvidence>) {
 }
 
 pub(super) fn elapsed(app: &App) {
+    let wall = js_sys::Date::now() / 1000.0;
+    if wall.is_finite() && wall >= 0.0 {
+        for (id, result) in &app.controls.work {
+            if let Ok(e) = result {
+                if case_actions(&e.snapshot, e.eligibility).allowed(Action::Reveal) {
+                    if let Some(node) = document().get_element_by_id(&format!("work-time-{id}")) {
+                        let left = e.snapshot.case.phase_deadline.saturating_sub(wall as u64);
+                        node.set_text_content(Some(&format!("Reveal deadline: {}. {} min remaining (device estimate). Open the case for current availability.", moment(e.snapshot.case.phase_deadline), left.div_ceil(60))));
+                    }
+                }
+            }
+        }
+    }
     let j = &app.controls.journey;
     let Some(e) = app.controls.selected.as_ref() else {
         return;
@@ -511,9 +594,62 @@ pub(super) fn elapsed(app: &App) {
         },
     );
     hidden("return-note", !j.returned);
-    // This is deliberately not a remaining-time or reveal-readiness countdown.
+    if app.controls.case_current && case_actions(&e.snapshot, e.eligibility).allowed(Action::Reveal)
+    {
+        let wall = js_sys::Date::now() / 1000.0;
+        if wall.is_finite() && wall >= 0.0 {
+            let remaining = e.snapshot.case.phase_deadline.saturating_sub(wall as u64);
+            text(
+                "next-step",
+                &if remaining == 0 {
+                    "The reveal deadline has been reached on this device. Refresh the case.".into()
+                } else {
+                    format!(
+                        "Your reveal is due in {} min (device-time estimate). {}",
+                        remaining.div_ceil(60),
+                        if app.vault.is_unlocked() {
+                            "Reveal your saved vote before the deadline."
+                        } else {
+                            "Unlock your saved vote to continue."
+                        }
+                    )
+                },
+            );
+        }
+    }
+    // This display estimate never grants reveal readiness; the source evidence and
+    // both disclosure guards remain authoritative.
+
     // Source deadlines and the repeated disclosure guards remain authoritative.
 }
+fn card_text(parent: &web_sys::Element, tag: &str, class: &str, value: &str) {
+    let node = document().create_element(tag).unwrap();
+    node.set_class_name(class);
+    node.set_text_content(Some(value));
+    parent.append_child(&node).unwrap();
+}
+fn card_heading(parent: &web_sys::Element, id: Uint256, evidence: Option<&CaseEvidence>) {
+    let row = document().create_element("div").unwrap();
+    row.set_class_name("card-heading");
+    card_text(&row, "h3", "", &format!("Case {id}"));
+    let phase = evidence
+        .map(|e| match committee_at(&e.snapshot) {
+            Some(1) => "Committee A",
+            Some(2) => "Committee B",
+            _ => match e.snapshot.case.phase {
+                3 if e.snapshot.case.outcome_seed_block != 0 => "Outcome draw",
+                3 => "Reveal",
+                4 => "Challenge",
+                5 => "Finalized",
+                6 => "Unresolved",
+                _ => "Awaiting progress",
+            },
+        })
+        .unwrap_or("Evidence unavailable");
+    card_text(&row, "span", "badge", phase);
+    parent.append_child(&row).unwrap();
+}
+
 pub(super) fn work_rows(app: &App) -> Result<()> {
     let mut rows = app.controls.work.iter().collect::<Vec<_>>();
     rows.sort_by_key(|(id, result)| {
@@ -538,7 +674,7 @@ pub(super) fn work_rows(app: &App) -> Result<()> {
                 0 => "Your actions due",
                 1 => "Blocked or could not be checked",
                 2 => "Waiting for case progress",
-                3 => "Preparation · no recorded vote",
+                3 => "Optional voting opportunities",
                 4 => "Other known cases",
                 _ => "Settled votes",
             }));
@@ -549,30 +685,53 @@ pub(super) fn work_rows(app: &App) -> Result<()> {
             .create_element("article")
             .map_err(|_| "DOM_UNAVAILABLE")?;
         article.set_class_name("work-card");
-        let h = document().create_element("h3").unwrap();
-        h.set_text_content(Some(&format!("Case {id}")));
-        article.append_child(&h).unwrap();
-        let p = document().create_element("p").unwrap();
-        p.set_class_name("status");
-        p.set_text_content(Some(&match result {
-            Ok(e) => format!(
-                "{}\n{}{}{}\nChecked at block {}.",
-                view::question(&e.snapshot.case),
-                view::own_duty(&e.snapshot, e.eligibility),
-                view::deadline(&e.snapshot)
-                    .map(|(label, n)| format!("\n{label}: {}", moment(n)))
-                    .unwrap_or_default(),
-                view::eligibility_guidance(&e.snapshot, e.eligibility_schedule.as_ref())
-                    .map(|text| format!("\n{text}"))
-                    .unwrap_or_default(),
-                e.snapshot.source.number
+        card_heading(&article, *id, result.as_ref().ok());
+        card_text(
+            &article,
+            "span",
+            "badge",
+            match rank {
+                0 => "Action due",
+                1 => "Needs attention",
+                2 => "Waiting",
+                3 => "Eligible to vote",
+                4 => "Other work",
+                _ => "Settled",
+            },
+        );
+        match result {
+            Ok(e) => {
+                card_text(
+                    &article,
+                    "p",
+                    "card-summary",
+                    &view::question(&e.snapshot.case),
+                );
+                let guidance =
+                    view::eligibility_guidance(&e.snapshot, e.eligibility_schedule.as_ref())
+                        .map(|v| format!("{} {v}", view::own_duty(&e.snapshot, e.eligibility)))
+                        .unwrap_or_else(|| view::own_duty(&e.snapshot, e.eligibility).into());
+                card_text(&article, "p", "hint", &guidance);
+                let timing = view::deadline(&e.snapshot)
+                    .map(|(label, n)| format!("{label}: {} · ", moment(n)))
+                    .unwrap_or_default();
+                card_text(
+                    &article,
+                    "p",
+                    "meta",
+                    &format!("{timing}Block {}", e.snapshot.source.number),
+                );
+                if let Some(meta) = article.last_element_child() {
+                    meta.set_id(&format!("work-time-{id}"));
+                }
+            }
+            Err(code) => card_text(
+                &article,
+                "p",
+                "callout error",
+                &format!("Could not check this case. {}", view::error(code)),
             ),
-            Err(code) => format!(
-                "Could not check this case; its duty is unknown. {}",
-                view::error(code)
-            ),
-        }));
-        article.append_child(&p).unwrap();
+        }
         let button = document().create_element("button").unwrap();
         button.set_attribute("type", "button").unwrap();
         button
@@ -593,17 +752,26 @@ pub(super) fn browse_rows(cases: &[CaseEvidence]) {
     for e in cases {
         let article = document().create_element("article").unwrap();
         article.set_class_name("work-card");
-        let p = document().create_element("p").unwrap();
-        p.set_text_content(Some(&format!(
-            "Case {} · {}\n{}{}",
-            e.snapshot.case_id,
-            case_actions(&e.snapshot, e.eligibility).state,
-            view::question(&e.snapshot.case),
-            view::eligibility_guidance(&e.snapshot, e.eligibility_schedule.as_ref())
-                .map(|text| format!("\n{text}"))
-                .unwrap_or_default()
-        )));
-        article.append_child(&p).unwrap();
+        card_heading(&article, e.snapshot.case_id, Some(e));
+        card_text(
+            &article,
+            "p",
+            "card-summary",
+            &view::question(&e.snapshot.case),
+        );
+        card_text(
+            &article,
+            "p",
+            "hint",
+            &view::eligibility_guidance(&e.snapshot, e.eligibility_schedule.as_ref())
+                .unwrap_or_else(|| view::own_duty(&e.snapshot, e.eligibility).into()),
+        );
+        card_text(
+            &article,
+            "p",
+            "meta",
+            &format!("Observed block {}", e.snapshot.source.number),
+        );
         let button = document().create_element("button").unwrap();
         button
             .set_attribute("data-work-case", &e.snapshot.case_id.to_decimal())
@@ -615,6 +783,29 @@ pub(super) fn browse_rows(cases: &[CaseEvidence]) {
     }
 }
 pub(super) fn install(app: Rc<RefCell<App>>) {
+    let returning = app.clone();
+    let unlock = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+        event.prevent_default();
+        let id = returning
+            .borrow()
+            .controls
+            .selected
+            .as_ref()
+            .map(|e| e.snapshot.case_id);
+        returning.borrow_mut().controls.journey.return_to_vote = id;
+        let field = if returning.borrow().vault.is_unlocked() {
+            "backup-file"
+        } else {
+            "vault-password"
+        };
+        show(&returning, View::Recovery, true);
+        focus(field);
+    });
+    element("unlock-saved-vote")
+        .add_event_listener_with_callback("click", unlock.as_ref().unchecked_ref())
+        .unwrap();
+    unlock.forget();
+
     let copy = app.clone();
     let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
         let Some(target) = event

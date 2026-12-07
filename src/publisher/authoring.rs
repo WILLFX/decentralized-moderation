@@ -139,7 +139,7 @@ pub(super) fn save_tab(a: &Rc<RefCell<App>>) {
     text(
         "authoring-note",
         if result.is_ok() {
-            "Authoring text saved in this tab for reloads. Save a draft file before closing the tab or browser. Preview, upload and review evidence are not saved."
+            "Authoring text saved in this tab for reloads. Save a draft file before closing the tab or browser. Wallet and review permissions are not saved. Completed metadata uploads can be rechecked after a reload."
         } else {
             "This tab could not save the latest text. Your entered values are still here. Save a draft file before leaving; the earlier tab copy has not been removed."
         },
@@ -154,7 +154,7 @@ pub(super) fn restore_tab(a: &Rc<RefCell<App>>) {
             .transpose()
     })();
     match result {
-        Ok(Some(fields)) => {fill(&fields); text("authoring-note","Restored unreviewed authoring text from this tab. Preview exact metadata and repeat deployment, upload and guideline checks before submitting. Save a file before closing this tab.");}
+        Ok(Some(fields)) => {fill(&fields); text("authoring-note","Restored unreviewed authoring text from this tab. Preview exact metadata and repeat deployment, upload and guideline checks before submitting. Save a file before closing this tab."); restore_upload(a, true);}
         Ok(None) => text("authoring-note","This tab keeps authoring text through reloads as you type. Save a draft file before closing the tab or browser. Saving and loading text need no wallet."),
         Err(_) => {a.borrow_mut().authoring_storage_blocked=true; text("authoring-note","The saved tab draft is unavailable or unreadable. It has not been replaced. You can still type and save a draft file; no wallet is needed.");}
     }
@@ -185,4 +185,80 @@ pub(super) async fn transfer(a: &Rc<RefCell<App>>, action: Action) -> Result<()>
     save_tab(a);
     text("preview","Loaded authoring text only. Preview exact metadata, load verified guidelines and repeat upload checks. Earlier acknowledgements and transaction readiness were not restored.");
     Ok(())
+}
+
+const UPLOAD_KEY: &str = "swarm-publisher-upload-resume-v1";
+
+fn saved_upload() -> Option<Value> {
+    let raw = storage().ok()?.get_item(UPLOAD_KEY).ok()??;
+    if raw.len() > LIMIT {
+        return None;
+    }
+    serde_json::from_str(&raw).ok()
+}
+pub(super) fn previous_upload(draft: &Draft) -> bool {
+    saved_upload().is_some_and(|v| {
+        v["fields"] == capture()
+            && v["reference"] == draft.content_hash
+            && v["metadata"].as_str() == std::str::from_utf8(&draft.bytes).ok()
+    })
+}
+pub(super) fn remember_upload(draft: &Draft) {
+    let result = (|| -> Result<()> {
+        let raw = json!({"fields":capture(),"reference":draft.content_hash,
+            "metadata":String::from_utf8_lossy(&draft.bytes)})
+        .to_string();
+        if raw.len() > LIMIT {
+            return Err("AUTHORING_SIZE_LIMIT");
+        }
+        storage()?
+            .set_item(UPLOAD_KEY, &raw)
+            .map_err(|_| "AUTHORING_STORAGE_UNAVAILABLE")
+    })();
+    if result.is_err() {
+        text("authoring-note", "Upload complete, but this tab could not save the resume information. Save your draft before leaving.");
+    }
+}
+pub(super) fn restore_upload(a: &Rc<RefCell<App>>, navigate: bool) {
+    let Some(v) = saved_upload().filter(|v| v["fields"] == capture()) else {
+        return;
+    };
+    let Ok(draft) = current_draft() else {
+        return;
+    };
+    if v["reference"] != draft.content_hash
+        || v["metadata"].as_str() != std::str::from_utf8(&draft.bytes).ok()
+    {
+        return;
+    }
+    a.borrow_mut().draft = Some(draft);
+    if navigate {
+        a.borrow_mut().journey.view = journey::View::Review;
+    }
+    text("authoring-note", "Resumed your uploaded listing. Reconnect to check payment. Content and review acknowledgements must be renewed; the saved upload will be checked without uploading it again.");
+}
+
+pub(super) fn current_draft() -> Result<Draft> {
+    let mut metadata = authoring_metadata()?;
+    // Preserve ECMAScript contextual Unicode lowercase (including final sigma).
+    // Rust owns authoring and validation; the browser supplies its string semantics.
+    let mut case_changes = Vec::new();
+    if let Some(topics) = metadata["topics"].as_array_mut() {
+        for topic in topics {
+            let original = topic.as_str().ok_or("INVALID_TOPICS")?.to_owned();
+            let lowered = js_sys::JsString::from(original.as_str())
+                .normalize("NFC")
+                .to_lower_case()
+                .normalize("NFC")
+                .as_string()
+                .ok_or("INVALID_TOPICS")?;
+            if original != lowered {
+                case_changes.push(format!("{} → {}", original, lowered));
+            }
+            *topic = json!(lowered);
+        }
+    }
+    let mut draft = create_draft(&value("reference"), &metadata).map_err(|e| e.0)?;
+    draft.changes.extend(case_changes);
+    Ok(draft)
 }

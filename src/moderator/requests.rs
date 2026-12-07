@@ -45,6 +45,15 @@ fn digest(data: &str) -> Result<String> {
     ))
 }
 impl Request {
+    /// Presentation reads the recorded resolution; this never resolves a request.
+    pub(crate) fn resolved_outcome(&self) -> Option<&str> {
+        if self.settled {
+            self.outcome.as_deref()
+        } else {
+            None
+        }
+    }
+
     fn validate(&self, p: &ModeratorProfile, voter: &str) -> Result<()> {
         if ![1, 2].contains(&self.version)
             || (self.version == 2 && (self.hash.is_none() || self.rejected || self.not_sent))

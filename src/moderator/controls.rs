@@ -4,7 +4,7 @@ fn notice(value: &str) -> String {
     text("notice", value);
     value.to_owned()
 }
-use crate::browser::BrowserResult as Result;
+use crate::browser::{presentation::moment, BrowserResult as Result};
 use crate::moderator::{
     evidence::{self, CaseEvidence, ModeratorEvidence},
     view,
@@ -82,6 +82,7 @@ impl State {
         self.work.clear();
         self.journey.observed_at = None;
         self.journey.follow_case = None;
+        self.journey.return_to_vote = None;
         self.moderator = None;
         self.next = None;
         self.review = None;
@@ -138,6 +139,7 @@ const IDS: &[&str] = &[
     "resume-request",
     "receipt",
     "receipt-hash",
+    "case-check-receipt",
 ];
 const ACTIONS: &[(&str, Action)] = &[
     ("close-a", Action::CloseCommitA),
@@ -344,6 +346,30 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
         bind(app.clone(), id, Command::Stake(action));
     }
     bind(app.clone(), "receipt", Command::Receipt);
+    let case_receipt = app.clone();
+    let check = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+        if case_receipt.borrow().busy {
+            return;
+        }
+        let hash = case_receipt
+            .borrow()
+            .controls
+            .last_transaction
+            .as_ref()
+            .map(|tx| tx.hash.clone())
+            .unwrap_or_default();
+        if hash.is_empty() {
+            dispatch(case_receipt.clone(), Command::ResumeRequest);
+        } else {
+            input("receipt-hash").set_value(&hash);
+            dispatch(case_receipt.clone(), Command::Receipt);
+        }
+    });
+    element("case-check-receipt")
+        .add_event_listener_with_callback("click", check.as_ref().unchecked_ref())
+        .unwrap();
+    check.forget();
+
     bind(app.clone(), "resume-request", Command::ResumeRequest);
     let copy = app.clone();
     let lock = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
@@ -441,6 +467,7 @@ pub(super) fn clear_dom() {
         ("cases", "Evidence cleared after context changed."),
         ("case-facts", "No selected case."),
         ("metadata", "Not loaded."),
+        ("metadata-summary", "No review metadata loaded."),
         ("guidelines", "Not loaded."),
         (
             "saved-vote",
@@ -586,6 +613,10 @@ pub(super) fn wallet_selection_locked(app: &App) -> bool {
     app.busy || app.controls.pending.is_some()
 }
 pub(super) fn render(app: &App) {
+    render_controls(app);
+    presentation_state(app);
+}
+fn render_controls(app: &App) {
     crate::browser::wallet::render_picker("wallet-picker", wallet_selection_locked(app));
     journey::render(app);
     disabled("resume-case", app.busy);
@@ -665,6 +696,9 @@ pub(super) fn render(app: &App) {
     };
     text("unfinished-request-text", pending.as_deref().unwrap_or(""));
     journey::hidden("unfinished-request", pending.is_none());
+    if pending.is_some() {
+        let _ = element("moderator-followup").set_attribute("open", "");
+    }
     if let (Some(profile), Some(voter)) = (&app.profile, &app.wallet.account) {
         if current {
             text(
@@ -840,6 +874,18 @@ pub(super) fn render(app: &App) {
             )
         } else if actions.allowed(Action::Reveal) {
             "Check readiness, then reveal. Both guards run again before disclosure."
+        } else if [
+            Action::CloseCommitA,
+            Action::CloseCommitB,
+            Action::CloseReveal,
+            Action::Draw,
+            Action::ExpireOutcome,
+            Action::CloseChallenge,
+        ]
+        .iter()
+        .any(|action| actions.allowed(*action))
+        {
+            "Anyone can advance this case. The available action is below; it is separate from your vote duty."
         } else if let Some(note) = participation_note.as_deref() {
             note
         } else {
@@ -939,6 +985,80 @@ pub(super) fn render(app: &App) {
         );
     }
 }
+fn presentation_state(app: &App) {
+    let _ = element("app").set_attribute("aria-busy", if app.busy { "true" } else { "false" });
+    let ids = [
+        "reveal-vote",
+        "commit-vote",
+        "claim",
+        "refund",
+        "draw",
+        "expire-outcome",
+        "close-reveal",
+        "close-b",
+        "close-a",
+        "finalize",
+        "challenge",
+        "stake",
+        "approve-stake",
+        "withdraw-stake",
+    ];
+    let visible = |id: &str| {
+        let mut node = Some(element(id));
+        while let Some(e) = node {
+            if e.has_attribute("hidden")
+                || e.get_attribute("data-view")
+                    .is_some_and(|v| v != app.controls.journey.view.name())
+                || (e.tag_name() == "DETAILS" && !e.has_attribute("open"))
+            {
+                return false;
+            }
+            node = e.parent_element();
+        }
+        true
+    };
+    let chosen = ids
+        .iter()
+        .filter(|id| visible(id))
+        .find(|id| !element(id).has_attribute("disabled"))
+        .or_else(|| ids.iter().find(|id| visible(id)));
+    for id in ids {
+        let primary = chosen.is_some_and(|c| *c == id);
+        let _ = element(id).set_attribute("data-primary", if primary { "true" } else { "false" });
+        if let Some(help) = document().get_element_by_id(&format!("cta-help-{id}")) {
+            let show = primary && element(id).has_attribute("disabled");
+            help.set_text_content(Some(if !show {
+                ""
+            } else if app.busy {
+                "Wait for the current operation to finish."
+            } else if !app.wallet.connected {
+                "Connect your wallet to continue."
+            } else if app.controls.pending.is_some() {
+                "Review or cancel the current confirmation first."
+            } else if matches!(id, "reveal-vote" | "commit-vote") && !app.vault.is_unlocked() {
+                "Unlock your saved vote to continue."
+            } else if id == "reveal-vote"
+                && app
+                    .controls
+                    .selected
+                    .as_ref()
+                    .is_some_and(|e| local_record(app, e).is_err())
+            {
+                "Import the recovery file for this vote."
+            } else if matches!(id, "stake" | "approve-stake" | "withdraw-stake") {
+                "Refresh stake and balance to check this action's requirements."
+            } else {
+                "Refresh the case and complete the Next step shown above."
+            }));
+            if show {
+                let _ = help.remove_attribute("hidden");
+            } else {
+                let _ = help.set_attribute("hidden", "");
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Command {
     Work(bool),
@@ -1254,8 +1374,35 @@ fn perform(app: Rc<RefCell<App>>, command: Command) {
                 journey::show(&app, journey::View::Case, false);
             } else if succeeded && matches!(command, Command::Draft(_) | Command::Change(_)) {
                 journey::focus("choice-heading");
+            } else if succeeded
+                && matches!(command, Command::Unlock | Command::Import)
+                && app.borrow().controls.journey.return_to_vote.is_some()
+            {
+                let target = app.borrow_mut().controls.journey.return_to_vote.take();
+                if app
+                    .borrow()
+                    .controls
+                    .selected
+                    .as_ref()
+                    .is_some_and(|e| Some(e.snapshot.case_id) == target)
+                {
+                    journey::show(&app, journey::View::Case, false);
+                    if !element("reveal-vote").has_attribute("disabled") {
+                        journey::focus("reveal-vote");
+                    } else {
+                        journey::focus("next-heading");
+                    }
+                }
             } else if succeeded && is_send {
-                journey::show(&app, journey::View::Records, false);
+                journey::show(
+                    &app,
+                    if matches!(command, Command::Stake(_)) {
+                        journey::View::Records
+                    } else {
+                        journey::View::Case
+                    },
+                    false,
+                );
             } else if matches!(command, Command::CheckReveal) && succeeded {
                 focus_note("reveal-result");
             } else if feedback_owner.as_deref() == Some(owner.name())
@@ -1280,12 +1427,6 @@ fn perform(app: Rc<RefCell<App>>, command: Command) {
     });
 }
 
-fn moment(seconds: u64) -> String {
-    format!(
-        "{} (UTC)",
-        String::from(js_sys::Date::new(&((seconds as f64) * 1000.0).into()).to_iso_string())
-    )
-}
 fn case_time(e: &CaseEvidence) -> String {
     let s = &e.snapshot;
     let mut time = view::deadline(s)
@@ -1414,6 +1555,10 @@ fn choose(app: &Rc<RefCell<App>>, e: CaseEvidence) {
             "Load the authenticated review documents for this case.",
         );
         text("guidelines", "Not loaded for this case.");
+        text(
+            "metadata-summary",
+            "Load the review documents for this case.",
+        );
         element("content-link").remove_attribute("href").unwrap();
     }
     if changed {
@@ -1842,6 +1987,15 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
                 evidence::load_review(&s.profile, &e.snapshot.case.meta_hash, &e.topics).await?;
             s.current()?;
             let valid = r.metadata.is_some();
+            text(
+                "metadata-summary",
+                &r.metadata
+                    .as_ref()
+                    .map(|m| format!("{} · {} topic(s)", m.title, m.topics.len()))
+                    .unwrap_or_else(|| {
+                        "Metadata could not be verified. See its details below.".into()
+                    }),
+            );
             let guidelines = r.guidelines_text.is_some();
             text(
                 "metadata",

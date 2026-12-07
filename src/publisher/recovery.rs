@@ -100,6 +100,19 @@ pub(super) fn classify(record: &Value, tx: &Value, original: Option<&Value>) -> 
     Err("REPLACEMENT_INTENT_MISMATCH")
 }
 pub(super) fn validate_fields(record: &Value) -> Result<()> {
+    for field in ["importedDecline", "declineAcknowledged"] {
+        if record.get(field).is_some_and(|v| !v.is_boolean()) {
+            return Err("INVALID_HISTORY");
+        }
+    }
+    if record["importedDecline"] == true
+        && (record["action"] != "approve"
+            || !record["hash"].is_null()
+            || record["state"] != "unknown")
+        || record["declineAcknowledged"] == true && record["importedDecline"] != true
+    {
+        return Err("INVALID_HISTORY");
+    }
     if let Some(n) = record.get("nonce").filter(|v| !v.is_null()) {
         quantity(as_str(n)?)?;
     }
@@ -144,6 +157,17 @@ pub(super) fn validate_fields(record: &Value) -> Result<()> {
 }
 /// Imported files provide hints, not authority to retire an uncertain request.
 pub(super) fn reset_import(record: &mut Value) {
+    let declined = record["action"] == "approve"
+        && record["hash"].is_null()
+        && (record["state"] == "rejected" || record["importedDecline"] == true);
+    record
+        .as_object_mut()
+        .unwrap()
+        .remove("declineAcknowledged");
+    record.as_object_mut().unwrap().remove("importedDecline");
+    if declined {
+        record["importedDecline"] = json!(true);
+    }
     if !record["caseEvidence"]["caseId"].is_null() {
         record["caseHint"] = record["caseEvidence"]["caseId"].clone();
     }
@@ -292,7 +316,10 @@ pub(super) async fn check(a: &Rc<RefCell<App>>) -> Result<ReceiptOutcome> {
     canonical(&p, &receipt).await?;
     let index = target(&records, selected, &hash, &tx["to"], &tx["input"])?;
     let record = &records[index];
-    if let Some(anchor) = record.get("anchor").filter(|v| !v.is_null()) {
+    if let Some(anchor) = record
+        .get("anchor")
+        .filter(|v| record["hash"].is_null() && !v.is_null())
+    {
         let block = rpc(&p, "eth_getBlockByNumber", json!([anchor["number"], false])).await?;
         if !same(&block["hash"], &anchor["hash"], 32) || block["number"] != anchor["number"] {
             return Err("REQUEST_BLOCK_CHANGED");
@@ -343,6 +370,11 @@ pub(super) async fn check(a: &Rc<RefCell<App>>) -> Result<ReceiptOutcome> {
         "confirmed"
     });
     record.as_object_mut().unwrap().remove("caseEvidence");
+    record.as_object_mut().unwrap().remove("importedDecline");
+    record
+        .as_object_mut()
+        .unwrap()
+        .remove("declineAcknowledged");
     if let Some(id) = submission {
         record["caseEvidence"] = json!({"caseId":id.to_decimal(),"transactionHash":hash,"blockNumber":receipt["blockNumber"],"blockHash":receipt["blockHash"]});
     }
@@ -360,4 +392,33 @@ pub(super) async fn check(a: &Rc<RefCell<App>>) -> Result<ReceiptOutcome> {
         submission,
         message,
     })
+}
+
+/// A local decision to continue, not evidence that the imported request was unsent.
+/// Called under the same account/deployment Web Lock as all journal writes.
+pub(super) async fn acknowledge_imported_decline(a: &Rc<RefCell<App>>) -> Result<String> {
+    let (p, who, epoch) = context(a)?;
+    let selected = a
+        .borrow()
+        .recovery_target
+        .clone()
+        .ok_or("SELECT_SAVED_REQUEST")?;
+    wallet::check(p.deployment.chain_id, &who).await?;
+    active(a, epoch)?;
+    let mut records = journal(a).load_current(&p, &who)?;
+    let record = records
+        .iter_mut()
+        .find(|r| identity(r) == selected)
+        .ok_or("SAVED_REQUEST_NOT_FOUND")?;
+    if !history::imported_decline(record) || record["declineAcknowledged"] == true {
+        return Err("IMPORTED_DECLINE_REQUIRED");
+    }
+    if !web_sys::window().ok_or("CONFIRMATION_FAILED")?.confirm_with_message(
+        "Continue despite this imported approval uncertainty? Check the original wallet activity first. The file reports a declined prompt, but cannot prove nothing was sent. A delayed approval could still change the allowance. This acknowledgment sends no transaction and does not cancel or resolve that request. Locally recorded unknown sends remain blocked."
+    ).map_err(|_| "CONFIRMATION_FAILED")? { return Err("ACKNOWLEDGMENT_CANCELLED"); }
+    active(a, epoch)?;
+    record["declineAcknowledged"] = json!(true);
+    journal(a).save(&p, &who, &records)?;
+    a.borrow_mut().funding = None;
+    Ok("Acknowledged locally. This imported approval remains uncertain and retained for recovery; it no longer blocks new payments. Refresh the current allowance before continuing. This acknowledgment does not travel with imported files.".into())
 }

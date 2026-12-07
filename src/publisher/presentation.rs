@@ -69,6 +69,10 @@ pub(super) fn bind_requests(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsV
                 .ok_or("SAVED_REQUEST_NOT_FOUND")?;
             state.borrow_mut().recovery_target = Some(key);
             input("txhash").set_value(history::recovery_hash(record).unwrap_or(""));
+            journey::hidden(
+                "imported-decline-recovery",
+                !history::imported_decline(record) || record["declineAcknowledged"] == true,
+            );
             text("selected-request", &summary(record, p.display.as_ref()));
             text(
                 "selected-request-short",
@@ -211,6 +215,9 @@ pub(super) fn render_history(a: &Rc<RefCell<App>>) -> Result<()> {
             "No hash was returned. Check wallet activity for a transaction matching this saved intent. Select this request, paste its hash and check the receipt. An absent hash is not proof that nothing was sent.".into()
         } else {format!("Original hash: {}. {}",record["hash"].as_str().unwrap_or("Not returned"),if ["requesting","unknown","unchecked"].contains(&record["state"].as_str().unwrap_or("")) {"This request remains unresolved. Check it before another matching send."} else {"Recorded result; use Check to verify it again."})}));
         card.append_child(&status).unwrap();
+        if history::imported_decline(record) && record["declineAcknowledged"] == true {
+            status.set_text_content(Some("Imported decline acknowledged locally. New payments are allowed; this request is still uncertain, not proven unsent or cancelled."));
+        }
         if record["state"] == "rejected" && record["hash"].is_null() {
             status.set_text_content(Some("Rejected in the wallet. This request has no transaction hash to check; you may deliberately prepare a new request."));
             el("request-list").append_child(&card).unwrap();
@@ -232,10 +239,15 @@ pub(super) fn render_history(a: &Rc<RefCell<App>>) -> Result<()> {
         card.append_child(&button).unwrap();
         el("request-list").append_child(&card).unwrap();
     }
+    journey::hidden("imported-decline-recovery", true);
     let selected = a.borrow().recovery_target.clone();
     if let Some(record) =
         selected.and_then(|key| records.iter().find(|r| recovery::identity(r) == key))
     {
+        journey::hidden(
+            "imported-decline-recovery",
+            !history::imported_decline(record) || record["declineAcknowledged"] == true,
+        );
         text("selected-request", &summary(record, p.display.as_ref()));
         text(
             "selected-request-short",
@@ -254,6 +266,8 @@ pub(super) fn render_history(a: &Rc<RefCell<App>>) -> Result<()> {
 }
 pub(super) fn error(code: &str) -> String {
     let help = match code {
+        "IMPORTED_DECLINE_REQUIRED"=>"Select an imported, hashless declined approval. Local unknown sends and submissions cannot use this acknowledgment.",
+        "ACKNOWLEDGMENT_CANCELLED"=>"Nothing changed. The imported request still blocks new payments.",
         "HISTORY_CONCURRENT_CHANGE"=>"Another tab checked this request differently while this tab had unsaved changes. Keep both the saved history and this tab. Select the request and check its receipt again before retrying a save or send; no result was overwritten.",
         "HISTORY_ACTIVE_CAPACITY"|"HISTORY_SIZE_LIMIT"=>"The active journal needs more space before a new wallet request. Check capacity in transaction recovery. Back up and archive resolved records; uncertain requests must remain active. Receipt checks and export remain available.",
         "HISTORY_STORAGE_CAPACITY"=>"Retained local history has reached its bounded storage capacity. Keep this tab open and export the relevant history pages. No records were removed; do not clear storage to bypass uncertain-request guards.",

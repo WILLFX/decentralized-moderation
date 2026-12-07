@@ -56,10 +56,25 @@ pub(super) async fn transfer(a: &Rc<RefCell<App>>, action: Action) -> Result<Str
     wallet::check(p.deployment.chain_id, &who).await?;
     active(a, epoch)?;
     let imported = parse_history_file(&raw, &p, &who)?;
-    let records = merge_import(&journal(a).load_current(&p, &who)?, imported)?;
+    let existing = journal(a).load_current(&p, &who)?;
+    let ambiguous_decline = imported.iter().any(|incoming| {
+        incoming["action"] == "approve"
+            && incoming["hash"].is_null()
+            && (incoming["state"] == "rejected" || incoming["importedDecline"] == true)
+            && existing.iter().any(|old| {
+                recovery::identity(old) == recovery::identity(incoming)
+                    && history::uncertain_without_hash(old)
+                    && !history::imported_decline(old)
+            })
+    });
+    let records = merge_import(&existing, imported)?;
     journal(a).import_room(&p, &who, &records)?;
     journal(a).save(&p, &who, &records)?;
-    let message = "Public transaction history merged. Imported receipts require fresh verification before another matching send.";
+    let message = if ambiguous_decline {
+        "History merged, but a declined approval matches an existing unknown request without import provenance. Older imports erased that distinction. Reimporting this file cannot prove the request was unsent, so it remains blocked. Check the original browser's retained request or wallet activity for transaction evidence; a rejection label alone cannot clear it."
+    } else {
+        "Public transaction history merged. Imported receipts require fresh verification before another matching send."
+    };
     text("transaction", message);
     Ok(message.into())
 }

@@ -77,6 +77,17 @@ pub(super) fn resolved(record: &Value) -> bool {
         .contains(&record["state"].as_str().unwrap_or(""))
 }
 
+pub(super) fn imported_decline(record: &Value) -> bool {
+    record["importedDecline"] == true
+        && record["action"] == "approve"
+        && record["hash"].is_null()
+        && record["state"] == "unknown"
+}
+/// Payment admission is distinct from proven receipt resolution and archiving.
+pub(super) fn blocks_payment(record: &Value) -> bool {
+    !resolved(record) && !(imported_decline(record) && record["declineAcknowledged"] == true)
+}
+
 pub(super) fn uncertain_without_hash(record: &Value) -> bool {
     record["hash"].is_null()
         && ["requesting", "unknown"].contains(&record["state"].as_str().unwrap_or(""))
@@ -209,6 +220,8 @@ pub(super) fn validate_retained(
                 "anchor",
                 "resolution",
                 "candidateHash",
+                "importedDecline",
+                "declineAcknowledged",
                 "caseEvidence",
                 "caseHint",
             ]
@@ -680,7 +693,7 @@ fn guard_state(records: &[Value], action: &str, intent: &Value, caseid: &str) ->
             "refund" => r["action"] == "refund" && r["caseId"] == caseid,
             _ => false,
         };
-        if matching && !resolved(r) {
+        if matching && blocks_payment(r) {
             return Err("CHECK_PRIOR_TRANSACTION_BEFORE_RESENDING");
         }
         repeated |= matching

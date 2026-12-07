@@ -67,6 +67,7 @@ enum Action {
     ReadOwned,
     Refund,
     CheckReceipt,
+    AcknowledgeImportedDecline,
     ReadHistory,
     ExportDraft,
     ImportDraft,
@@ -106,6 +107,7 @@ impl Action {
                 | Self::Submit
                 | Self::Refund
                 | Self::CheckReceipt
+                | Self::AcknowledgeImportedDecline
                 | Self::CheckApprovalReceipt
                 | Self::CheckSubmissionReceipt
                 | Self::OpenPublication
@@ -258,6 +260,7 @@ fn invalidate_review(a: &Rc<RefCell<App>>) {
     s.history_page = 0;
     s.publication_page = 0;
     s.recovery_target = None;
+    journey::hidden("imported-decline-recovery", true);
     s.publication_target = None;
     s.refund_ready = false;
     s.removal = None;
@@ -871,6 +874,9 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
         }
         Action::ReadCase => publications::read_case(a, positive(&value("caseid"))?, None).await?,
         Action::OpenPublication => publications::open(a).await?,
+        Action::AcknowledgeImportedDecline => {
+            outcome.message = recovery::acknowledge_imported_decline(a).await?;
+        }
         Action::CheckReceipt => {
             outcome.message = recovery::check(a).await?.message;
             progress::after_receipt(a).await;
@@ -942,6 +948,11 @@ pub fn start_publisher() -> std::result::Result<(), JsValue> {
         ("loadowned", Action::ReadOwned, "click"),
         ("refund", Action::Refund, "click"),
         ("receipt", Action::CheckReceipt, "click"),
+        (
+            "acknowledge-imported-decline",
+            Action::AcknowledgeImportedDecline,
+            "click",
+        ),
         ("history", Action::ReadHistory, "click"),
         ("exportdraft", Action::ExportDraft, "click"),
         ("importdraft", Action::ImportDraft, "click"),

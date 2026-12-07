@@ -308,8 +308,9 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     );
     let records = context(a).and_then(|(p, who, _)| journal(a).load_current(&p, &who));
     let unsettled = records.as_ref().is_ok_and(|rows| {
-        rows.iter()
-            .any(|r| !history::resolved(r) && (r["action"] == "approve" || r["action"] == "remove"))
+        rows.iter().any(|r| {
+            history::blocks_payment(r) && (r["action"] == "approve" || r["action"] == "remove")
+        })
     });
     let permitted = s
         .profile

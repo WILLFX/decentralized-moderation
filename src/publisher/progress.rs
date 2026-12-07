@@ -121,12 +121,42 @@ fn matches(r: &Value, d: &Draft) -> bool {
         && r["intent"]["metaHash"] == d.meta_hash
         && r["intent"]["topics"] == json!(d.topic_keys)
 }
-fn latest<'a>(records: &'a [Value], action: &str) -> Option<&'a Value> {
+enum PaymentCheck<'a> {
+    None,
+    Choose,
+    Request(&'a Value),
+}
+impl PaymentCheck<'_> {
+    fn available(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+// One selection rule drives visibility, enabled state and the click handler.
+fn payment_check<'a>(
+    records: &'a [Value],
+    action: &str,
+    draft: Option<&Draft>,
+) -> PaymentCheck<'a> {
+    if action == "submit" && draft.is_none() {
+        return if records
+            .iter()
+            .any(|r| r["action"] == action && history::blocks_payment(r))
+        {
+            PaymentCheck::Choose
+        } else {
+            PaymentCheck::None
+        };
+    }
     records
         .iter()
         .rev()
-        .find(|r| r["action"] == action && !history::resolved(r))
-        .or_else(|| records.iter().rev().find(|r| r["action"] == action))
+        .find(|r| {
+            r["action"] == action
+                && history::blocks_payment(r)
+                && (action != "submit" || draft.is_some_and(|d| matches(r, d)))
+        })
+        .map(PaymentCheck::Request)
+        .unwrap_or(PaymentCheck::None)
 }
 pub(super) async fn refresh_funds(a: &Rc<RefCell<App>>) -> Result<()> {
     a.borrow_mut().funding = None;
@@ -154,10 +184,36 @@ pub(super) async fn refresh_funds(a: &Rc<RefCell<App>>) -> Result<()> {
 pub(super) async fn check_latest(a: &Rc<RefCell<App>>, kind: &str) -> Result<String> {
     let (p, who, _) = context(a)?;
     let records = journal(a).load_current(&p, &who)?;
-    let r = latest(&records, kind).ok_or("SAVED_REQUEST_NOT_FOUND")?;
-    let h = history::recovery_hash(r).ok_or("REQUEST_HASH_REQUIRED")?;
+    let draft = a.borrow().draft.clone();
+    let selection = payment_check(&records, kind, draft.as_ref());
+    let record = match selection {
+        PaymentCheck::None => return Err("SAVED_REQUEST_NOT_FOUND"),
+        PaymentCheck::Choose => None,
+        PaymentCheck::Request(r) => Some(r),
+    };
+    a.borrow_mut().recovery_target = record.map(recovery::identity);
+    let hash = record.and_then(history::recovery_hash);
+    input("txhash").set_value(hash.unwrap_or(""));
+    let Some(h) = hash else {
+        if record.is_none() {
+            a.borrow_mut().history_page = 0;
+            text("selected-request", "No saved request selected.");
+            text(
+                "selected-request-short",
+                "Choose a pending submission below.",
+            );
+        }
+        journey::open_records(a);
+        journey::open_receipts();
+        let message = if record.is_some() {
+            "Selected the exact saved request. No transaction hash is available; inspect wallet activity and the recovery options below. Nothing was resent."
+        } else {
+            "Choose the pending submission you want to check. No reviewed draft is loaded, so no receipt was selected automatically. Nothing was resent."
+        };
+        text("recovery-feedback", message);
+        return Ok(message.into());
+    };
     input("txhash").set_value(h);
-    a.borrow_mut().recovery_target = Some(recovery::identity(r));
     let outcome = recovery::check(a).await?;
     after_receipt(a).await;
     Ok(outcome.message)
@@ -270,8 +326,8 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     if records.iter().any(|r| !history::resolved(r)) || journal(a).has_faults() {
         journey::open_receipts();
     }
-    let approval = latest(records, "approve");
-    let submission = latest(records, "submit");
+    let approval = payment_check(records, "approve", None);
+    let submission = payment_check(records, "submit", draft.as_ref());
     let selected = amount(a).ok();
     let ready = Ready {
         profile: p.is_some(),
@@ -307,14 +363,8 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         journal: result.is_ok()
             && context(a).is_ok_and(|(p, who, _)| !journal(a).has_fault(&p, &who))
             && archive::room(a),
-        approval_open: records
-            .iter()
-            .any(|r| r["action"] == "approve" && !history::resolved(r)),
-        submission_open: records.iter().any(|r| {
-            r["action"] == "submit"
-                && draft.as_ref().is_none_or(|d| matches(r, d))
-                && !history::resolved(r)
-        }),
+        approval_open: approval.available(),
+        submission_open: submission.available(),
         submitted: records
             .iter()
             .any(|r| r["state"] == "confirmed" && draft.as_ref().is_some_and(|d| matches(r, d))),
@@ -427,14 +477,8 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             "resubmit",
             ready.submitted && !ready.approval_open && !ready.submission_open,
         ),
-        (
-            "approvalreceipt",
-            approval.is_some_and(|r| history::recovery_hash(r).is_some()),
-        ),
-        (
-            "submissionreceipt",
-            submission.is_some_and(|r| history::recovery_hash(r).is_some()),
-        ),
+        ("approvalreceipt", connected && approval.available()),
+        ("submissionreceipt", connected && submission.available()),
         ("receipt", connected),
         ("history", connected),
         ("exporthistory", connected),

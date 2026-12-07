@@ -1,0 +1,66 @@
+{
+  "deployment": {
+    "chainId": 10200,
+    "moderation": {
+      "address": "0x8e9a95205f038eef6d8e817c5b8780f8a7b7a69b",
+      "codeHash": "0xbe4dda889e57d03811dd32244dd6b7f8ab374b69eb2733f9b8f39f14ebc46f41"
+    },
+    "stakes": {
+      "address": "0xf6da05e8ed7340164a2e4ea78089df0c17478be8",
+      "codeHash": "0x3d87418938570a25496b2d9497f1b09c8824a2d10287f9953d2f3b8f04fc4e64"
+    },
+    "index": {
+      "address": "0x68eb54068ed1d6e980b2f69eb1dd0636adafc41c",
+      "codeHash": "0xd7bd433a11a3d93b96e274f5f6dbaac0dde30c9b009f6d25f56b9fcd3615eb80"
+    },
+    "token": {
+      "address": "0xf6edbdb55c58f3fb2a4346bea561af3526119dca",
+      "codeHash": "0x8c812ca1aac00fffc01a3a409f80eb401dec6808551810fd323c3cb76510db34"
+    },
+    "guidelines": {
+      "version": 1,
+      "hash": "0x780247619462ac3dcc846780bffd6e527329ff20673bafe0e33ffc6ecd23b00f"
+    },
+    "persistent": {
+      "authority": {
+        "address": "0xe0ef92c380a52680c877fc6ce2cad5d2d9272b26",
+        "codeHash": "0x68c2f4a7d78c89538df44a24b6fa9f348150cf623c82d0e4e8488dd998f56b83"
+      },
+      "versions": [
+        {
+          "moderation": {
+            "address": "0x8e9a95205f038eef6d8e817c5b8780f8a7b7a69b",
+            "codeHash": "0xbe4dda889e57d03811dd32244dd6b7f8ab374b69eb2733f9b8f39f14ebc46f41"
+          },
+          "guidelines": {
+            "version": 1,
+            "hash": "0x780247619462ac3dcc846780bffd6e527329ff20673bafe0e33ffc6ecd23b00f"
+          },
+          "rulesHash": "0x131d4cf41f5ef0b49fb555c85eb63dd3e30c6374a9a0d8668df1f488dfa88600",
+          "guidelinesUrl": "./MODERATION_GUIDELINES.md"
+        },
+        {
+          "moderation": {
+            "address": "0xec77124452fd228ee5672e7557e0e086cfdf2b5d",
+            "codeHash": "0x9ebfae1562ef518a582d42c92b2af0ad9888fcccb233d57cedab1b84dc89a082"
+          },
+          "guidelines": {
+            "version": 1,
+            "hash": "0x780247619462ac3dcc846780bffd6e527329ff20673bafe0e33ffc6ecd23b00f"
+          },
+          "rulesHash": "0xb8dd116b68efa0cc5f9be27d91db29b0528a15d3550239aa917d55b0fb703089",
+          "guidelinesUrl": "./MODERATION_GUIDELINES.md"
+        }
+      ]
+    }
+  },
+  "rpcUrl": "https://rpc.chiadochain.net",
+  "guidelinesUrl": "./MODERATION_GUIDELINES.md",
+  "display": {
+    "decimals": 16,
+    "symbol": "TEST"
+  },
+  "contentGatewayUrl": "http://localhost:1633",
+  "contentPath": "bzz",
+  "purpose": "existingWork"
+}

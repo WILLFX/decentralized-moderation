@@ -1,8 +1,8 @@
 {
   "chainId": 10200,
   "moderation": {
-    "address": "0x8e9a95205f038eef6d8e817c5b8780f8a7b7a69b",
-    "codeHash": "0xbe4dda889e57d03811dd32244dd6b7f8ab374b69eb2733f9b8f39f14ebc46f41"
+    "address": "0xec77124452fd228ee5672e7557e0e086cfdf2b5d",
+    "codeHash": "0x9ebfae1562ef518a582d42c92b2af0ad9888fcccb233d57cedab1b84dc89a082"
   },
   "stakes": {
     "address": "0xf6da05e8ed7340164a2e4ea78089df0c17478be8",
@@ -36,6 +36,18 @@
           "hash": "0x780247619462ac3dcc846780bffd6e527329ff20673bafe0e33ffc6ecd23b00f"
         },
         "rulesHash": "0x131d4cf41f5ef0b49fb555c85eb63dd3e30c6374a9a0d8668df1f488dfa88600",
+        "guidelinesUrl": "./MODERATION_GUIDELINES.md"
+      },
+      {
+        "moderation": {
+          "address": "0xec77124452fd228ee5672e7557e0e086cfdf2b5d",
+          "codeHash": "0x9ebfae1562ef518a582d42c92b2af0ad9888fcccb233d57cedab1b84dc89a082"
+        },
+        "guidelines": {
+          "version": 1,
+          "hash": "0x780247619462ac3dcc846780bffd6e527329ff20673bafe0e33ffc6ecd23b00f"
+        },
+        "rulesHash": "0xb8dd116b68efa0cc5f9be27d91db29b0528a15d3550239aa917d55b0fb703089",
         "guidelinesUrl": "./MODERATION_GUIDELINES.md"
       }
     ]

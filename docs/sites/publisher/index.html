@@ -330,6 +330,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
   <label>Original, replacement or cancellation transaction hash <input id="txhash">
   </label>
   <button id="receipt">Check receipt</button>
+  <div id="imported-decline-recovery" hidden><p>This imported file reports a declined approval with no transaction hash. Check the original wallet activity. If you choose to continue, the request stays uncertain; a delayed approval may still change the allowance.</p><button id="acknowledge-imported-decline" class="secondary">Acknowledge imported decline and continue</button></div>
   <p id="recovery-feedback" role="status" aria-live="polite"></p>
   <pre id="transaction"></pre>
 </details><h2>Requests in this account</h2><p id="request-list-note">Connect the intended account to read saved requests.</p>  <p id="history-page"></p><button id="historyprev" disabled>Previous history page</button><button id="historynext" disabled>Next history page</button>

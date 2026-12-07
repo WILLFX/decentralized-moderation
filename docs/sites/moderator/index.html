@@ -243,7 +243,8 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 <section id="browse-section" data-view="browse" hidden aria-labelledby="browse-heading">
   <h1 id="browse-heading" tabindex="-1">Browse cases</h1><p id="notice-browse" class="notice" role="status" aria-live="polite"></p>
   <p class="hint">Find a case to inspect. Opening it creates no vote obligation.</p>
-  <div class="actions"><button id="load-cases" type="button">Load first 10 cases</button><button id="next-cases" class="secondary" type="button">Next page</button></div>
+  <div class="actions"><button id="load-cases" type="button">Load recent cases</button><button id="next-cases" class="secondary" type="button">Scan older cases</button></div>
+  <label class="check"><input id="include-closed-cases" type="checkbox">Include cases no longer accepting commitments</label>
   <div id="browse-list" class="work-list"></div><details><summary>Checked case page</summary><pre id="cases">No cases loaded.</pre></details>
   <div class="case-lookup"><label for="case-id">Open a known case ID</label><div class="inline-field"><input id="case-id" inputmode="numeric" autocomplete="off"><button id="read-case" type="button">Read selected case</button></div></div>
 </section>

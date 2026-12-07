@@ -4,9 +4,10 @@ Released 4 November 2026. The release includes Swarm Publish, Swarm Review and
 Swarm Search, with moderation contracts on Chiado and websites on Swarm testnet.
 The website release information was updated on 7 December 2026.
 
-Website source revision: [`97fbb89a779366d95a9b96627efe229e3f636ea2`](https://github.com/WILLFX/decentralized-moderation/tree/97fbb89a779366d95a9b96627efe229e3f636ea2).
-Contract source revision: [`f67ac1bb0aa736bee5dbad83824f643b11ba6483`](https://github.com/WILLFX/decentralized-moderation/tree/f67ac1bb0aa736bee5dbad83824f643b11ba6483).
-The current Chiado registry family was activated on 2 December 2026.
+Website source revision: [`4d23e3fa86a1eb6fa8fc9ae899391df755ef7e43`](https://github.com/WILLFX/decentralized-moderation/tree/4d23e3fa86a1eb6fa8fc9ae899391df755ef7e43).
+Contract source revision: [`4d23e3fa86a1eb6fa8fc9ae899391df755ef7e43`](https://github.com/WILLFX/decentralized-moderation/tree/4d23e3fa86a1eb6fa8fc9ae899391df755ef7e43).
+The registry family was activated on 2 December 2026. Its current moderation
+version was activated on 7 December 2026, retaining the same stakes and index.
 The [release manifest](../../deployments/chiado/manifest.json) contains the website
 references and public asset checksums. Documentation and connection profiles can
 be updated independently of these published application bytes.
@@ -20,15 +21,15 @@ its standard local address. If you use an operator's gateway, open
 
 | Website | Open through a local Bee | Swarm reference |
 | --- | --- | --- |
-| Swarm Publish | [Open Publisher](http://127.0.0.1:1633/bzz/5d939fd6fcef0c086ed0d9e56eb6e7b51b68433895675b92d657b00ad764afd7/) | `5d939fd6fcef0c086ed0d9e56eb6e7b51b68433895675b92d657b00ad764afd7` |
-| Swarm Review | [Open Moderator](http://127.0.0.1:1633/bzz/4931176954082ae1edc56a288dd0e56e12ba4d379bfaddee6cb2980d21044372/) | `4931176954082ae1edc56a288dd0e56e12ba4d379bfaddee6cb2980d21044372` |
+| Swarm Publish | [Open Publisher](http://127.0.0.1:1633/bzz/9731817cb4db26f163b38fd0641a517d4c1744872ae9c1189239d35b3d5ec954/) | `9731817cb4db26f163b38fd0641a517d4c1744872ae9c1189239d35b3d5ec954` |
+| Swarm Review | [Open Moderator](http://127.0.0.1:1633/bzz/9cdce3a4723fb150c0696b1dd5108d37403271d38f20ff9f8461d65228c76105/) | `9cdce3a4723fb150c0696b1dd5108d37403271d38f20ff9f8461d65228c76105` |
 | Swarm Search | [Open Reader](http://127.0.0.1:1633/bzz/fd207db084d18e4034da4f90f478d0cd668ad3d6e136192ffa2f187e061e3c0e/) | `fd207db084d18e4034da4f90f478d0cd668ad3d6e136192ffa2f187e061e3c0e` |
 
 The same released references can also be opened through weeb-3's browser client:
 
 | Access route | Publisher | Moderator | Reader |
 | --- | --- | --- | --- |
-| weeb-3 - Swarm testnet | [Open Publisher](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/5d939fd6fcef0c086ed0d9e56eb6e7b51b68433895675b92d657b00ad764afd7/) | [Open Moderator](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/4931176954082ae1edc56a288dd0e56e12ba4d379bfaddee6cb2980d21044372/) | [Open Reader](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/fd207db084d18e4034da4f90f478d0cd668ad3d6e136192ffa2f187e061e3c0e/) |
+| weeb-3 - Swarm testnet | [Open Publisher](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/9731817cb4db26f163b38fd0641a517d4c1744872ae9c1189239d35b3d5ec954/) | [Open Moderator](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/9cdce3a4723fb150c0696b1dd5108d37403271d38f20ff9f8461d65228c76105/) | [Open Reader](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/fd207db084d18e4034da4f90f478d0cd668ad3d6e136192ffa2f187e061e3c0e/) |
 
 The `/testnet/` path selects Swarm network 10. Publishing and moderation wallet
 transactions still use Chiado, as described below.
@@ -65,7 +66,7 @@ and staking token, with 16 decimal places.
 
 | Contract | Address |
 | --- | --- |
-| Moderation | [`0x8e9a95205f038eef6d8e817c5b8780f8a7b7a69b`](https://gnosis-chiado.blockscout.com/address/0x8e9a95205f038eef6d8e817c5b8780f8a7b7a69b) |
+| Moderation | [`0xec77124452fd228ee5672e7557e0e086cfdf2b5d`](https://gnosis-chiado.blockscout.com/address/0xec77124452fd228ee5672e7557e0e086cfdf2b5d) |
 | Stake registry | [`0xf6da05e8ed7340164a2e4ea78089df0c17478be8`](https://gnosis-chiado.blockscout.com/address/0xf6da05e8ed7340164a2e4ea78089df0c17478be8) |
 | Topic index | [`0x68eb54068ed1d6e980b2f69eb1dd0636adafc41c`](https://gnosis-chiado.blockscout.com/address/0x68eb54068ed1d6e980b2f69eb1dd0636adafc41c) |
 | TEST token | [`0xf6edbdb55c58f3fb2a4346bea561af3526119dca`](https://gnosis-chiado.blockscout.com/address/0xf6edbdb55c58f3fb2a4346bea561af3526119dca) |
@@ -80,7 +81,7 @@ by the public profiles.
 | Fixed moderator stake | 10 TEST |
 | Minimum review fee | 0.01 TEST |
 | Commit window after a group's third commitment | 15 minutes |
-| Initial maximum wait for a group's third commitment | 1 hour |
+| Eligibility widening interval | 30 minutes per required bit, followed by a full 30-minute zero-bit interval |
 | Shared reveal period | 30 minutes |
 | Challenge period | 1 hour |
 | Maximum challenges per case | 2 |
@@ -99,7 +100,8 @@ For a stake, case or listing at an earlier deployment, select its
 [existing-work profile](../../deployments/chiado/existing-work/README.md).
 Those profiles preserve the original source for completion, refunds, eligible
 withdrawals and discovery while blocking new payments and fresh staking in the
-matching clients. Earlier approvals are not copied into the new index.
+matching clients. Approvals from the previous version of this family remain in its shared index.
+Approvals at separate earlier deployments remain at their original indexes.
 
 Use the case's actual deadlines. Scheduling, block availability and the calls that
 advance a phase affect when actions become available. Full rules are in the

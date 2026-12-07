@@ -1,6 +1,6 @@
 {
-  "index.html": "9d1126b4f9366416b813cd63e9f4886caba1f3b05f17c1ee4e99efe38000e543",
+  "index.html": "32e15c2624673340d7298450356182f2cfff7bb05dc8f9c1e8dc871f3e243b4c",
   "MODERATION_GUIDELINES.md": "5c91983e50fd7cb0e3d18285089e80da60fff9af27d0b689964f56a44df07acf",
-  "swarm_moderator.js": "25b8cacb797b1068af3f8eb5a1b08795b7de8b78e481c1d678e73deefff7b523",
-  "swarm_moderator_bg.wasm.gz": "ce371e8feb31afce83bf799710e998930e4463dbb0e69cdd8308ae4049464e6a"
+  "swarm_moderator.js": "595414850053045e6b2fa8086917e20e164cd92a60d2b36876ee40c2c2577f9c",
+  "swarm_moderator_bg.wasm.gz": "cf5beef8936d0f33b30c5b047925e2e611ea7662ffb251a4a51987040da2668e"
 }

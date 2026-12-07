@@ -296,13 +296,16 @@ impl Session {
         // Consume before any attempt. Rejection or absent chain state cannot restore it.
         self.vault.seal_choice(v);
         let id = self.record(v)?;
-        let e = self.read(id, "latest").await?;
+        self.current()?;
+        let (e, commit_bound) = evidence::read_commit_case(&self.profile, &self.voter, id).await?;
+        self.current()?;
         let input = ActionInput {
             action: Action::Commit,
             case_id: id,
             voter: &self.voter,
             beneficiary: None,
             expected_round: Some(v.round),
+            commit_bound,
             expected_committee: Some(v.committee),
             expected_outcome: None,
             commitment: Some(&v.commitment),
@@ -341,6 +344,7 @@ impl Session {
             voter: &self.voter,
             beneficiary: None,
             expected_round: Some(v.round),
+            commit_bound: false,
             expected_committee: None,
             expected_outcome: None,
             commitment: None,
@@ -408,6 +412,7 @@ impl Session {
             voter: &self.voter,
             beneficiary: Some(&self.voter),
             expected_round: Some(round),
+            commit_bound: false,
             expected_committee: None,
             expected_outcome: Some(outcome),
             commitment: None,

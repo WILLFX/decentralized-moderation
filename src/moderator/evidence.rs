@@ -42,6 +42,7 @@ pub(crate) struct CasePage {
     pub source: SourceBlock,
     pub cases: Vec<CaseEvidence>,
     pub next_cursor: Option<Uint256>,
+    pub scanned: u8,
 }
 pub(crate) struct VerifiedReview {
     pub metadata: Option<Metadata>,
@@ -228,6 +229,26 @@ async fn moderator_at(
         },
     ))
 }
+// Runtime identities of the published deployments predating both capabilities.
+// Use only after verify_context has authenticated the deployed runtime against
+// this pin. An unknown runtime or an RPC failure is not a legacy indication.
+fn verified_legacy(profile: &ModeratorProfile) -> bool {
+    [
+        "0xbe4dda889e57d03811dd32244dd6b7f8ab374b69eb2733f9b8f39f14ebc46f41", // current Chiado
+        "0xdfcd6bce50196ad9b1a792117a7e1c71fad604a7b84e123653845d2b73a772e5", // earlier workflow
+        "0x00f92d5f74280b34e8b430d6ff370537b7022e6491454d71f977e860c471f5cf", // first persistent family
+        "0x0ad954b0110a531341194753f11c0d8fb0cd10c3d2c50b11a548bff87e14e7f8", // fixed-link MVP
+    ]
+    .iter()
+    .any(|hash| {
+        profile
+            .deployment
+            .moderation
+            .code_hash
+            .eq_ignore_ascii_case(hash)
+    })
+}
+
 async fn case_at(
     profile: &ModeratorProfile,
     ctx: &Context,
@@ -270,7 +291,24 @@ async fn case_at(
     } else {
         None
     };
+    let initial_committee_floor =
+        if case.challenges == 0 && [1, 2].contains(&case.phase) && !verified_legacy(profile) {
+            let raw = view(profile, ctx, target, "initialCommitteeRevealFloor()", "")
+                .await
+                .map_err(|_| "INITIAL_A_CAPABILITY_UNKNOWN")?;
+            if raw.len() != 66 {
+                return Err("INITIAL_A_CAPABILITY_UNKNOWN");
+            }
+            let floor = Uint256::hex(&raw).map_err(|_| "INITIAL_A_CAPABILITY_UNKNOWN")?;
+            if floor == Uint256::ZERO {
+                return Err("INITIAL_A_CAPABILITY_UNKNOWN");
+            }
+            Some(floor)
+        } else {
+            None
+        };
     let snapshot = CaseSnapshot {
+        initial_committee_floor,
         outcome_recovery,
         case_id: id,
         source: ctx.source.clone(),
@@ -340,6 +378,42 @@ async fn case_at(
         funds,
     })
 }
+/// Commitment-only capability read. Reveal reads never take this path.
+/// The marker and case evidence share a runtime-authenticated canonical block.
+pub(crate) async fn read_commit_case(
+    profile: &ModeratorProfile,
+    voter: &str,
+    id: Uint256,
+) -> Result<(CaseEvidence, bool)> {
+    address_word(voter)?;
+    let ctx = begin(profile, "latest").await?;
+    let (m, f) = moderator_at(profile, &ctx, voter).await?;
+    let evidence = case_at(profile, &ctx, voter, id, m, f).await?;
+    let bound = if verified_legacy(profile) {
+        false
+    } else {
+        let raw = view(
+            profile,
+            &ctx,
+            &profile.deployment.moderation.address,
+            "commitIntentVersion()",
+            "",
+        )
+        .await
+        .map_err(|_| "COMMIT_CAPABILITY_UNKNOWN")?;
+        if raw.len() != 66 {
+            return Err("COMMIT_CAPABILITY_UNKNOWN");
+        }
+        let version = Uint256::hex(&raw).map_err(|_| "COMMIT_CAPABILITY_UNKNOWN")?;
+        if version != Uint256::from_u64(1) {
+            return Err("COMMIT_CAPABILITY_UNSUPPORTED");
+        }
+        true
+    };
+    finish(profile, &ctx).await?;
+    Ok((evidence, bound))
+}
+
 pub(crate) async fn read_case(
     profile: &ModeratorProfile,
     voter: &str,
@@ -448,23 +522,24 @@ pub(crate) async fn read_moderator(
         funds,
     })
 }
-fn increment(mut n: Uint256) -> Result<Uint256> {
+fn decrement(mut n: Uint256) -> Result<Uint256> {
     for byte in n.0.iter_mut().rev() {
-        let (v, carry) = byte.overflowing_add(1);
+        let (v, carry) = byte.overflowing_sub(1);
         *byte = v;
         if !carry {
             return Ok(n);
         }
     }
-    Err("CASE_CURSOR_OVERFLOW")
+    Err("CASE_CURSOR_UNDERFLOW")
 }
 pub(crate) async fn list_cases(
     profile: &ModeratorProfile,
     voter: &str,
-    cursor: Uint256,
+    cursor: Option<Uint256>,
     limit: u8,
+    include_closed: bool,
 ) -> Result<CasePage> {
-    if cursor == Uint256::ZERO || !(1..=50).contains(&limit) {
+    if cursor == Some(Uint256::ZERO) || !(1..=10).contains(&limit) {
         return Err("INVALID_CASE_PAGE");
     }
     address_word(voter)?;
@@ -481,17 +556,49 @@ pub(crate) async fn list_cases(
         .await?,
     )
     .map_err(|e| e.0)?;
-    let mut id = cursor;
-    let mut cases = Vec::new();
-    while id < next && cases.len() < limit as usize {
-        cases.push(case_at(profile, &ctx, voter, id, m.clone(), f.clone()).await?);
-        id = increment(id)?;
+    let newest = decrement(next)?;
+    let mut id = cursor.unwrap_or(newest);
+    if id > newest {
+        return Err("INVALID_CASE_PAGE");
     }
+    let mut cases = Vec::new();
+    let mut scanned = 0;
+    while id != Uint256::ZERO && scanned < 30 && cases.len() < limit as usize {
+        scanned += 1;
+        // Skip non-commit phases cheaply; deadline and capability decisions still
+        // use complete pinned evidence before a card is treated as open.
+        let candidate = if include_closed {
+            true
+        } else {
+            let c = decode_case(
+                &view(
+                    profile,
+                    &ctx,
+                    &profile.deployment.moderation.address,
+                    "caseInfo(uint256)",
+                    &id.abi(),
+                )
+                .await?,
+            )
+            .map_err(|e| e.0)?;
+            [1, 2].contains(&c.phase)
+        };
+        if candidate {
+            let e = case_at(profile, &ctx, voter, id, m.clone(), f.clone()).await?;
+            if include_closed || committee_at(&e.snapshot).is_some() {
+                cases.push(e);
+            }
+        }
+        id = decrement(id)?;
+    }
+    // Stable partition: open cases first, newest first within each group.
+    cases.sort_by_key(|e| committee_at(&e.snapshot).is_none());
     finish(profile, &ctx).await?;
     Ok(CasePage {
         source: ctx.source,
         cases,
-        next_cursor: if id < next { Some(id) } else { None },
+        next_cursor: if id != Uint256::ZERO { Some(id) } else { None },
+        scanned,
     })
 }
 /// Construct a link only. The UI must open it separately with noopener/noreferrer;

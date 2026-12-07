@@ -99,6 +99,7 @@ const IDS: &[&str] = &[
     "refresh-vote-time",
     "refresh-action-time",
     "load-cases",
+    "include-closed-cases",
     "next-cases",
     "read-case",
     "case-id",
@@ -228,6 +229,13 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
     bind(app.clone(), "more-work", Command::Work(true));
     bind(app.clone(), "load-cases", Command::Page(false));
     bind(app.clone(), "next-cases", Command::Page(true));
+    let filtered = app.clone();
+    let filter =
+        Closure::<dyn FnMut()>::new(move || dispatch(filtered.clone(), Command::Page(false)));
+    element("include-closed-cases")
+        .add_event_listener_with_callback("change", filter.as_ref().unchecked_ref())
+        .unwrap();
+    filter.forget();
     bind(app.clone(), "read-case", Command::Read);
     bind(app.clone(), "refresh-vote-time", Command::RefreshSelected);
     bind(app.clone(), "refresh-action-time", Command::RefreshSelected);
@@ -675,7 +683,13 @@ fn render_controls(app: &App) {
             },
         );
     }
-    for id in ["load-cases", "read-case", "load-review", "refresh-stake"] {
+    for id in [
+        "load-cases",
+        "include-closed-cases",
+        "read-case",
+        "load-review",
+        "refresh-stake",
+    ] {
         disabled(id, !current);
     }
     disabled("next-cases", !current || app.controls.next.is_none());
@@ -1910,11 +1924,15 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
         }
         Command::Page(next) => {
             let cursor = if next {
-                app.borrow().controls.next.ok_or("NO_NEXT_PAGE")?
+                Some(app.borrow().controls.next.ok_or("NO_NEXT_PAGE")?)
             } else {
-                Uint256::from_u64(1)
+                app.borrow_mut().controls.next = None;
+                element("browse-list").set_text_content(None);
+                None
             };
-            let page = evidence::list_cases(&s.profile, &s.voter, cursor, 10).await?;
+            let include_closed = input("include-closed-cases").checked();
+            let page =
+                evidence::list_cases(&s.profile, &s.voter, cursor, 10, include_closed).await?;
             s.current()?;
             text(
                 "cases",
@@ -1934,7 +1952,22 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
             );
             journey::browse_rows(&page.cases);
             app.borrow_mut().controls.next = page.next_cursor;
-            notice("Case page verified at one canonical source block.")
+            notice(&format!(
+                "Scanned {} case IDs, showing {} {}. {} Checked at block {}.",
+                page.scanned,
+                page.cases.len(),
+                if include_closed {
+                    "cases (open first)"
+                } else {
+                    "cases accepting commitments"
+                },
+                if page.next_cursor.is_some() {
+                    "Older cases remain unchecked; scan older cases to continue."
+                } else {
+                    "Reached the oldest case in this deployment."
+                },
+                page.source.number
+            ))
         }
         Command::Read | Command::RefreshSelected | Command::Open(_) => {
             let id = match command {

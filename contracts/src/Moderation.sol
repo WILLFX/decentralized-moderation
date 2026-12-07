@@ -222,6 +222,8 @@ contract Moderation is ReentrancyGuard {
     // --------------------------------------------------------------- errors
 
     error BadPhase();
+    error CommitRoundRequired();
+    error CommitRoundChanged();
     error TooEarly();
     error TooLate();
     error NotEligible();
@@ -433,8 +435,18 @@ contract Moderation is ReentrancyGuard {
     ///      committees of a round votes in whichever they reach first.
     ///      Declining A does not consume that vote: an otherwise eligible
     ///      moderator can still join B.
-    function commit(uint256 caseId, bytes32 h) external {
+    function commitIntentVersion() external pure returns (uint8) {
+        return 1;
+    }
+
+    /// @dev Reject the legacy selector, including transactions prepared before a round changed.
+    function commit(uint256, bytes32) external pure {
+        revert CommitRoundRequired();
+    }
+
+    function commit(uint256 caseId, uint8 expectedRound, bytes32 h) external {
         Case storage c = cases[caseId];
+        if (expectedRound != c.challenges) revert CommitRoundChanged();
         uint8 committee = _currentCommittee(caseId);
         if (committee == 0) revert BadPhase();
         if (h == bytes32(0)) revert NoCommitment();
@@ -528,7 +540,7 @@ contract Moderation is ReentrancyGuard {
         if (c.phase != uint8(Phase.COMMIT_A)) revert BadPhase();
         if (block.timestamp < c.phaseDeadline) revert TooEarly();
 
-        if (c.commitsA == 0 && c.challenges == 0) return _toUnresolved(caseId);
+        if (_closeInsufficientInitialA(caseId)) return;
 
         c.phase = uint8(Phase.COMMIT_B);
         c.phaseDeadline = pairSchedules[caseId].deadlineB;
@@ -539,12 +551,37 @@ contract Moderation is ReentrancyGuard {
         Case storage c = cases[caseId];
         if (c.phase != uint8(Phase.COMMIT_A) && c.phase != uint8(Phase.COMMIT_B)) revert BadPhase();
         if (block.timestamp < pairSchedules[caseId].deadlineB) revert TooEarly();
+        if (_closeInsufficientInitialA(caseId)) return;
         if (c.commitsA == 0 && c.challenges == 0) return _toUnresolved(caseId);
 
+        _openReveal(caseId);
+    }
+
+    function _openReveal(uint256 caseId) internal {
+        Case storage c = cases[caseId];
         uint8 previousPhase = c.phase;
         c.phase = uint8(Phase.REVEAL);
         c.phaseDeadline = uint40(block.timestamp + revealWindow);
         emit PhaseChanged(caseId, previousPhase, uint8(Phase.REVEAL));
+    }
+
+    /// @notice Capability and configured floor for the initial-A early-exit rule.
+    function initialCommitteeRevealFloor() external view returns (uint256) {
+        return minRevealsPerCommittee;
+    }
+
+    function _initialABelowFloor(uint256 caseId) internal view returns (bool) {
+        Case storage c = cases[caseId];
+        return c.challenges == 0 && c.commitsA < minRevealsPerCommittee
+            && block.timestamp >= pairSchedules[caseId].deadlineA;
+    }
+
+    function _closeInsufficientInitialA(uint256 caseId) internal returns (bool) {
+        Case storage c = cases[caseId];
+        if (c.phase != uint8(Phase.COMMIT_A) || !_initialABelowFloor(caseId)) return false;
+        if (c.commitsA == 0) _toUnresolved(caseId);
+        else _openReveal(caseId);
+        return true;
     }
 
     /// @dev The outcome seed is armed at reveal close and consumed by `draw`, so
@@ -935,6 +972,7 @@ contract Moderation is ReentrancyGuard {
     {
         Case storage c = cases[caseId];
         if (c.phase == uint8(Phase.NONE) || (committee != 1 && committee != 2)) revert BadPhase();
+        if (committee == 2 && _initialABelowFloor(caseId)) revert BadPhase();
         PairSchedule storage p = pairSchedules[caseId];
         openedAt = committee == 1 ? eligibilityClocks[caseId].openedAtA : p.deadlineA;
         bits = _requiredBits(caseId, committee);
@@ -966,6 +1004,7 @@ contract Moderation is ReentrancyGuard {
 
     function _currentCommittee(uint256 caseId) internal view returns (uint8) {
         Case storage c = cases[caseId];
+        if (_initialABelowFloor(caseId)) return 0;
         if (c.phase == uint8(Phase.COMMIT_B)) return 2;
         if (c.phase != uint8(Phase.COMMIT_A)) return 0;
         if (block.timestamp < pairSchedules[caseId].deadlineA) return 1;

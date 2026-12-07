@@ -181,18 +181,71 @@ keccak256("commit"), chain ID, moderation address,
 case ID, round, moderator address, vote, salt
 ```
 
-`commit(caseId, commitment)` records a nonzero hash. `reveal(caseId, vote, salt)`
+`commit(caseId, expectedRound, commitment)` records a nonzero hash only when
+`expectedRound` equals the case's current `challenges` counter. A mismatch reverts
+with `CommitRoundChanged()` before vote storage, commit counts or stake obligations
+change. The commitment hash still includes that same round; a delayed transaction
+cannot create an obligation in a later round with an unrevealable secret.
+
+`commitIntentVersion()` returns `uint8(1)`. The old
+`commit(uint256,bytes32)` selector always reverts with `CommitRoundRequired()` on
+this implementation. Older deployed contracts retain their original behavior.
+Clients probe the target's capability while preparing a commitment, using the
+same runtime-authenticated canonical block as the case evidence. Version 1 uses
+the round-bound selector. Legacy encoding is restricted to runtime hashes of the
+published older deployments, after their deployed bytecode matches the profile pin.
+For other runtimes, failed or malformed capability reads stop preparation and ask
+for retry; they never select legacy encoding. Unsupported versions stop signing.
+An unrecognized older deployment requires its runtime compatibility to be reviewed
+before legacy support is added. Reveal preparation does not probe the marker.
+Public request recovery matches the exact calldata digest, including the selector
+and round, so a different-round transaction cannot resolve the saved intent.
+
+`reveal(caseId, vote, salt)`
 checks it against the saved vote and current round. Both groups reveal in the same
 period, so the second group commits before the first group's choices are public.
 Reveals must execute strictly before the reveal deadline. Only the original
 committer can reveal that private vote.
 
+### Initial A below the reveal minimum
+
+Once initial Committee A's deadline is reached, its commitment count cannot grow.
+If it is below `minRevealsPerCommittee`, B is not recruited. With no A commitments,
+closing A immediately makes the case unresolved and credits the full pot to
+`refundOwed`. With at least one but fewer than the minimum, closing A transitions
+straight from `COMMIT_A` to `REVEAL`. Existing A voters receive a full reveal
+window starting at the advancing transaction's timestamp. After that window,
+`closeReveal` makes the case unresolved under the existing floor rule: the fee is
+refundable, revealers receive no outcome reward or freeze, and missing reveals
+retain their existing penalty. Each recorded vote still needs settlement.
+
+A `commit` arriving after an insufficient initial A closes reverts with `BadPhase`
+before creating a vote or stake obligation. It does not advance phases. Successful
+commitment transactions always record a vote and emit `Committed`. Permissionless
+closing calls perform the transition and start the full reveal window. A later
+`closeCommitB` cannot reopen or extend it. When A reached the minimum, a valid
+same-round commitment can still be admitted to B after A closes.
+
+`initialCommitteeRevealFloor()` exposes the configured minimum and identifies
+this early-exit behavior. Moderator reads it at the case's authenticated block
+while initial commitment phases are active. Runtime-verified published legacy
+deployments retain their existing displayed committee behavior. For other runtimes,
+failed or malformed floor reads leave the behavior unknown and stop preparation;
+the client does not infer that B can open. While A is open below the minimum,
+existing A voters are told to return at A's deadline; once A reaches the minimum,
+the client shows B's schedule. The actual reveal deadline is shown after transition. For the new
+implementation, `isEligible` returns false after an insufficient initial A closes,
+and `eligibilityScheduleOf(caseId, 2)` rejects with `BadPhase()` rather than
+advertising widening for a B committee that will not open. Before A closes, B's
+schedule remains prospective. Challenge rounds retain their existing B admission,
+reveal and standing-outcome fallback rules.
+
 Phase changes need transactions:
 
 | Call | Effect |
 | --- | --- |
-| `closeCommitA` | Synchronizes stored phase after A's deadline; an initial round with zero A commitments becomes unresolved |
-| `closeCommitB` | After B's deadline, opens a full reveal period at the caller's timestamp; initial zero-A cases become unresolved |
+| `closeCommitA` | After A's deadline: initial zero-A becomes unresolved; initial A below the reveal minimum opens reveal directly; otherwise opens B |
+| `closeCommitB` | After B's deadline, opens a full reveal period at the caller's timestamp; a late call from initial A applies the same zero/below-minimum handling |
 | `closeReveal` | After the reveal deadline, checks both groups' reveal counts and either ends the round or arms an outcome draw |
 | `closeChallenge` | Finalizes after an unchallenged challenge period |
 

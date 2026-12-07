@@ -307,6 +307,8 @@ pub struct CaseSnapshot {
     pub moderator: StakeInfo,
     pub refund_owed: Uint256,
     pub outcome_recovery: Option<OutcomeRecovery>,
+    /// Only present when this deployment exposes the initial-A early-exit rule.
+    pub initial_committee_floor: Option<Uint256>,
 }
 /// Present only after a pinned, strictly decoded version-1 capability read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -466,9 +468,18 @@ impl CaseActions {
         self.actions.iter().any(|v| v.action == a && v.allowed)
     }
 }
+pub fn initial_a_below_floor(s: &CaseSnapshot) -> bool {
+    s.case.challenges == 0
+        && s.source.timestamp >= s.schedule.deadline_a
+        && s.initial_committee_floor
+            .is_some_and(|floor| Uint256::from_u64(s.case.commits_a.into()) < floor)
+}
 pub fn committee_at(s: &CaseSnapshot) -> Option<u8> {
     let c = &s.case;
     let now = s.source.timestamp;
+    if initial_a_below_floor(s) {
+        return None;
+    }
     if c.phase == 1 && now < s.schedule.deadline_a {
         Some(1)
     } else if c.phase == 2 && now < s.schedule.deadline_b
@@ -651,6 +662,13 @@ pub fn encode_action(action: Action, case_id: Uint256, extra: &[String]) -> Resu
     }
     let args = match action {
         Action::Commit if extra.len() == 1 => hash(&extra[0], false)?,
+        Action::Commit if extra.len() == 2 => {
+            let round = Uint256::decimal(&extra[0])?;
+            if round > Uint256::from_u64(2) {
+                return Err(CoreError("INVALID_INPUT"));
+            }
+            format!("{}{}", round.abi(), hash(&extra[1], false)?)
+        }
         Action::Reveal if extra.len() == 2 => {
             let v = Uint256::decimal(&extra[0])?;
             if ![Uint256::from_u64(1), Uint256::from_u64(2)].contains(&v) {
@@ -690,7 +708,11 @@ pub fn encode_action(action: Action, case_id: Uint256, extra: &[String]) -> Resu
     };
     Ok(format!(
         "{}{}{}",
-        selector(action.signature()),
+        selector(if action == Action::Commit && extra.len() == 2 {
+            "commit(uint256,uint8,bytes32)"
+        } else {
+            action.signature()
+        }),
         case_id.abi(),
         args
     ))
@@ -703,6 +725,8 @@ pub struct ActionInput<'a> {
     pub voter: &'a str,
     pub beneficiary: Option<&'a str>,
     pub expected_round: Option<u8>,
+    /// Set only from the authenticated target's commitIntentVersion capability.
+    pub commit_bound: bool,
     pub expected_committee: Option<u8>,
     pub expected_outcome: Option<u8>,
     pub commitment: Option<&'a str>,
@@ -743,7 +767,12 @@ pub fn prepare_action(
             if i.expected_committee != actions.committee {
                 return Err(CoreError("CONTEXT_CHANGED_COMMITTEE"));
             }
-            vec![i.commitment.ok_or(CoreError("INVALID_INPUT"))?.to_string()]
+            let commitment = i.commitment.ok_or(CoreError("INVALID_INPUT"))?.to_string();
+            if i.commit_bound {
+                vec![s.case.challenges.to_string(), commitment]
+            } else {
+                vec![commitment]
+            }
         }
         Action::Reveal => {
             let vote = i.vote.ok_or(CoreError("INVALID_INPUT"))?;

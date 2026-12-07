@@ -239,7 +239,7 @@ pub(super) fn render(app: &App) {
         });
         let label = match record.map(|r| r.action.as_str()) {
             Some("reveal") => "Reveal",
-            Some("commit") => "Commit",
+            Some("commit") => "Commit request",
             _ => "Transaction",
         };
         let state = match record
@@ -278,6 +278,18 @@ pub(super) fn render(app: &App) {
     if let Some(e) = e {
         let s = &e.snapshot;
         let actions = case_actions(s, e.eligibility);
+        text(
+            "close-a",
+            if initial_a_below_floor(s) {
+                if s.case.commits_a == 0 {
+                    "Complete unresolved case"
+                } else {
+                    "Open reveal for existing voters"
+                }
+            } else {
+                "Close first committee"
+            },
+        );
         hidden("challenge-section", s.case.phase != 4);
         hidden("challenge-limit", e.challenge_bound);
         text(
@@ -322,8 +334,20 @@ pub(super) fn render(app: &App) {
                 .unwrap_or_else(|| "No current phase deadline.".into())
         };
         text("case-timing", &timing);
-        if recorded && s.vote.revealed == 0 && [1, 2].contains(&s.case.phase) {
-            text("case-timing", &format!("Commit confirmed. Reveal becomes possible after both committees close. Committee B is currently scheduled to close at {}. Refresh then for the actual reveal deadline.", moment(s.schedule.deadline_b)));
+        if recorded
+            && s.vote.revealed == 0
+            && [1, 2].contains(&s.case.phase)
+            && !initial_a_below_floor(s)
+        {
+            if s.case.phase == 1
+                && s.case.challenges == 0
+                && s.initial_committee_floor
+                    .is_some_and(|floor| Uint256::from_u64(s.case.commits_a.into()) < floor)
+            {
+                text("case-timing", &format!("Commit confirmed. Check back at Committee A's deadline: {}. If A remains below the minimum, anyone can open reveal then. Refresh for the actual reveal deadline.", moment(s.schedule.deadline_a)));
+            } else {
+                text("case-timing", &format!("Commit confirmed. Reveal becomes possible after both committees close. Committee B is currently scheduled to close at {}. Refresh then for the actual reveal deadline.", moment(s.schedule.deadline_b)));
+            }
         }
         let selection = view::eligibility_guidance(s, e.eligibility_schedule.as_ref());
         text("eligibility-timing", selection.as_deref().unwrap_or(""));
@@ -423,11 +447,12 @@ pub(super) fn render(app: &App) {
             "settlement-summary",
             &if s.refund_owed != Uint256::ZERO {
                 format!(
-                    "Refund owed to this account: {}. Check the receipt, then refresh this case.",
+                    "Refund: {} to original submitter {}. Anyone can trigger withdrawal; the contract always pays that original submitter address.",
                     crate::browser::token_amounts::describe(
                         s.refund_owed,
                         app.profile.as_ref().and_then(|p| p.display.as_ref())
-                    )
+                    ),
+                    s.case.submitter
                 )
             } else {
                 "Check the receipt, then refresh the case to confirm settlement.".into()
@@ -753,6 +778,23 @@ pub(super) fn browse_rows(cases: &[CaseEvidence]) {
         let article = document().create_element("article").unwrap();
         article.set_class_name("work-card");
         card_heading(&article, e.snapshot.case_id, Some(e));
+        let actions = case_actions(&e.snapshot, e.eligibility);
+        let status = if actions.allowed(Action::Commit) {
+            "Eligible to vote"
+        } else if committee_at(&e.snapshot).is_none() {
+            "Not accepting commitments"
+        } else if Uint256::hex(&e.snapshot.vote.commitment).is_ok_and(|v| v != Uint256::ZERO) {
+            "Already participating in this case"
+        } else if !e.snapshot.moderator.staked {
+            "Stake required"
+        } else if e.snapshot.moderator.frozen_until > e.snapshot.source.timestamp {
+            "Stake currently frozen"
+        } else if e.eligibility == Eligibility::NotSelected {
+            "Not eligible at this read"
+        } else {
+            "Eligibility unavailable at this read"
+        };
+        card_text(&article, "span", "badge", status);
         card_text(
             &article,
             "p",
@@ -764,13 +806,21 @@ pub(super) fn browse_rows(cases: &[CaseEvidence]) {
             "p",
             "hint",
             &view::eligibility_guidance(&e.snapshot, e.eligibility_schedule.as_ref())
-                .unwrap_or_else(|| view::own_duty(&e.snapshot, e.eligibility).into()),
+                .unwrap_or_else(|| if committee_at(&e.snapshot).is_some() {
+                    format!("Opening requirement: {} zero bits. Current widening details are unavailable; eligibility above comes from the contract.", e.snapshot.case.elig_bits)
+                } else { view::own_duty(&e.snapshot, e.eligibility).into() }),
         );
         card_text(
             &article,
             "p",
             "meta",
-            &format!("Observed block {}", e.snapshot.source.number),
+            &format!(
+                "{}Observed block {}",
+                view::deadline(&e.snapshot)
+                    .map(|(label, at)| format!("{label}: {}. ", moment(at)))
+                    .unwrap_or_default(),
+                e.snapshot.source.number
+            ),
         );
         let button = document().create_element("button").unwrap();
         button

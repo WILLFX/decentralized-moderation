@@ -301,8 +301,14 @@ pub(crate) fn begin(
 ) -> Result<usize> {
     ensure_clear(p, voter)?;
     let mut rows = load(p, voter)?;
-    if rows.len() >= LIMIT {
-        return Err("REQUEST_HISTORY_FULL");
+    // Append order is reservation order. Remove only resolved public requests,
+    // and persist pruning together with the new intent before any wallet send.
+    while rows.len() >= LIMIT {
+        let oldest = rows
+            .iter()
+            .position(|r| r.settled)
+            .ok_or("REQUEST_HISTORY_FULL")?;
+        rows.remove(oldest);
     }
     let index = rows.len();
     rows.push(Request {

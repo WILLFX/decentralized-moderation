@@ -12,6 +12,9 @@ pub(crate) fn metadata(m: &Metadata) -> String {
 }
 
 pub(crate) fn deadline(s: &CaseSnapshot) -> Option<(&'static str, u64)> {
+    if s.case.phase == 1 && initial_a_below_floor(s) {
+        return Some(("Committee A closed", s.schedule.deadline_a));
+    }
     match s.case.phase {
         1 | 2 => match committee_at(s) {
             Some(1) => Some(("Committee A commitment deadline", s.schedule.deadline_a)),
@@ -448,6 +451,8 @@ pub(crate) fn error(code: &str) -> String {
         "REQUEST_BUSY_IN_ANOTHER_TAB" => "Another tab is checking or sending a transaction. Finish there, then return here.",
         "REQUEST_COORDINATION_UNAVAILABLE" | "REQUEST_COORDINATION_FAILED" => "Sending is unavailable in this browser or connection. Use a secure HTTPS site or your local Bee gateway. Keep this site's data and recovery files.",
         "REQUEST_STORAGE_FAILED" | "REQUEST_HISTORY_INVALID" | "REQUEST_HISTORY_CONFLICT" | "REQUEST_HISTORY_FULL" => "The saved request could not be safely updated. Sending is blocked. Keep this site's data and recovery files.",
+        "COMMIT_CAPABILITY_UNKNOWN" | "INITIAL_A_CAPABILITY_UNKNOWN" => "Could not verify this deployment's commitment rules. Refresh case evidence and retry before signing. An RPC error is not evidence of legacy behavior; an unrecognized older deployment needs its runtime compatibility reviewed.",
+        "COMMIT_CAPABILITY_UNSUPPORTED" => "This contract reports an unsupported commitment version. Use a compatible client; no legacy transaction was prepared.",
         "RPC_READ_FAILED" => "Could not read chain evidence. Refresh to try again.",
         "VAULT_LOCKED" => "Private storage is locked. Unlock the existing vault first. If its password is unavailable, keep its data and restore your recovery file in a separate browser profile with fresh site storage. Do not clear this vault.",
         "BACKUP_AUTHENTICATION_FAILED" => "The recovery file could not be opened. Check that you selected the intended file and entered its recovery password.",
@@ -484,6 +489,13 @@ pub(crate) fn eligibility_guidance(
     s: &CaseSnapshot,
     schedule: Option<&EligibilitySchedule>,
 ) -> Option<String> {
+    if s.case.phase == 1 && initial_a_below_floor(s) {
+        return Some(if s.case.commits_a == 0 {
+            "Committee A closed without votes. Advance the case to make the submission fee refundable. Committee B will not open.".into()
+        } else {
+            "Committee A cannot meet the reveal minimum. Advance the case to open reveal for its existing voters; Committee B will not open. The reveal deadline starts when that transaction confirms.".into()
+        });
+    }
     let committee = committee_at(s)?;
     let e = schedule?;
     let group = if committee == 1 { "A" } else { "B" };

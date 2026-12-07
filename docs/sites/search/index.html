@@ -3,22 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-SEF5G9GpHR6ef+hBdUJZ7fJE0eHPpA/Osh4wcoDagbQ='; style-src 'self' 'sha256-j+Qq3XVRAfYuU2R33OFj8fPEosxYC9aG9YYyEhKEc4I='; connect-src 'self' https: http://127.0.0.1:* http://localhost:* http://[::1]:*; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-SEF5G9GpHR6ef+hBdUJZ7fJE0eHPpA/Osh4wcoDagbQ='; style-src 'self' 'sha256-tCrI3+m6QzRz6iXGo4ujCKTL0BQm0wlo6T97e050pL0='; connect-src 'self' https: http://127.0.0.1:* http://localhost:* http://[::1]:*; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <meta name="referrer" content="no-referrer">
   <title>Swarm Search</title><style id="app-style">:root {
-  --accent: var(--orange); --accent-hover: var(--orange-hover); --on-accent: var(--ink); --accent-edge: var(--link);
+  --accent: var(--orange); --accent-hover: var(--orange-hover); --on-accent: #18121f; --accent-edge: var(--link);
   --header: #3a0756; --on-header: #ffffff; --header-mark: var(--purple); --brand-ink: var(--orange);
   --secondary-bg: var(--purple); --secondary-ink: #ffffff;
-  --soft: #fff1dd; --page: #fcfafc;
+  --soft: #30223f; --page: #110e16;
 }
 :root {
   --orange: #ff8a00; --orange-hover: #ff9d2e;
   --purple: #a000ff; --purple-hover: #8700dc;
-  --ink: #18121f; --muted: #5e5168; --line: #d8cedf;
-  --link: #7500bf; --focus: #18121f; --field-line: #817087;
-  --disabled-bg: #e7deec; --disabled-ink: #5e5168; --disabled-line: #9c8ba8;
+  --ink: #f4eef8; --muted: #c1b3ce; --line: #574662;
+  --surface: #241c2d; --surface-raised: #30253a; --field: #17121e;
+  --link: #d8a9ff; --focus: #ffb64f; --field-line: #887296;
+  --disabled-bg: #302838; --disabled-ink: #b8a9c5; --disabled-line: #65546f;
 }
-:root { font-family: system-ui, sans-serif; color: var(--ink); background: var(--page); line-height: 1.55; }
+:root { font-family: "Segoe UI", system-ui, sans-serif; color-scheme: dark; color: var(--ink); background: var(--page); line-height: 1.55; }
 * { box-sizing: border-box; }
 html { scroll-padding-block: 1rem; }
 :is(button,input,a,summary,[tabindex]) { scroll-margin-block: 1rem; }
@@ -29,7 +30,7 @@ button, input { font: inherit; }
 button, a, input, summary { touch-action: manipulation; }
 :is(button,input,a,summary,[tabindex]):focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 [tabindex="-1"]:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
-.skip { position: absolute; left: 1rem; top: -8rem; padding: .7rem; background: white; z-index: 2; }
+.skip { position: absolute; left: 1rem; top: -8rem; padding: .7rem; background: var(--surface); z-index: 2; }
 .skip:focus { top: .5rem; }
 .site-header { background: var(--accent); border-bottom: 1px solid var(--line); }
 .header-inner { max-width: 68rem; margin: auto; padding: 1rem 1.25rem; display: flex; align-items: center; flex-wrap: wrap; gap: .65rem 1.5rem; }
@@ -44,7 +45,7 @@ h3 { font-size: 1.15rem; margin: 0 0 .5rem; line-height: 1.4; }
 p { margin: .65rem 0; overflow-wrap: anywhere; }
 p:empty { display: none; }
 label { display: block; font-weight: 600; margin: .85rem 0 .35rem; }
-input:not([type="checkbox"]) { width: 100%; min-width: 0; border: 1px solid var(--field-line); border-radius: .3rem; background: white; color: var(--ink); padding: .7rem; }
+input:not([type="checkbox"]) { width: 100%; min-width: 0; border: 1px solid var(--field-line); border-radius: .3rem; background: var(--surface); color: var(--ink); padding: .7rem; }
 input[type="file"] { padding: .5rem; }
 input[type="checkbox"] { width: 1.15rem; height: 1.15rem; flex-shrink: 0; accent-color: var(--accent); }
 .check { display: flex; align-items: flex-start; gap: .6rem; font-weight: 400; }
@@ -63,14 +64,14 @@ details > .settings, #category-query { padding: .25rem .3rem; }
 #source-settings { border-bottom: 1px solid var(--line); padding-bottom: .4rem; }
 .source-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; }
 .hint, footer { color: var(--muted); font-size: .9rem; }
-.error { color: #8d231c; border-left: 3px solid #a93829; padding-left: .75rem; }
+.error { color: #ffacb9; border-left: 3px solid #ed8598; padding-left: .75rem; }
 pre { font: inherit; font-size: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 fieldset { border: 1px solid var(--line); margin: 1rem 0; padding: .75rem; min-width: 0; }
 #category-preview { white-space: pre-wrap; }
 .category-path { display: block; font-size: .85rem; color: var(--muted); }
 .result-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .4rem 1rem; }
 #result-section { border-top: 1px solid var(--line); padding-top: 1.5rem; }
-article { background: white; border: 1px solid var(--line); border-radius: .6rem; padding: 1.25rem; margin-top: 1rem; min-width: 0; overflow-wrap: anywhere; }
+article { background: var(--surface); border: 1px solid var(--line); border-radius: .6rem; padding: 1.25rem; margin-top: 1rem; min-width: 0; overflow-wrap: anywhere; }
 article .description { margin: .5rem 0; }
 article .attributes { color: var(--muted); font-size: .9rem; }
 .row-actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin: .9rem 0; }
@@ -96,16 +97,100 @@ footer { margin-top: 2.5rem; }
 .site-header a { color: inherit; }
 .brand { font-size: 1.15rem; letter-spacing: -.02em; flex-wrap: wrap; gap: 0 .3em; overflow-wrap: normal; }
 .brand span { font-weight: 700; margin-left: 0; color: var(--brand-ink, inherit); }
-#boot:not(:empty) { margin: 0; padding: .6rem 1.25rem; color: var(--muted); background: white; border-bottom: 1px solid var(--line); }
+#boot:not(:empty) { margin: 0; padding: .6rem 1.25rem; color: var(--muted); background: var(--surface); border-bottom: 1px solid var(--line); }
 .site-header :is(a,button,input,select):focus-visible { outline-color: var(--on-header); }
 button.secondary:hover:enabled, .route-choice button:hover:enabled { background: var(--purple-hover); color: #ffffff; border-color: var(--purple-hover); }
+
+
+main, .header-inner { width: 100%; max-width: 46rem; margin-inline: auto; }
+main { padding: 0 1rem 3rem; }
+.site-header { box-shadow: inset 0 -3px 0 var(--header-mark); }
+.task-nav { gap: .35rem; padding-block: .45rem; }
+.task-nav a { padding: .55rem .8rem; border-radius: .5rem; border: 1px solid transparent; }
+.task-nav a[aria-current="page"] { background: var(--soft); border-color: var(--link); color: var(--link); }
+.editor-layout, .review-layout, .case-layout, .source-layout, .recovery-layout, .source-grid { grid-template-columns: minmax(0,1fr); gap: 1.35rem; }
+.step-card, .task-panel, .work-card, .request-card, #results > .listing-card, .query, .verification-panel { background: var(--surface); border: 1px solid var(--line); border-radius: .8rem; padding: 1.25rem; margin-block: 1.25rem; min-width: 0; }
+.step-card[data-ready="false"] { background: var(--field); border-style: dashed; }
+.current-duty { background: var(--soft); border: 1px solid var(--line); border-left: 5px solid var(--accent); border-radius: .65rem; padding: 1rem 1.25rem; margin-block: 1.5rem; }
+.current-duty h2 { font-size: .85rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.current-duty #next-step { font-size: 1.1rem; font-weight: 650; margin-bottom: 0; }
+.card-heading, .field-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .4rem .85rem; }
+.card-heading h3, .field-heading label { margin: 0; }
+.field-heading { margin-top: 1rem; }
+.inline-tools { display: inline-flex; flex-wrap: wrap; gap: .25rem; }
+.badge { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: .2rem .6rem; color: var(--muted); background: var(--surface-raised); font-size: .8rem; font-weight: 650; }
+.card-summary { font-weight: 550; }
+.meta, .attributes, .hint { color: var(--muted); font-size: .9rem; }
+button, button.secondary, .route-choice button { background: var(--surface-raised); color: var(--ink); border: 1px solid var(--line); box-shadow: none; }
+button.secondary:hover:enabled, button:not(.primary):not([data-primary="true"]):hover:enabled { background: #44334f; color: var(--ink); border-color: var(--field-line); }
+button.primary, button[data-primary="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent-edge); font-weight: 700; }
+button.primary:hover:enabled, button[data-primary="true"]:hover:enabled { background: var(--accent-hover); color: var(--on-accent); }
+button.utility, button.utility:hover:enabled { background: transparent; color: var(--link); border-color: transparent; border-radius: 999px; font-size: .85rem; padding: .35rem .55rem; margin: 0; min-height: 2.75rem; }
+button.utility:hover:enabled { background: var(--soft); text-decoration: underline; }
+button:disabled, button.primary:disabled, button[data-primary="true"]:disabled { background: var(--disabled-bg); color: var(--disabled-ink); border-color: var(--disabled-line); cursor: not-allowed; }
+button.utility:disabled { background: transparent; border-color: transparent; color: var(--muted); }
+.receipt-drawer { border: 1px solid var(--line); border-radius: .65rem; padding: .25rem .85rem; margin-block: 1rem; background: var(--field); }
+.receipt-drawer[open] { padding-bottom: .85rem; }
+details > summary { color: var(--link); }
+.callout { border: 1px solid var(--line); border-left-width: 4px; border-radius: .5rem; padding: .75rem 1rem; }
+.callout.info { background: var(--soft); border-color: var(--link); }
+.callout.success { background: #183326; border-color: #62b684; color: #c2efd3; }
+.callout.warning { background: #3c2a12; border-color: #e6a744; color: #ffe0a3; font-weight: 600; }
+.callout.error, [role="alert"]:not(:empty) { background: #3e2029; border-color: #ed8598; color: #ffd5de; }
+.callout.warning[role="alert"] { background: #3c2a12; border-color: #e6a744; color: #ffe0a3; }
+.cta-help { font-size: .9rem; color: var(--muted); margin-top: .35rem; }
+:where(p,pre,.long-value,.context,.meta,.attributes,.badge) { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+pre { white-space: pre-wrap; max-width: 100%; padding: .75rem; background: var(--field); border-radius: .4rem; }
+[aria-busy="true"] { cursor: progress; }
+main[aria-busy="true"] { box-shadow: inset 0 3px 0 var(--accent); }
+[aria-busy="true"] button:disabled { cursor: progress; }
+:is(button,a,input,select,textarea,summary,[tabindex]):focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
+#search-prerequisite, #summary { padding: .75rem 1rem; border-radius: .5rem; background: var(--soft); }
+@media (max-width: 639px) {
+  main { padding-inline: .85rem; }
+  .step-card, .task-panel, .work-card, .request-card, #results > .listing-card { padding: 1rem; }
+  .actions, .row-actions, .query-line { display: flex; flex-direction: column; align-items: stretch; }
+  .actions > *, .row-actions > *, .query-line > * { width: 100%; margin-inline: 0; }
+  .field-heading, .card-heading { align-items: flex-start; }
+  .task-nav a { flex: 1 1 auto; justify-content: center; }
+}
+
+#query:has(#category-query[open]) #search { background: var(--surface-raised); color: var(--ink); border-color: var(--line); font-weight: 400; }
+.callout:empty { display: none; }
+
+.account-menu { margin: 0; position: relative; }
+.account-menu summary { padding: .55rem .8rem; border-radius: .5rem; }
+.account-menu[open] { padding: 0 .5rem .5rem; background: var(--surface); border: 1px solid var(--line); border-radius: .5rem; }
+.account-menu a { display: flex; }
+.account-menu:has([aria-current="page"]) summary { background: var(--soft); color: var(--link); font-weight: 700; }
+.duty-layout { display: grid; grid-template-columns: minmax(0,1fr) minmax(12rem,1fr); gap: 1rem; align-items: start; }
+.current-duty .vote-stage, .current-duty .follow-up-panel { padding: 0; margin: 0; border: 0; background: transparent; }
+.current-duty .vote-stage h3 { font-size: 1rem; }
+.listing-card > summary { display: block; padding: .25rem; }
+.listing-card > summary h3 { display: inline; font-size: 1.15rem; }
+.listing-card[open] { border-color: var(--accent-edge); }
+.listing-card summary[aria-disabled="true"] { cursor: progress; }
+@media (max-width: 639px) { .duty-layout { grid-template-columns: minmax(0,1fr); } }
+
+/* Typography and surfaces share the same hierarchy across all three journeys. */
+h1, .brand { font-family: Georgia, "Times New Roman", serif; font-weight: 400; letter-spacing: -.035em; }
+h1 { font-size: clamp(2rem, 5vw, 3rem); line-height: 1.12; margin-block: 1.5rem 1rem; }
+h2 { letter-spacing: -.02em; }
+.site-header { padding: 1.1rem 1.25rem; border-radius: 0 0 .8rem .8rem; }
+.brand { font-size: 1.65rem; }
+.brand span { font-weight: 400; }
+.step-card, .task-panel, .work-card, .request-card, #results > .listing-card { border-top: 2px solid var(--header-mark); }
+.current-duty { border-color: var(--accent-edge); }
+input, textarea, select { caret-color: var(--orange); }
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
+::selection { background: #ffd08a; color: #18121f; }
 </style>
 </head>
 <body>
   <a class="skip" href="#query">Skip to search</a>
   <header class="site-header"><div class="header-inner"><a class="brand" href="#query">Swarm <span>Search</span></a><span id="source-summary">No source selected</span><a id="source-link" href="#source-settings">Source</a></div></header>
-  <p id="boot" role="status">Starting Swarm Search…</p><button id="boot-retry" type="button" hidden>Reload</button><main inert aria-busy="true">
-    <details id="source-settings" open>
+  <p id="boot" role="status">Starting Swarm Search…</p><button id="boot-retry" type="button" hidden>Reload</button><main id="search-main" inert aria-busy="true">
+    <details id="source-settings" class="step-card" open>
       <summary>Search source <span id="source-state">· choose once for this tab</span></summary>
       <div class="settings">
         <p>Get a public search profile and its fingerprint from the deployment operator you intend to use. A profile selects the chain, contracts and gateways. No wallet is needed.</p>
@@ -119,15 +204,15 @@ button.secondary:hover:enabled, .route-choice button:hover:enabled { background:
           <p class="hint">The file is read when selected. Profiles stay in this tab; reload requires setup again.</p>
         </div></div>
         <p id="source-feedback" role="status" aria-live="polite"></p>
-        <div id="candidate" hidden><h2>Review this source</h2><pre id="profile-review"></pre><details><summary>Full profile identity</summary><pre id="profile-pins"></pre></details><label class="check"><input id="trust-profile" type="checkbox">This is the deployment I intend to search.</label><button id="use-profile">Use this source</button></div>
+        <div id="candidate" hidden><h2>Review this source</h2><details open><summary>Source to accept</summary><pre id="profile-review"></pre></details><details><summary>Full profile identity</summary><pre id="profile-pins"></pre></details><label class="check"><input id="trust-profile" type="checkbox">This is the deployment I intend to search.</label><button id="use-profile">Use this source</button></div>
         <details id="active-details" hidden><summary>Active source details</summary><pre id="active-profile"></pre><p class="hint">Runtime and canonical-block checks verify identity and consistency through this RPC. They do not independently verify blockchain consensus.</p></details>
       </div>
     </details>
-    <section id="query" class="query" aria-labelledby="query-heading">
-      <h1 id="query-heading">Find content</h1>
+    <section id="query" class="query step-card" aria-labelledby="query-heading">
+      <h1 id="query-heading">Find content</h1><p id="search-prerequisite" class="hint">Choose a search source to begin.</p>
       <label for="topic">Topic</label>
-      <div class="query-line"><input id="topic" placeholder="e.g. biology" maxlength="4096" aria-describedby="topic-help topic-feedback"><button id="search">Search topic</button></div>
-      <p id="topic-help" class="hint">Matches a complete topic, such as “biology”. Case and extra spaces are normalized.</p>
+      <div class="query-line"><input id="topic" placeholder="e.g. biology" maxlength="4096" aria-describedby="topic-help topic-feedback"><button id="search" data-primary="true">Search topic</button></div>
+      <details><summary>How topic matching works</summary><p id="topic-help" class="hint">Matches a complete topic, such as “biology”. Case and extra spaces are normalized.</p></details>
       <p id="topic-feedback" role="status" aria-live="polite"></p>
       <details id="category-query"><summary>Search categories instead</summary>
         <label for="graph">Local category graph</label><input type="file" id="graph" accept="application/json,.json">
@@ -136,15 +221,15 @@ button.secondary:hover:enabled, .route-choice button:hover:enabled { background:
         <label class="check"><input type="checkbox" id="expanded" checked>Include descendants</label>
         <label class="check"><input type="checkbox" id="all" checked>Match every selected group (uncheck for any group)</label>
         <p id="category-preview" class="hint"></p><details><summary>Expanded topic keys</summary><pre id="category-keys"></pre></details><p id="category-feedback" role="status" aria-live="polite"></p>
-        <button id="category-search">Search categories</button>
+        <button id="category-search" data-primary="true">Search categories</button>
       </details>
       <p id="pending-query" class="hint" role="status" aria-live="polite"></p>
     </section>
     <section id="result-section" aria-labelledby="results-heading">
       <div class="result-heading"><h2 id="results-heading" tabindex="-1">Results</h2><span id="range"></span></div>
       <p id="applied-query"></p><p id="read-context" class="hint"></p>
-      <p id="notice" role="status" aria-live="polite">Choose a source to start.</p>
-      <p id="search-error" class="error" role="alert"></p>
+      <p id="notice" class="callout info" role="status" aria-live="polite">Choose a source to start.</p>
+      <p id="search-error" class="callout error" role="alert"></p>
       <div id="results"></div>
       <div class="navigation" aria-label="Search progress and pages">
         <button id="continue" hidden>Continue collecting</button><button id="previous" class="secondary" hidden>Previous page</button><button id="next" hidden>Next page</button><button id="retry" class="secondary" hidden>Retry metadata on this page</button><button id="cancel" class="secondary" hidden>Cancel read</button><button id="fresh" class="secondary" hidden>Search again at a fresh block</button>

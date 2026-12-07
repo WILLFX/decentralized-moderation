@@ -2,9 +2,9 @@
 
 Released 4 November 2026. The release includes Swarm Publish, Swarm Review and
 Swarm Search, with moderation contracts on Chiado and websites on Swarm testnet.
-The website release information was updated on 2 December 2026.
+The website release information was updated on 7 December 2026.
 
-Website source revision: [`3bcfd45618dd761056ca0ba2c136af9fc83faa24`](https://github.com/WILLFX/decentralized-moderation/tree/3bcfd45618dd761056ca0ba2c136af9fc83faa24).
+Website source revision: [`97fbb89a779366d95a9b96627efe229e3f636ea2`](https://github.com/WILLFX/decentralized-moderation/tree/97fbb89a779366d95a9b96627efe229e3f636ea2).
 Contract source revision: [`f67ac1bb0aa736bee5dbad83824f643b11ba6483`](https://github.com/WILLFX/decentralized-moderation/tree/f67ac1bb0aa736bee5dbad83824f643b11ba6483).
 The current Chiado registry family was activated on 2 December 2026.
 The [release manifest](../../deployments/chiado/manifest.json) contains the website
@@ -20,15 +20,15 @@ its standard local address. If you use an operator's gateway, open
 
 | Website | Open through a local Bee | Swarm reference |
 | --- | --- | --- |
-| Swarm Publish | [Open Publisher](http://127.0.0.1:1633/bzz/ef6f8f0ba71ba4eb0dc59127748f0753833635c169e4b2eb28e1995c149f9be4/) | `ef6f8f0ba71ba4eb0dc59127748f0753833635c169e4b2eb28e1995c149f9be4` |
-| Swarm Review | [Open Moderator](http://127.0.0.1:1633/bzz/191263cb6b3f5fe53372919b0817f2311b56afd8632fda1fc9151c2b1e22ae1a/) | `191263cb6b3f5fe53372919b0817f2311b56afd8632fda1fc9151c2b1e22ae1a` |
-| Swarm Search | [Open Reader](http://127.0.0.1:1633/bzz/dbd4ab773bba61da2590038a86f3381a7fc387d05b5f20e4be3e6cbddb906eec/) | `dbd4ab773bba61da2590038a86f3381a7fc387d05b5f20e4be3e6cbddb906eec` |
+| Swarm Publish | [Open Publisher](http://127.0.0.1:1633/bzz/5d939fd6fcef0c086ed0d9e56eb6e7b51b68433895675b92d657b00ad764afd7/) | `5d939fd6fcef0c086ed0d9e56eb6e7b51b68433895675b92d657b00ad764afd7` |
+| Swarm Review | [Open Moderator](http://127.0.0.1:1633/bzz/4931176954082ae1edc56a288dd0e56e12ba4d379bfaddee6cb2980d21044372/) | `4931176954082ae1edc56a288dd0e56e12ba4d379bfaddee6cb2980d21044372` |
+| Swarm Search | [Open Reader](http://127.0.0.1:1633/bzz/fd207db084d18e4034da4f90f478d0cd668ad3d6e136192ffa2f187e061e3c0e/) | `fd207db084d18e4034da4f90f478d0cd668ad3d6e136192ffa2f187e061e3c0e` |
 
 The same released references can also be opened through weeb-3's browser client:
 
 | Access route | Publisher | Moderator | Reader |
 | --- | --- | --- | --- |
-| weeb-3 - Swarm testnet | [Open Publisher](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/ef6f8f0ba71ba4eb0dc59127748f0753833635c169e4b2eb28e1995c149f9be4/) | [Open Moderator](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/191263cb6b3f5fe53372919b0817f2311b56afd8632fda1fc9151c2b1e22ae1a/) | [Open Reader](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/dbd4ab773bba61da2590038a86f3381a7fc387d05b5f20e4be3e6cbddb906eec/) |
+| weeb-3 - Swarm testnet | [Open Publisher](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/5d939fd6fcef0c086ed0d9e56eb6e7b51b68433895675b92d657b00ad764afd7/) | [Open Moderator](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/4931176954082ae1edc56a288dd0e56e12ba4d379bfaddee6cb2980d21044372/) | [Open Reader](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/fd207db084d18e4034da4f90f478d0cd668ad3d6e136192ffa2f187e061e3c0e/) |
 
 The `/testnet/` path selects Swarm network 10. Publishing and moderation wallet
 transactions still use Chiado, as described below.

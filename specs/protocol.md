@@ -207,55 +207,67 @@ period, so the second group commits before the first group's choices are public.
 Reveals must execute strictly before the reveal deadline. Only the original
 committer can reveal that private vote.
 
-### Initial A below the reveal minimum
+### Scheduled phases and initial-A shortfall
 
-Once initial Committee A's deadline is reached, its commitment count cannot grow.
-If it is below `minRevealsPerCommittee`, B is not recruited. With no A commitments,
-closing A immediately makes the case unresolved and credits the full pot to
-`refundOwed`. With at least one but fewer than the minimum, closing A transitions
-straight from `COMMIT_A` to `REVEAL`. Existing A voters receive a full reveal
-window starting at the advancing transaction's timestamp. After that window,
-`closeReveal` makes the case unresolved under the existing floor rule: the fee is
-refundable, revealers receive no outcome reward or freeze, and missing reveals
-retain their existing penalty. Each recorded vote still needs settlement.
+On this implementation, `caseInfo` reports the effective phase and its scheduled
+deadline. While stored state is COMMIT_A or COMMIT_B, the same rule is used by
+commit admission, reveal, phase closing and the public phase view:
 
-A `commit` arriving after an insufficient initial A closes reverts with `BadPhase`
-before creating a vote or stake obligation. It does not advance phases. Successful
-commitment transactions always record a vote and emit `Committed`. Permissionless
-closing calls perform the transition and start the full reveal window. A later
-`closeCommitB` cannot reopen or extend it. When A reached the minimum, a valid
-same-round commitment can still be admitted to B after A closes.
+- Before A's deadline: A accepts eligible, round-bound commitments.
+- After A's deadline, initial A with zero commitments: unresolved, with its pot
+  exposed by `refundOwed`. No B vote is accepted.
+- After A's deadline, initial A with fewer commitments than the reveal minimum:
+  reveal opens at **A's scheduled deadline**, ending one `revealWindow` later.
+- Otherwise B accepts eligible commitments until its own scheduled deadline;
+  reveal opens at **B's scheduled deadline**, ending one `revealWindow` later.
 
-`initialCommitteeRevealFloor()` exposes the configured minimum and identifies
-this early-exit behavior. Moderator reads it at the case's authenticated block
-while initial commitment phases are active. Runtime-verified published legacy
-deployments retain their existing displayed committee behavior. For other runtimes,
-failed or malformed floor reads leave the behavior unknown and stop preparation;
-the client does not infer that B can open. While A is open below the minimum,
-existing A voters are told to return at A's deadline; once A reaches the minimum,
-the client shows B's schedule. The actual reveal deadline is shown after transition. For the new
-implementation, `isEligible` returns false after an insufficient initial A closes,
-and `eligibilityScheduleOf(caseId, 2)` rejects with `BadPhase()` rather than
-advertising widening for a B committee that will not open. Before A closes, B's
-schedule remains prospective. Challenge rounds retain their existing B admission,
-reveal and standing-outcome fallback rules.
+A third valid commitment can still lock a committee and set its final 15-minute
+window. Until voting closes, a prospective reveal schedule can change as those
+commitments arrive. Independent clocks, original seeds and B's future-seed
+revision are unchanged. A successful `commit` always records a vote; it never
+succeeds merely to advance a phase.
 
-Phase changes need transactions:
+`reveal` materializes the effective phase, if needed, and applies the original
+commitment, round and deadline checks. No close-committee transaction is required.
+Late calls cannot extend or restart reveal. `closeReveal` can be called after the
+effective reveal deadline even if no committee-closing transaction ever occurred;
+it retains the existing floor/fallback and future outcome-seed behavior.
 
-| Call | Effect |
+`closeCommitA` and `closeCommitB` remain optional compatibility operations. They
+only materialize the phase already determined by time. `PhaseChanged` records
+actual stored transitions, not an event emitted by the passage of time itself.
+No new storage fields are needed. The refund mapping retains its slot and type;
+its ABI getter also reports a scheduled zero-A refund before materialization.
+`withdrawRefund` materializes zero-A completion, releases its authority case slot,
+and pays the original submitter in that same explicit transaction. `closeReveal`
+can also materialize zero-A completion. Without a completing transaction, views
+can show unresolved with `finalizedAt == 0`; the authority's case slot is not yet
+released. This distinction is not an outcome draw or an automatic token transfer.
+
+For initial A with one or two commitments, existing voters retain the full
+scheduled reveal window. After it expires, `closeReveal` makes the case unresolved;
+revealers receive no outcome reward or freeze, missing reveals retain their
+penalties, and recorded votes still need settlement. Challenge rounds continue
+through both committees and retain the standing-outcome fallback rules.
+
+`revealScheduleOf(caseId)` returns `(uint8 version, uint40 opensAt, uint40 deadline)`
+with version 1. It is prospective during voting and returns zero times for a
+scheduled zero-A unresolved case. Clients use it only as authenticated display
+evidence. Unavailable, unsupported or malformed optional schedule responses do
+not block case inspection. Unknown initial-A rules are distinct from verified
+legacy rules and withhold commitment/phase-advance permission until verified. Both reveal guards use `caseInfo` at their own pinned chain blocks.
+Older deployed contracts retain their original `caseInfo`, reveal timing and
+required closing transactions. Clients do not project new deadlines onto them.
+
+| Operation | Still needs an explicit transaction? |
 | --- | --- |
-| `closeCommitA` | After A's deadline: initial zero-A becomes unresolved; initial A below the reveal minimum opens reveal directly; otherwise opens B |
-| `closeCommitB` | After B's deadline, opens a full reveal period at the caller's timestamp; a late call from initial A applies the same zero/below-minimum handling |
-| `closeReveal` | After the reveal deadline, checks both groups' reveal counts and either ends the round or arms an outcome draw |
-| `closeChallenge` | Finalizes after an unchallenged challenge period |
+| Eligibility widening, A to B, opening reveal | No |
+| closeReveal and outcome-seed arming | Yes; this freezes the tally and schedules future randomness |
+| Outcome draw/cache/expiry | Yes; existing randomness and recovery rules are unchanged |
+| Challenge and challenge closure | Yes; recorded decisions and finalization change state |
+| Claim/settlement and refund withdrawal | Yes; these change obligations and transfer tokens |
 
-### 4.2 Challenges
-
-`challenge(caseId, expectedRound, expectedPreliminary)` requires an open challenge
-period, an active/unfrozen caller and an unused case-wide vote slot. Challenge
-admission uses these conditions, not a group-selection lottery. It binds the round
-and outcome the caller reviewed; either mismatch reverts the whole operation.
-The one-argument `challenge(caseId)` call always refuses execution.
+### Challenge rounds
 
 A challenge records an already-public vote opposite the standing outcome. It has
 no salt, later reveal, extra review fee or separate bond. It increases the caller's

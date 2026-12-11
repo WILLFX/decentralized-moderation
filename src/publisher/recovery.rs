@@ -254,14 +254,21 @@ pub(super) struct ReceiptOutcome {
 }
 
 pub(super) async fn check(a: &Rc<RefCell<App>>) -> Result<ReceiptOutcome> {
+    let selected = a.borrow().recovery_target.clone();
+    check_for(a, value("txhash"), selected, true).await
+}
+pub(super) async fn check_for(
+    a: &Rc<RefCell<App>>,
+    hash: String,
+    selected: Option<String>,
+    display: bool,
+) -> Result<ReceiptOutcome> {
     let (p, who, epoch) = context(a)?;
-    let hash = value("txhash");
     if Uint256::hex(&hash).map_err(|_| "INVALID_RECEIPT_HASH")? == Uint256::ZERO {
         return Err("INVALID_RECEIPT_HASH");
     }
     let c = io::begin(&p).await?;
     let mut records = journal(a).load_current(&p, &who)?;
-    let selected = a.borrow().recovery_target.clone();
     let selected = selected
         .as_ref()
         .map(|key| {
@@ -289,7 +296,9 @@ pub(super) async fn check(a: &Rc<RefCell<App>>) -> Result<ReceiptOutcome> {
         active(a, epoch)?;
         journal(a).save(&p, &who, &records)?;
         let message = "This hash is pending or unavailable to the selected RPC. No request was cleared. Keep the saved request; check wallet activity for its original, replacement or cancellation hash. Do not resend an uncertain request.";
-        text("transaction", message);
+        if display {
+            text("transaction", message);
+        }
         return Ok(ReceiptOutcome {
             submission: None,
             message: message.into(),
@@ -380,14 +389,16 @@ pub(super) async fn check(a: &Rc<RefCell<App>>) -> Result<ReceiptOutcome> {
     }
     let updated = record.clone();
     journal(a).save_checked(&p, &who, &records, &updated)?;
-    if a.borrow().recovery_target.as_deref() == Some(identity(&updated).as_str()) {
+    if display && a.borrow().recovery_target.as_deref() == Some(identity(&updated).as_str()) {
         text(
             "selected-request",
             &presentation::summary(&updated, p.display.as_ref()),
         );
     }
     journal(a).update_pending(&updated);
-    text("transaction", &message);
+    if display {
+        text("transaction", &message);
+    }
     Ok(ReceiptOutcome {
         submission,
         message,

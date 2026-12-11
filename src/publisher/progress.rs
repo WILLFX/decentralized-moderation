@@ -158,8 +158,29 @@ fn payment_check<'a>(
         .map(PaymentCheck::Request)
         .unwrap_or(PaymentCheck::None)
 }
+pub(super) fn pending_receipt(a: &Rc<RefCell<App>>) -> Option<(String, String)> {
+    let (p, who, _) = context(a).ok()?;
+    let records = journal(a).load_current(&p, &who).ok()?;
+    let draft = a.borrow().draft.clone();
+    for (kind, _action) in [
+        ("approve", Action::CheckApprovalReceipt),
+        ("submit", Action::CheckSubmissionReceipt),
+    ] {
+        if let PaymentCheck::Request(r) = payment_check(&records, kind, draft.as_ref()) {
+            if history::recovery_hash(r).is_some() {
+                return Some((history::recovery_hash(r)?.to_owned(), recovery::identity(r)));
+            }
+        }
+    }
+    None
+}
 pub(super) async fn refresh_funds(a: &Rc<RefCell<App>>) -> Result<()> {
-    a.borrow_mut().funding = None;
+    refresh_funds_for(a, true).await
+}
+pub(super) async fn refresh_funds_for(a: &Rc<RefCell<App>>, display: bool) -> Result<()> {
+    if display {
+        a.borrow_mut().funding = None;
+    }
     let (p, who, epoch) = context(a)?;
     wallet::check(p.deployment.chain_id, &who).await?;
     let c = io::begin(&p).await?;
@@ -178,7 +199,9 @@ pub(super) async fn refresh_funds(a: &Rc<RefCell<App>>) -> Result<()> {
         allowance,
         source: c.source,
     });
-    text("funds-feedback", Action::ReadFunds.success_message());
+    if display {
+        text("funds-feedback", Action::ReadFunds.success_message());
+    }
     Ok(())
 }
 pub(super) async fn check_latest(a: &Rc<RefCell<App>>, kind: &str) -> Result<String> {
@@ -299,6 +322,7 @@ pub(super) fn explain(a: &Rc<RefCell<App>>, code: &str, fallback: &str) -> Strin
     format!("{help}\nDetails: {code}")
 }
 pub(super) fn render(a: &Rc<RefCell<App>>) {
+    a.borrow_mut().journey.pending_render = false;
     let purpose = {
         let s = a.borrow();
         s.profile
@@ -370,6 +394,19 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             .any(|r| r["state"] == "confirmed" && draft.as_ref().is_some_and(|d| matches(r, d))),
         resubmit: input("resubmit").checked(),
     };
+    let confirmed = draft.as_ref().and_then(|d| {
+        records
+            .iter()
+            .rev()
+            .find(|r| r["state"] == "confirmed" && matches(r, d))
+    });
+    journey::hidden("view-submitted-publication", confirmed.is_none());
+    if let Some(r) = confirmed {
+        let _ = el("view-submitted-publication")
+            .set_attribute("data-publication", &recovery::identity(r));
+    } else {
+        let _ = el("view-submitted-publication").remove_attribute("data-publication");
+    }
     let plan = plan(&ready);
     text(
         "approve",
@@ -384,7 +421,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     );
     text("submit", "Submit for moderation");
     let next = if ready.submitted && !ready.resubmit {
-        "Submission confirmed. Open My submissions to view the case and its current outcome."
+        "Submitted for moderation. View the case for its current decision and listing status."
     } else if busy {
         "An action is running. Its controls are locked. Read its status beside the active task; review any open request in wallet."
     } else {

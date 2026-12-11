@@ -831,6 +831,17 @@ pub(super) async fn coordinated(a: &Rc<RefCell<App>>, action: Action) -> ActionR
     if !action.writes_history() {
         return run(a, action).await;
     }
+    with_lock(a, move |state| async move { run(&state, action).await }).await
+}
+
+pub(super) async fn with_lock<
+    T: 'static,
+    E: From<&'static str> + 'static,
+    F: std::future::Future<Output = std::result::Result<T, E>> + 'static,
+>(
+    a: &Rc<RefCell<App>>,
+    operation: impl Fn(Rc<RefCell<App>>) -> F + 'static,
+) -> std::result::Result<T, E> {
     let epoch = a.borrow().epoch;
     let state = a.clone();
     crate::browser::coordination::run_if_available(
@@ -842,10 +853,11 @@ pub(super) async fn coordinated(a: &Rc<RefCell<App>>, action: Action) -> ActionR
         },
         move || {
             let state = state.clone();
+            let future = operation(state.clone());
             async move {
                 active(&state, epoch)?;
                 journal(&state).write_lock.set(true);
-                let result = run(&state, action).await;
+                let result = future.await;
                 journal(&state).write_lock.set(false);
                 result
             }

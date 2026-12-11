@@ -27,8 +27,10 @@ pub(crate) struct CaseEvidence {
     pub topics: Vec<String>,
     pub eligibility: Eligibility,
     pub eligibility_schedule: Option<EligibilitySchedule>,
+    pub stake_established: Option<bool>,
     pub funds: ModeratorFunds,
     pub challenge_bound: bool,
+    pub reveal_schedule: Option<RevealSchedule>,
     pub target_moderation: Option<String>,
     // Presentation only. Signing and reveal reads leave this unset.
     pub removal_status: Option<Result<Vec<RemovalTopic>>>,
@@ -293,19 +295,16 @@ async fn case_at(
     };
     let initial_committee_floor =
         if case.challenges == 0 && [1, 2].contains(&case.phase) && !verified_legacy(profile) {
-            let raw = view(profile, ctx, target, "initialCommitteeRevealFloor()", "")
+            view(profile, ctx, target, "initialCommitteeRevealFloor()", "")
                 .await
-                .map_err(|_| "INITIAL_A_CAPABILITY_UNKNOWN")?;
-            if raw.len() != 66 {
-                return Err("INITIAL_A_CAPABILITY_UNKNOWN");
-            }
-            let floor = Uint256::hex(&raw).map_err(|_| "INITIAL_A_CAPABILITY_UNKNOWN")?;
-            if floor == Uint256::ZERO {
-                return Err("INITIAL_A_CAPABILITY_UNKNOWN");
-            }
-            Some(floor)
+                .ok()
+                .filter(|raw| raw.len() == 66)
+                .and_then(|raw| Uint256::hex(&raw).ok())
+                .filter(|floor| *floor != Uint256::ZERO)
+                .map(InitialCommitteeRule::Minimum)
+                .unwrap_or(InitialCommitteeRule::Unknown)
         } else {
-            None
+            InitialCommitteeRule::Legacy
         };
     let snapshot = CaseSnapshot {
         initial_committee_floor,
@@ -352,11 +351,25 @@ async fn case_at(
         )
         .await
         {
-            Ok(raw) => {
-                Some(decode_eligibility_schedule(&raw, &snapshot, committee).map_err(|e| e.0)?)
-            }
+            Ok(raw) => decode_eligibility_schedule(&raw, &snapshot, committee).ok(),
             Err(_) => None,
         }
+    } else {
+        None
+    };
+    // Optional explanation, never a substitute for isEligible or the commit guard.
+    // Legacy deployments need no new capability, and reveal-phase reads skip this.
+    let stake_established = if committee_at(&snapshot).is_some() {
+        view(
+            profile,
+            ctx,
+            target,
+            "stakeEstablishedFor(uint256,address)",
+            &format!("{args}{}", address_word(voter)?),
+        )
+        .await
+        .ok()
+        .and_then(|raw| decode_bool(&raw).ok())
     } else {
         None
     };
@@ -368,6 +381,7 @@ async fn case_at(
         false
     };
     Ok(CaseEvidence {
+        reveal_schedule: None,
         removal_status: None,
         target_moderation,
         challenge_bound,
@@ -375,11 +389,118 @@ async fn case_at(
         topics,
         eligibility,
         eligibility_schedule,
+        stake_established,
         funds,
     })
 }
 /// Commitment-only capability read. Reveal reads never take this path.
 /// The marker and case evidence share a runtime-authenticated canonical block.
+/// A polling hint only, never evidence for signing or a replacement snapshot.
+/// Unchanged data keeps the prior full-verification timestamp. Changes, timing
+/// boundaries, reorgs and a two-minute age limit request the normal full read.
+pub(crate) async fn case_changed(
+    profile: &ModeratorProfile,
+    voter: &str,
+    previous: &CaseEvidence,
+) -> Result<bool> {
+    let ctx = select_context(profile, "latest", ReadPurpose::Evidence).await?;
+    let old = &previous.snapshot;
+    let prior = rpc(
+        profile,
+        "eth_getBlockByNumber",
+        json!([format!("0x{:x}", old.source.number), false]),
+    )
+    .await?;
+    if source(&prior)? != old.source {
+        finish(profile, &ctx).await?;
+        return Ok(true);
+    }
+    let id = old.case_id.abi();
+    let voter = address_word(voter)?;
+    let mut reads = futures_util::future::join_all([
+        view(
+            profile,
+            &ctx,
+            &profile.deployment.moderation.address,
+            "caseInfo(uint256)",
+            &id,
+        ),
+        view(
+            profile,
+            &ctx,
+            &profile.deployment.moderation.address,
+            "voteOf(uint256,address)",
+            &format!("{id}{voter}"),
+        ),
+        view(
+            profile,
+            &ctx,
+            &profile.deployment.moderation.address,
+            "pairScheduleOf(uint256)",
+            &id,
+        ),
+        view(
+            profile,
+            &ctx,
+            &profile.deployment.stakes.address,
+            "infoOf(address)",
+            &voter,
+        ),
+        view(
+            profile,
+            &ctx,
+            &profile.deployment.moderation.address,
+            "refundOwed(uint256)",
+            &id,
+        ),
+    ])
+    .await
+    .into_iter();
+    let stake_changed = if let Some(previous) = previous.stake_established {
+        let raw = view(
+            profile,
+            &ctx,
+            &profile.deployment.moderation.address,
+            "stakeEstablishedFor(uint256,address)",
+            &format!("{id}{voter}"),
+        )
+        .await?;
+        decode_bool(&raw).map_err(|e| e.0)? != previous
+    } else {
+        false
+    };
+    let changed = stake_changed
+        || decode_case(&reads.next().unwrap()?).map_err(|e| e.0)? != old.case
+        || decode_vote(&reads.next().unwrap()?).map_err(|e| e.0)? != old.vote
+        || decode_schedule(&reads.next().unwrap()?).map_err(|e| e.0)? != old.schedule
+        || decode_stake(&reads.next().unwrap()?).map_err(|e| e.0)? != old.moderator
+        || Uint256::hex(&reads.next().unwrap()?).map_err(|e| e.0)? != old.refund_owed;
+    let crossed_time = [
+        old.case.phase_deadline,
+        old.schedule.deadline_a,
+        old.schedule.deadline_b,
+        old.moderator.frozen_until,
+        previous
+            .eligibility_schedule
+            .as_ref()
+            .map_or(0, |s| s.next_widen_at),
+    ]
+    .into_iter()
+    .any(|at| at > old.source.timestamp && at <= ctx.source.timestamp);
+    let crossed_seed = [
+        old.case.seed_block_a,
+        old.case.seed_block_b,
+        old.case.outcome_seed_block,
+    ]
+    .into_iter()
+    .any(|at| old.source.number <= at && ctx.source.number > at);
+    finish(profile, &ctx).await?;
+    Ok(changed
+        || crossed_time
+        || crossed_seed
+        || ctx.source.timestamp.saturating_sub(old.source.timestamp) >= 120)
+}
+
 pub(crate) async fn read_commit_case(
     profile: &ModeratorProfile,
     voter: &str,
@@ -422,7 +543,25 @@ pub(crate) async fn read_case(
 ) -> Result<CaseEvidence> {
     address_word(voter)?;
     let ctx = select_context(profile, tag, ReadPurpose::Evidence).await?;
-    read_case_at(profile, voter, id, &ctx).await
+    let mut evidence = read_case_at(profile, voter, id, &ctx).await?;
+    // Display-only scheduling is not queried by read_reveal_pair or either guard.
+    if [1, 2].contains(&evidence.snapshot.case.phase) {
+        if let Ok(raw) = view(
+            profile,
+            &ctx,
+            &profile.deployment.moderation.address,
+            "revealScheduleOf(uint256)",
+            &id.abi(),
+        )
+        .await
+        {
+            evidence.reveal_schedule = decode_reveal_schedule(&raw, &evidence.snapshot)
+                .ok()
+                .flatten();
+        }
+        finish(profile, &ctx).await?;
+    }
+    Ok(evidence)
 }
 async fn read_case_at(
     profile: &ModeratorProfile,

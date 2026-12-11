@@ -308,8 +308,26 @@ pub struct CaseSnapshot {
     pub refund_owed: Uint256,
     pub outcome_recovery: Option<OutcomeRecovery>,
     /// Only present when this deployment exposes the initial-A early-exit rule.
-    pub initial_committee_floor: Option<Uint256>,
+    pub initial_committee_floor: InitialCommitteeRule,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InitialCommitteeRule {
+    Legacy,
+    Minimum(Uint256),
+    Unknown,
+}
+impl InitialCommitteeRule {
+    pub fn minimum(self) -> Option<Uint256> {
+        match self {
+            Self::Minimum(value) => Some(value),
+            _ => None,
+        }
+    }
+    pub fn known(self) -> bool {
+        self != Self::Unknown
+    }
+}
+
 /// Present only after a pinned, strictly decoded version-1 capability read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutcomeRecovery {
@@ -342,6 +360,43 @@ pub fn decode_outcome_recovery(raw: &str, c: &CaseInfo) -> Result<OutcomeRecover
     }
     Ok(r)
 }
+/// Optional schedule supplied by a runtime-authenticated scheduled-phase contract.
+#[derive(Clone, Debug)]
+pub struct RevealSchedule {
+    pub opens_at: u64,
+    pub deadline: u64,
+}
+pub fn decode_reveal_schedule(raw: &str, s: &CaseSnapshot) -> Result<Option<RevealSchedule>> {
+    let w = words(raw, 3)?;
+    if w[0] != Uint256::from_u64(1) {
+        return Err(CoreError("REVEAL_SCHEDULE_UNSUPPORTED"));
+    }
+    let opens_at = bounded(w[1], 40)?;
+    let deadline = bounded(w[2], 40)?;
+    if opens_at == 0 && deadline == 0 {
+        return Ok(None);
+    }
+    if opens_at == 0 || deadline <= opens_at {
+        return Err(CoreError("INVALID_ABI_RESULT"));
+    }
+    if !s.initial_committee_floor.known() {
+        return Ok(None);
+    }
+    let expected_open = if s.case.challenges == 0
+        && s.initial_committee_floor
+            .minimum()
+            .is_some_and(|floor| Uint256::from_u64(s.case.commits_a.into()) < floor)
+    {
+        s.schedule.deadline_a
+    } else {
+        s.schedule.deadline_b
+    };
+    if opens_at != expected_open || opens_at <= s.source.timestamp {
+        return Err(CoreError("INVALID_ABI_RESULT"));
+    }
+    Ok(Some(RevealSchedule { opens_at, deadline }))
+}
+
 /// Version-1 progressive selection details at the case's canonical block.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EligibilitySchedule {
@@ -472,12 +527,13 @@ pub fn initial_a_below_floor(s: &CaseSnapshot) -> bool {
     s.case.challenges == 0
         && s.source.timestamp >= s.schedule.deadline_a
         && s.initial_committee_floor
+            .minimum()
             .is_some_and(|floor| Uint256::from_u64(s.case.commits_a.into()) < floor)
 }
 pub fn committee_at(s: &CaseSnapshot) -> Option<u8> {
     let c = &s.case;
     let now = s.source.timestamp;
-    if initial_a_below_floor(s) {
+    if !s.initial_committee_floor.known() || initial_a_below_floor(s) {
         return None;
     }
     if c.phase == 1 && now < s.schedule.deadline_a {
@@ -547,17 +603,20 @@ pub fn case_actions(s: &CaseSnapshot, eligibility: Eligibility) -> CaseActions {
         ),
         (
             Action::CloseCommitA,
-            c.phase == 1 && now >= c.phase_deadline,
+            s.initial_committee_floor.known() && c.phase == 1 && now >= c.phase_deadline,
             "A_NOT_CLOSABLE",
         ),
         (
             Action::CloseCommitB,
-            [1, 2].contains(&c.phase) && now >= s.schedule.deadline_b,
+            s.initial_committee_floor.known()
+                && [1, 2].contains(&c.phase)
+                && now >= s.schedule.deadline_b,
             "B_NOT_CLOSABLE",
         ),
         (
             Action::CloseReveal,
-            c.phase == 3 && now >= c.phase_deadline && c.outcome_seed_block == 0,
+            (c.phase == 3 && now >= c.phase_deadline && c.outcome_seed_block == 0)
+                || (c.phase == 6 && c.finalized_at == 0 && c.challenges == 0 && c.commits_a == 0),
             "REVEAL_NOT_CLOSABLE",
         ),
         (

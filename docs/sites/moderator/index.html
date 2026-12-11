@@ -3,227 +3,174 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-9uVcS0bAu1aH2tBmn8IdNTfsBIRhKgHn0OarVv8DKFY='; style-src 'self' 'sha256-83X0Q9Sb2LOwx/5fhI534EXfMips2QlRGbWhZFJf/d8='; connect-src 'self' https: http://127.0.0.1:* http://localhost:* http://[::1]:*; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-9uVcS0bAu1aH2tBmn8IdNTfsBIRhKgHn0OarVv8DKFY='; style-src 'self' 'sha256-3HN8q1Of8mpDYm3SfPZSScBYNyH/YMPKVhF/uE+K7kM='; connect-src 'self' https: http://127.0.0.1:* http://localhost:* http://[::1]:*; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <meta name="referrer" content="no-referrer">
   <title>Swarm Review</title>
   <style id="app-style">:root {
-  --accent: var(--orange); --accent-hover: var(--orange-hover); --on-accent: #18121f; --accent-edge: var(--link);
-  --header: var(--purple); --on-header: #ffffff; --header-mark: var(--orange);
-  --soft: #35291f; --page: #151217;
+  color-scheme: light;
+  --page: #f8f7fa; --surface: #ffffff; --surface-raised: #f0edf4;
+  --field: #ffffff; --soft: #eee8f6; --hover-surface: #e7e0ef;
+  --ink: #251a2e; --muted: #655b70; --line: #ded8e5; --field-line: #897d95;
+  --purple: #7134a2; --link: #673095; --focus: #7134a2;
+  --orange: #f49a37; --orange-hover: #e68a27;
+  --accent: var(--orange); --accent-hover: var(--orange-hover); --on-accent: #251a2e; --accent-edge: #b46b1b;
+  --disabled-bg: #eeeaf1; --disabled-ink: #736a7c; --disabled-line: #d3ccd9;
+  --success-bg: #edf6ef; --success-ink: #245d39; --success-line: #418359;
+  --warning-bg: #fff5d8; --warning-ink: #644b05; --warning-line: #927017;
+  --error-bg: #fcedf0; --error-ink: #922340; --error-line: #bd4e6a;
+  --radius: .75rem; --shadow: 0 2px 12px #251a2e08;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 16px; line-height: 1.5; color: var(--ink); background: var(--page);
 }
-:root {
-  --orange: #ff8a00; --orange-hover: #ff9d2e;
-  --purple: #a000ff; --purple-hover: #8700dc;
-  --ink: #f4eef8; --muted: #c1b3ce; --line: #574662;
-  --surface: #241c2d; --surface-raised: #30253a; --field: #17121e;
-  --link: #d8a9ff; --focus: #ffb64f; --field-line: #887296;
-  --disabled-bg: #302838; --disabled-ink: #b8a9c5; --disabled-line: #65546f;
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #18131f; --surface: #25202e; --surface-raised: #302938;
+    --field: #201a28; --soft: #332740; --hover-surface: #3e324c;
+    --ink: #f6f0fa; --muted: #bfb4ca; --line: #494050; --field-line: #887b96;
+    --purple: #cba3ed; --link: #d2acf2; --focus: #deb9ff;
+    --orange: #ff9f41; --orange-hover: #ffb467; --accent-edge: #ff9f41;
+    --disabled-bg: #302a36; --disabled-ink: #a79bac; --disabled-line: #554b5e;
+    --success-bg: #1d3228; --success-ink: #adddc0; --success-line: #70ae8a;
+    --warning-bg: #352e1b; --warning-ink: #eed793; --warning-line: #b49c57;
+    --error-bg: #3b2330; --error-ink: #f4b3c4; --error-line: #cf7d94;
+    --shadow: none;
+  }
 }
-:root { font-family: "Segoe UI", system-ui, sans-serif; color-scheme: dark; color: var(--ink); background: var(--page); line-height: 1.55; }
 * { box-sizing: border-box; }
-html { scroll-padding-block: 1rem; }
-body { margin: 0; }
+body { margin: 0; background: var(--page); }
 [hidden] { display: none !important; }
-main { max-width: 74rem; margin: auto; padding: 0 1.25rem 3rem; }
+html { scroll-padding-block: 1rem; }
+main, .header-inner { width: 100%; max-width: 72rem; margin-inline: auto; padding-inline: clamp(1rem, 3vw, 2rem); }
+main { padding-bottom: 3rem; }
+section, article, aside, div { min-width: 0; }
+h1, h2, h3, p, label, summary { overflow-wrap: anywhere; }
+h1 { font-size: clamp(1.65rem, 3vw, 2.2rem); line-height: 1.2; letter-spacing: -.035em; margin: 0 0 .65rem; font-weight: 700; }
+h2 { font-size: 1.15rem; line-height: 1.35; margin: 0 0 .65rem; letter-spacing: -.015em; }
+h3 { font-size: 1rem; margin: .5rem 0; }
+p { margin: .6rem 0; }
+p:empty, .callout:empty, .notice:empty, .field-error:empty { display: none; }
 a { color: var(--link); text-underline-offset: .2em; overflow-wrap: anywhere; }
-:is(button,input,select,a,summary,[tabindex]) { scroll-margin-block: 1rem; touch-action: manipulation; }
-:is(button,input,select,a,summary,[tabindex]):focus-visible, [tabindex="-1"]:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
-.skip { position: absolute; top: -8rem; left: 1rem; z-index: 2; padding: .75rem; background: var(--surface); }
+:is(button,a,input,select,textarea,summary,[tabindex]) { scroll-margin-block: 1rem; touch-action: manipulation; }
+:is(button,a,input,select,textarea,summary,[tabindex]):focus-visible, [tabindex="-1"]:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
+.skip { position: absolute; top: -8rem; left: 1rem; z-index: 10; padding: .75rem; background: var(--surface); }
 .skip:focus { top: .5rem; }
-.site-header { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1.5rem; border-bottom: 1px solid var(--line); padding: 1rem 0; }
-.site-header > a, .task-nav a { display: inline-flex; align-items: center; padding: .5rem .25rem; min-height: 2.75rem; }
-.brand { margin-right: auto; text-decoration: none; font-weight: 750; }
-.brand span { margin-left: .5rem; font-weight: 400; }
-.context { font-size: .9rem; }
-.task-nav { display: flex; flex-wrap: wrap; gap: .25rem 1.2rem; margin: .65rem 0 1.5rem; }
-.task-nav a { text-decoration: none; border-bottom: 2px solid transparent; }
-.task-nav a[aria-current="page"] { border-bottom-color: var(--link); font-weight: 700; }
-h1, h2, h3, p { overflow-wrap: anywhere; }
-h1 { font-size: clamp(1.6rem,4vw,2rem); line-height: 1.25; margin: 0 0 1rem; }
-h2 { font-size: 1.2rem; margin: 0 0 .75rem; line-height: 1.35; }
-h3 { font-size: 1.05rem; margin: .5rem 0; }
-p { margin: .65rem 0; }
-p:empty { display: none; }
-section, article, div, aside { min-width: 0; }
-section[data-view] { padding-top: .35rem; }
-.heading-line { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .5rem 1.5rem; }
-.heading-line > h1, .heading-line > h2 { margin-bottom: .5rem; }
-.hint, .muted, footer { font-size: .9rem; color: var(--muted); }
-.status, .notice, .context { white-space: pre-wrap; overflow-wrap: anywhere; }
-.notice:not(:empty) { border-left: 3px solid var(--accent); padding: .6rem .85rem; background: var(--soft); margin: 1rem 0; }
-.notice:empty { display: none; }
-.pending-context, .action-review { border: 2px solid var(--accent); border-radius: .5rem; background: var(--soft); padding: 1rem; margin: 1rem 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.action-review pre { margin-top: .5rem; }
-button { background: var(--accent); color: var(--on-accent); border: 1px solid var(--accent-edge); padding: .65rem 1rem; border-radius: .35rem; cursor: pointer; min-height: 2.75rem; font: inherit; line-height: 1.4; overflow-wrap: anywhere; max-width: 100%; margin: .4rem .4rem .4rem 0; }
-button.secondary { background: var(--secondary-bg, transparent); color: var(--secondary-ink, var(--link)); border-color: var(--purple); }
-button:hover:enabled { background: var(--accent-hover); color: var(--on-accent); }
-button:disabled { cursor: not-allowed; opacity: 1; background: var(--disabled-bg); color: var(--disabled-ink); border-color: var(--disabled-line); }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
-.actions button { margin-right: 0; }
-label { display: block; font-weight: 600; margin: 1rem 0 .35rem; overflow-wrap: anywhere; }
-input:not([type="checkbox"]):not([type="radio"]) { display: block; width: 100%; min-width: 0; max-width: 100%; padding: .65rem; border: 1px solid var(--field-line); border-radius: .3rem; background: var(--surface); color: var(--ink); font: inherit; }
-input[type="file"] { padding: .5rem; }
-input[type="checkbox"], input[type="radio"] { width: 1.15rem; height: 1.15rem; flex: 0 0 auto; margin: .2rem 0 0; accent-color: var(--accent); }
-.check { display: flex; align-items: flex-start; gap: .65rem; font-weight: 400; min-height: 2.75rem; }
-summary { cursor: pointer; font-weight: 600; min-height: 2.75rem; padding: .65rem .1rem; overflow-wrap: anywhere; }
-details { margin: .65rem 0; }
-pre { font: inherit; font-size: .9rem; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.work-list { display: grid; gap: 1rem; margin: 1.25rem 0; }
-.work-card { border: 1px solid var(--line); border-radius: .55rem; background: var(--surface); padding: 1rem 1.2rem; overflow-wrap: anywhere; }
-.work-card h3 { margin-top: 0; }
-.work-card .status { margin: .5rem 0; }
-.work-group { margin: 1.5rem 0; }
-.work-group > h2 { margin-bottom: .8rem; }
-.work-group .work-card + .work-card { margin-top: .75rem; }
-.case-lookup { border-top: 1px solid var(--line); margin: 1.5rem 0; padding-top: .5rem; }
-.inline-field { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
-.inline-field input { width: 12rem; flex: 0 1 12rem; }
-.inline-field button { margin: 0; }
-.case-header { margin: 1rem 0; }
-.eyebrow { color: var(--muted); font-size: .9rem; font-weight: 650; }
-#case-title { font-size: clamp(1.3rem,3vw,1.7rem); margin: .4rem 0; }
-.case-question { font-size: 1.05rem; font-weight: 600; }
-.timing-line { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem 1rem; }
-.timing-line > p { margin: .35rem 0; }
-.timing-line button { flex: 0 1 auto; }
-.return-note:not(:empty) { padding: .6rem .85rem; border-left: 3px solid #875600; background: #3c2a12; color: #ffe0a3; }
-.current-duty { border-left: 3px solid var(--accent); padding: .6rem 1rem; background: var(--soft); margin: 1rem 0 1.5rem; }
-.current-duty h2 { font-size: 1rem; margin: 0; }
-.current-duty p { margin: .35rem 0; }
-.case-layout { display: grid; grid-template-columns: minmax(0,1.25fr) minmax(0,1fr); align-items: start; gap: 1.5rem; }
-.task-panel { background: var(--surface); border: 1px solid var(--line); border-radius: .6rem; padding: 1rem 1.2rem; margin: 0 0 1rem; }
-details.task-panel > summary { font-size: 1.1rem; padding-block: .3rem; }
-details.task-panel[open] > summary { margin-bottom: .65rem; }
-#metadata { margin-bottom: .8rem; }
-.content-link { display: inline-flex; align-items: center; min-height: 2.75rem; font-weight: 600; }
-.evidence-details { border-top: 1px solid var(--line); padding-top: .4rem; }
-.choice-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .65rem; margin: .75rem 0; }
-.choice-actions button { margin: 0; }
-.vote-stage { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: .75rem; }
-.support-link { margin-top: 1rem; }
-.follow-up-panel { border-top: 1px solid var(--line); padding: 1.2rem 0 .5rem; margin-top: 1.5rem; }
-.optional-panel { border-top: 1px solid var(--line); padding-top: .4rem; margin-top: 1.2rem; }
-.recovery-layout, .source-layout { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; gap: 1.5rem; margin-top: 1.5rem; }
-.verification-panel { border-top: 1px solid var(--line); padding-top: 1.2rem; margin-top: 1rem; }
-footer { border-top: 1px solid var(--line); margin-top: 2.5rem; padding-top: 1rem; }
-@media (max-width: 56rem) { .case-layout { grid-template-columns: minmax(0,1fr); gap: .5rem; } }
-@media (max-width: 48rem) { .source-layout, .recovery-layout { grid-template-columns: minmax(0,1fr); gap: .5rem; } }
-@media (max-width: 30rem) { main { padding: 0 .9rem 2rem; } .site-header { gap: .4rem 1rem; } #moderator-context { order: 3; width: 100%; } .actions > button, .choice-actions button, .inline-field > * { width: 100%; text-align: center; } .inline-field input { flex: 1 1 100%; text-align: left; } .choice-actions { grid-template-columns: minmax(0,1fr); } .task-panel, .work-card { padding: 1rem; } .timing-line { align-items: stretch; } }
-@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-
-#wallet-picker { display: block; width: 100%; max-width: 32rem; min-width: 0; min-height: 2.75rem; box-sizing: border-box; font: inherit; line-height: 1.4; margin: .4rem 0; padding: .6rem; border: 1px solid var(--field-line); border-radius: .3rem; background: var(--surface); color: var(--ink); }
-
-#unfinished-request { padding: clamp(.5rem, 2vw, 1rem); white-space: normal; }
-#resume-request { white-space: normal; margin-inline: 0; padding-inline: .5rem; }
-
-#change-editor { min-width: 0; margin: .75rem 0; padding: .4rem; border: 1px solid var(--field-line); border-radius: .3rem; }
-#change-editor legend { max-width: 100%; overflow-wrap: anywhere; padding: 0 .25rem; }
-#change-editor .check span { min-width: 0; overflow-wrap: anywhere; }
-
-#change-editor button { padding: .4rem .3rem; }
-
-.version-settings { min-width: 0; max-width: 100%; flex-basis: 100%; overflow-wrap: anywhere; }
-.version-settings select { min-width: 0; width: 100%; max-width: 100%; }
-
-/* Interface identity stays consistent through the existing task views. */
-.site-header { background: var(--header); color: var(--on-header); border: 0; box-shadow: inset 0 -4px 0 var(--header-mark); }
-.site-header a { color: inherit; }
-.brand { font-size: 1.15rem; letter-spacing: -.02em; flex-wrap: wrap; gap: 0 .3em; overflow-wrap: normal; }
-.brand span { font-weight: 700; margin-left: 0; color: var(--brand-ink, inherit); }
-#boot:not(:empty) { margin: 0; padding: .6rem 1.25rem; color: var(--muted); background: var(--surface); border-bottom: 1px solid var(--line); }
-.site-header :is(a,button,input,select):focus-visible { outline-color: var(--on-header); }
-button.secondary:hover:enabled, .route-choice button:hover:enabled { background: var(--purple-hover); color: #ffffff; border-color: var(--purple-hover); }
-
-.site-header { padding: 1.1rem 1.25rem; border-radius: 0 0 .85rem .85rem; }
-
-main, .header-inner { width: 100%; max-width: 46rem; margin-inline: auto; }
-main { padding: 0 1rem 3rem; }
-.site-header { box-shadow: inset 0 -3px 0 var(--header-mark); }
-.task-nav { gap: .35rem; padding-block: .45rem; }
-.task-nav a { padding: .55rem .8rem; border-radius: .5rem; border: 1px solid transparent; }
-.task-nav a[aria-current="page"] { background: var(--soft); border-color: var(--link); color: var(--link); }
-.editor-layout, .review-layout, .case-layout, .source-layout, .recovery-layout, .source-grid { grid-template-columns: minmax(0,1fr); gap: 1.35rem; }
-.step-card, .task-panel, .work-card, .request-card, #results > .listing-card, .query, .verification-panel { background: var(--surface); border: 1px solid var(--line); border-radius: .8rem; padding: 1.25rem; margin-block: 1.25rem; min-width: 0; }
-.step-card[data-ready="false"] { background: var(--field); border-style: dashed; }
-.current-duty { background: var(--soft); border: 1px solid var(--line); border-left: 5px solid var(--accent); border-radius: .65rem; padding: 1rem 1.25rem; margin-block: 1.5rem; }
-.current-duty h2 { font-size: .85rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-.current-duty #next-step { font-size: 1.1rem; font-weight: 650; margin-bottom: 0; }
-.card-heading, .field-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .4rem .85rem; }
-.card-heading h3, .field-heading label { margin: 0; }
+.hint, .muted, .meta, .attributes, .context, .cta-help, footer { color: var(--muted); font-size: .875rem; }
+.status, .context, .notice, [id$="feedback"] { white-space: pre-wrap; }
+:where(pre,.long-value,.context,.meta,.attributes,.badge,.status) { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+pre { font: .85rem/1.6 ui-monospace, Consolas, monospace; white-space: pre-wrap; max-width: 100%; padding: .8rem; background: var(--field); border: 1px solid var(--line); border-radius: .4rem; }
+::selection { background: var(--soft); color: var(--ink); }
+footer { border-top: 1px solid var(--line); margin-top: 2rem; padding-top: 1rem; }
+.site-header, .header-inner { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem 1.25rem; }
+.site-header { min-height: 4.75rem; padding-block: .85rem; border-bottom: 1px solid var(--line); }
+.site-header a { min-height: 2.75rem; display: inline-flex; align-items: center; }
+.brand { margin-right: auto; text-decoration: none; color: var(--ink); font-size: 1.25rem; font-weight: 750; letter-spacing: -.04em; white-space: nowrap; gap: .3em; }
+.brand::before { content: ""; width: .65rem; height: .65rem; border-radius: .15rem; background: var(--orange); transform: rotate(30deg); margin-right: .35rem; }
+.brand span { color: var(--purple); }
+.site-header p, #source-summary { margin: 0; font-size: .8rem; color: var(--muted); }
+.task-nav { display: flex; align-items: start; flex-wrap: wrap; gap: .25rem; margin: .6rem 0 1.6rem; }
+.task-nav a, .account-menu a, .account-menu > summary { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding: .55rem .8rem; border-radius: .5rem; text-decoration: none; color: var(--muted); font-size: .9rem; }
+.task-nav a:hover, .account-menu a:hover { background: var(--surface-raised); color: var(--ink); }
+.task-nav a[aria-current="page"], .account-menu a[aria-current="page"], .account-menu:has([aria-current="page"]) > summary { background: var(--soft); color: var(--link); font-weight: 650; }
+.account-menu { position: relative; margin: 0 0 0 auto; }
+.account-menu > summary { display: list-item; list-style-position: inside; }
+.account-menu .menu-items { position: absolute; right: 0; top: 100%; z-index: 5; width: min(18rem, 85vw); padding: .5rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: 0 8px 24px #0002; }
+.account-menu .menu-items a { display: flex; justify-content: start; }
+.heading-line, .card-heading, .field-heading, .result-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .4rem 1rem; }
 .field-heading { margin-top: 1rem; }
-.inline-tools { display: inline-flex; flex-wrap: wrap; gap: .25rem; }
-.badge { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: .2rem .6rem; color: var(--muted); background: var(--surface-raised); font-size: .8rem; font-weight: 650; }
-.card-summary { font-weight: 550; }
-.meta, .attributes, .hint { color: var(--muted); font-size: .9rem; }
-button, button.secondary, .route-choice button { background: var(--surface-raised); color: var(--ink); border: 1px solid var(--line); box-shadow: none; }
-button.secondary:hover:enabled, button:not(.primary):not([data-primary="true"]):hover:enabled { background: #44334f; color: var(--ink); border-color: var(--field-line); }
-button.primary, button[data-primary="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent-edge); font-weight: 700; }
-button.primary:hover:enabled, button[data-primary="true"]:hover:enabled { background: var(--accent-hover); color: var(--on-accent); }
-button.utility, button.utility:hover:enabled { background: transparent; color: var(--link); border-color: transparent; border-radius: 999px; font-size: .85rem; padding: .35rem .55rem; margin: 0; min-height: 2.75rem; }
-button.utility:hover:enabled { background: var(--soft); text-decoration: underline; }
-button:disabled, button.primary:disabled, button[data-primary="true"]:disabled { background: var(--disabled-bg); color: var(--disabled-ink); border-color: var(--disabled-line); cursor: not-allowed; }
-button.utility:disabled { background: transparent; border-color: transparent; color: var(--muted); }
-.receipt-drawer { border: 1px solid var(--line); border-radius: .65rem; padding: .25rem .85rem; margin-block: 1rem; background: var(--field); }
-.receipt-drawer[open] { padding-bottom: .85rem; }
-details > summary { color: var(--link); }
-.callout { border: 1px solid var(--line); border-left-width: 4px; border-radius: .5rem; padding: .75rem 1rem; }
-.callout.info { background: var(--soft); border-color: var(--link); }
-.callout.success { background: #183326; border-color: #62b684; color: #c2efd3; }
-.callout.warning { background: #3c2a12; border-color: #e6a744; color: #ffe0a3; font-weight: 600; }
-.callout.error, [role="alert"]:not(:empty) { background: #3e2029; border-color: #ed8598; color: #ffd5de; }
-.callout.warning[role="alert"] { background: #3c2a12; border-color: #e6a744; color: #ffe0a3; }
-.cta-help { font-size: .9rem; color: var(--muted); margin-top: .35rem; }
-:where(p,pre,.long-value,.context,.meta,.attributes,.badge) { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-pre { white-space: pre-wrap; max-width: 100%; padding: .75rem; background: var(--field); border-radius: .4rem; }
-[aria-busy="true"] { cursor: progress; }
-main[aria-busy="true"] { box-shadow: inset 0 3px 0 var(--accent); }
-[aria-busy="true"] button:disabled { cursor: progress; }
-:is(button,a,input,select,textarea,summary,[tabindex]):focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
-#search-prerequisite, #summary { padding: .75rem 1rem; border-radius: .5rem; background: var(--soft); }
-@media (max-width: 639px) {
-  main { padding-inline: .85rem; }
-  .step-card, .task-panel, .work-card, .request-card, #results > .listing-card { padding: 1rem; }
-  .actions, .row-actions, .query-line { display: flex; flex-direction: column; align-items: stretch; }
-  .actions > *, .row-actions > *, .query-line > * { width: 100%; margin-inline: 0; }
-  .field-heading, .card-heading { align-items: flex-start; }
-  .task-nav a { flex: 1 1 auto; justify-content: center; }
-}
-
-#query:has(#category-query[open]) #search { background: var(--surface-raised); color: var(--ink); border-color: var(--line); font-weight: 400; }
-.callout:empty { display: none; }
-
-.account-menu { margin: 0; position: relative; }
-.account-menu summary { padding: .55rem .8rem; border-radius: .5rem; }
-.account-menu[open] { padding: 0 .5rem .5rem; background: var(--surface); border: 1px solid var(--line); border-radius: .5rem; }
-.account-menu a { display: flex; }
-.account-menu:has([aria-current="page"]) summary { background: var(--soft); color: var(--link); font-weight: 700; }
-.duty-layout { display: grid; grid-template-columns: minmax(0,1fr) minmax(12rem,1fr); gap: 1rem; align-items: start; }
-.current-duty .vote-stage, .current-duty .follow-up-panel { padding: 0; margin: 0; border: 0; background: transparent; }
-.current-duty .vote-stage h3 { font-size: 1rem; }
-.listing-card > summary { display: block; padding: .25rem; }
-.listing-card > summary h3 { display: inline; font-size: 1.15rem; }
-.listing-card[open] { border-color: var(--accent-edge); }
-.listing-card summary[aria-disabled="true"] { cursor: progress; }
-@media (max-width: 639px) { .duty-layout { grid-template-columns: minmax(0,1fr); } }
-
-/* Typography and surfaces share the same hierarchy across all three journeys. */
-h1, .brand { font-family: Georgia, "Times New Roman", serif; font-weight: 400; letter-spacing: -.035em; }
-h1 { font-size: clamp(2rem, 5vw, 3rem); line-height: 1.12; margin-block: 1.5rem 1rem; }
-h2 { letter-spacing: -.02em; }
-.site-header { padding: 1.1rem 1.25rem; border-radius: 0 0 .8rem .8rem; }
-.brand { font-size: 1.65rem; }
-.brand span { font-weight: 400; }
-.step-card, .task-panel, .work-card, .request-card, #results > .listing-card { border-top: 2px solid var(--header-mark); }
-.current-duty { border-color: var(--accent-edge); }
-input, textarea, select { caret-color: var(--orange); }
+.field-heading label, .card-heading h3 { margin: 0; }
+.inline-tools { display: inline-flex; gap: .25rem; flex-wrap: wrap; }
+button, .button, .open-content { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 2.75rem; max-width: 100%; padding: .6rem 1rem; border: 1px solid var(--field-line); border-radius: .5rem; font: 600 .9rem/1.4 "Segoe UI", system-ui, sans-serif; background: var(--surface); color: var(--link); cursor: pointer; text-decoration: none; overflow-wrap: anywhere; }
+button:hover:enabled, .button:hover { background: var(--hover-surface); }
+button.primary, button[data-primary="true"], .button.primary, .open-content { background: var(--accent); border-color: var(--accent-edge); color: var(--on-accent); }
+button.primary:hover:enabled, button[data-primary="true"]:hover:enabled, .button.primary:hover, .open-content:hover { background: var(--accent-hover); color: var(--on-accent); }
+button.utility { background: transparent; border-color: transparent; padding: .4rem .55rem; font-size: .85rem; }
+button.utility:hover:enabled { background: var(--soft); }
+button:disabled, button[aria-disabled="true"], button.primary:disabled, button[data-primary="true"]:disabled { background: var(--disabled-bg); color: var(--disabled-ink); border-color: var(--disabled-line); cursor: not-allowed; }
+button.utility:disabled { background: transparent; border-color: transparent; }
+.actions, .row-actions, .navigation, .route-choice { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: .8rem 0; }
+.route-choice { border-bottom: 1px solid var(--line); padding-bottom: .75rem; }
+.route-choice button { flex: 1 1 0; border-color: transparent; background: transparent; }
+.route-choice button[aria-pressed="true"] { color: var(--link); background: var(--soft); border-color: var(--line); }
+label { display: block; font-size: .9rem; font-weight: 600; margin: 1rem 0 .35rem; }
+input:not([type="checkbox"]):not([type="radio"]), textarea, select { display: block; width: 100%; min-width: 0; max-width: 100%; min-height: 2.75rem; padding: .65rem .75rem; border: 1px solid var(--field-line); border-radius: .45rem; background: var(--field); color: var(--ink); font: inherit; }
+textarea { resize: vertical; }
+input[type="file"] { padding: .5rem; font-size: .875rem; }
+::file-selector-button { font: inherit; background: var(--surface-raised); color: var(--ink); border: 1px solid var(--field-line); border-radius: .3rem; padding: .35rem .6rem; margin-right: .6rem; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
-::selection { background: #ffd08a; color: #18121f; }
+input, textarea, select { caret-color: var(--link); }
+input[type="checkbox"], input[type="radio"] { width: 1.15rem; height: 1.15rem; flex: 0 0 auto; margin: .15rem 0 0; accent-color: var(--purple); }
+.check, label:has(input[type="checkbox"]) { display: flex; align-items: flex-start; gap: .65rem; font-weight: 400; min-height: 2.75rem; }
+fieldset { min-width: 0; margin: 1rem 0; padding: .85rem; border: 1px solid var(--line); border-radius: .5rem; }
+legend { max-width: 100%; overflow-wrap: anywhere; padding-inline: .3rem; }
+summary { cursor: pointer; min-height: 2.75rem; padding: .65rem 0; font-size: .9rem; font-weight: 600; color: var(--link); }
+details { margin: .6rem 0; }
+.step-card, .task-panel, .work-card, .request-card, .listing-card, .verification-panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: clamp(1rem, 2.5vw, 1.5rem); box-shadow: var(--shadow); min-width: 0; margin: 1rem 0; }
+.step-card[data-ready="false"] { background: var(--page); }
+.step-card > :first-child, .task-panel > :first-child, .work-card > :first-child { margin-top: 0; }
+.task-panel > summary { font-size: 1rem; }
+.editor-layout, .review-layout, .case-layout, .source-layout, .recovery-layout, .source-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1.25rem; align-items: start; }
+.current-duty { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--purple); border-radius: var(--radius); padding: 1.25rem; margin: 1rem 0; }
+.current-duty > h2 { font-size: .8rem; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.current-duty #next-step { font-size: 1.05rem; font-weight: 600; }
+.duty-layout { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 1.25rem; }
+.current-duty .vote-stage, .current-duty .follow-up-panel, .current-duty .optional-panel { margin: 0; padding: 0; border: 0; }
+.badge { display: inline-block; background: var(--surface-raised); color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: .2rem .6rem; font-size: .75rem; font-weight: 600; }
+.callout, .notice:not(:empty), .pending-context, .action-review, .wallet-banner { background: var(--soft); border: 1px solid var(--line); border-left: 3px solid var(--purple); border-radius: .5rem; padding: .8rem 1rem; margin: .8rem 0; }
+.callout.info { background: var(--soft); }
+.callout.success { background: var(--success-bg); color: var(--success-ink); border-color: var(--success-line); }
+.callout.warning, .return-note:not(:empty) { background: var(--warning-bg); color: var(--warning-ink); border: 1px solid var(--warning-line); border-left-width: 3px; border-radius: .5rem; padding: .8rem 1rem; }
+.callout.error, [role="alert"]:not(:empty), .field-error { color: var(--error-ink); }
+.callout.error { background: var(--error-bg); border-color: var(--error-line); }
+.callout.warning[role="alert"] { color: var(--warning-ink); }
+[aria-invalid="true"] { border-color: var(--error-line) !important; }
+.field-error { border-left: 3px solid var(--error-line); padding-left: .65rem; font-size: .875rem; }
+.receipt-drawer, .evidence-details, .optional-panel { border-top: 1px solid var(--line); padding-top: .35rem; margin-top: 1rem; }
+[aria-busy="true"], [aria-busy="true"] button:disabled { cursor: progress; }
+#boot:not(:empty) { padding: .7rem 1rem; background: var(--surface); color: var(--muted); font-size: .875rem; }
+.empty-state { max-width: 48rem; padding: 1.5rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.empty-state p { max-width: 48ch; }
+.version-settings { flex-basis: 100%; min-width: 0; }
+@media (max-width: 760px) {
+  .editor-layout, .review-layout, .case-layout, .source-layout, .recovery-layout, .source-grid, .duty-layout { grid-template-columns: minmax(0,1fr); gap: .5rem; }
+  .site-header { gap: .25rem .65rem; }
+  .site-header .context, #publisher-context, #source-summary { flex-basis: 100%; order: 2; }
+  .task-nav { margin-bottom: 1.2rem; gap: .15rem; }
+  .task-nav a, .account-menu a, .account-menu > summary { padding-inline: .55rem; font-size: .85rem; }
+}
+@media (max-width: 400px) { .actions > button, .row-actions > *, .navigation > * { flex: 1 1 auto; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; } }
+@media (forced-colors: active) {
+  .brand::before { background: Highlight; }
+  button, .button, .open-content, .badge, .callout, .current-duty { border: 1px solid ButtonText; }
+  .task-nav a[aria-current="page"] { outline: 2px solid Highlight; }
+  :is(button,a,input,select,textarea,summary):focus-visible { outline-color: Highlight; }
+  button:disabled { color: GrayText; border-color: GrayText; }
+}
+.work-list { display: grid; gap: .8rem; margin: 1rem 0; }
+.work-card { margin: 0; }
+.work-group { margin: 1rem 0; }
+.work-group .work-card + .work-card { margin-top: .75rem; }
+.case-lookup { border-top: 1px solid var(--line); padding-top: .5rem; margin-top: 1.5rem; }
+.inline-field, .timing-line { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.inline-field input { width: 12rem; flex: 0 1 12rem; }
+.eyebrow { color: var(--muted); font-size: .85rem; font-weight: 600; }
+.case-question { font-weight: 600; }
+.case-header { margin-block: 1rem; }
+.content-link { display: inline-flex; align-items: center; min-height: 2.75rem; font-weight: 600; }
+.choice-actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-block: .8rem; }
+.vote-stage, .follow-up-panel { padding-top: .75rem; margin-top: 1rem; }
+#operator-route { display: block; margin-block: .75rem; font-size: .875rem; }
+#unfinished-request, #action-review { white-space: pre-wrap; overflow-wrap: anywhere; }
+#work-setup .button { margin: .5rem 0; }
+#change-editor .check span { min-width: 0; }
+@media (min-width: 960px) { .work-list { grid-template-columns: repeat(2, minmax(0,1fr)); } .work-group { grid-column: 1 / -1; } }
 </style>
 </head>
 <body>
   <p id="boot" role="status">Starting Swarm Review…</p><button id="boot-retry" type="button" hidden>Reload</button><main id="app" inert aria-busy="true"><a id="moderator-skip" class="skip" href="#work-heading">Skip to current task</a>
-<header class="site-header"><a class="brand" href="#my-work-section" data-view-link="work">Swarm <span>Review</span></a><p id="moderator-context" class="context">Choose a source and connect your account.</p></header>
-<nav class="task-nav" aria-label="Review tasks"><a href="#my-work-section" data-view-link="work">My work</a><a href="#browse-section" data-view-link="browse">Browse cases</a><a href="#case-review" data-view-link="case">Selected case</a><details id="account-menu" class="account-menu"><summary>Account</summary><a href="#source-section" data-view-link="source">Wallet &amp; source</a><a href="#stake-section" data-view-link="stake">Stake</a><a href="#vote-storage" data-view-link="recovery">Recovery</a><a href="#records-section" data-view-link="records">Transaction history</a></details></nav>
+<header class="site-header"><a class="brand" href="#my-work-section" data-view-link="work">Swarm <span>Review</span></a><details id="account-menu" class="account-menu"><summary>Account</summary><div class="menu-items"><a href="#source-section" data-view-link="source">Wallet &amp; source</a><a href="#stake-section" data-view-link="stake">Stake</a><a href="#vote-storage" data-view-link="recovery">Recovery</a><a href="#records-section" data-view-link="records">Transaction history</a><a href="#operator-section" data-view-link="operator">Advanced case operations</a></div></details><p id="moderator-context" class="context">Account not connected</p></header>
+<nav class="task-nav" aria-label="Review tasks"><a href="#my-work-section" data-view-link="work">My work</a><a href="#browse-section" data-view-link="browse">Browse cases</a><a href="#case-review" data-view-link="case">Selected case</a></nav>
 <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
 <p id="activity" class="hint" role="status" aria-live="polite"></p>
 <aside id="unfinished-request" class="pending-context" hidden><p id="unfinished-request-text" class="status"></p><button id="resume-request" type="button">Check transaction</button></aside>
@@ -233,11 +180,11 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 <section id="my-work-section" data-view="work" aria-labelledby="work-heading">
   <div class="heading-line"><h1 id="work-heading" tabindex="-1">My work</h1><a href="#browse-section" data-view-link="browse">Browse new cases</a></div>
   <p id="notice-work" class="notice" role="status" aria-live="polite"></p>
-  <p id="work-setup">Start in <a href="#source-section" data-view-link="source">Source &amp; wallet</a>. You can inspect recovery without connecting.</p>
-  <p class="hint">Known cases from this account's saved votes and transaction history. Unlock recovery to include private saved work.</p>
+  <div id="work-setup" class="empty-state"><h2>Your votes, deadlines and rewards</h2><p>Connect your account to see work that needs your attention.</p><a class="button primary" href="#source-section" data-view-link="source">Set up my account</a><p class="hint">Returning with a saved vote? <a href="#vote-storage" data-view-link="recovery">Open recovery</a>.</p></div>
+  <div id="work-connected">
   <div class="actions"><button id="my-work" type="button">Refresh my work</button><button id="more-work" class="secondary" type="button">Check next 10 saved cases</button></div>
   <p id="work-note" class="status">Connect your account to check known work.</p><div id="work-list" class="work-list"></div>
-  <details><summary>Missing a vote?</summary><p>This list does not scan every vote on the chain. A missing row does not prove that you have no obligation. <a href="#vote-storage" data-view-link="recovery">Unlock or import recovery</a>, or inspect your wallet activity.</p></details>
+  <details><summary>Missing a vote?</summary><p>My work uses this account’s saved votes and transaction history. It does not scan every vote on the chain. A missing row does not prove that you have no obligation. <a href="#vote-storage" data-view-link="recovery">Unlock or import recovery</a>, or inspect your wallet activity.</p></details></div>
 </section>
 
 <section id="browse-section" data-view="browse" hidden aria-labelledby="browse-heading">
@@ -249,12 +196,13 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
   <div class="case-lookup"><label for="case-id">Open a known case ID</label><div class="inline-field"><input id="case-id" inputmode="numeric" autocomplete="off"><button id="read-case" type="button">Read selected case</button></div></div>
 </section>
 
+<aside id="stale-case" class="callout warning" hidden><p id="stale-case-note">The displayed case evidence is historical. Refresh it before reviewing or acting; saved choices and acknowledgements are retained.</p><button id="refresh-stale-case" type="button" data-primary="true">Refresh current case</button></aside>
 <section id="case-review" data-view="case" hidden aria-labelledby="case-title">
   <div class="heading-line"><h1 id="case-title" tabindex="-1">Selected case</h1><a href="#my-work-section" data-view-link="work">Back to my work</a></div>
   <p id="notice-case" class="notice" role="status" aria-live="polite"></p><p id="case-note" class="status"></p>
 <section id="case-send-status" class="callout info" hidden><p id="case-send-summary" role="status" aria-live="polite"></p><div class="actions"><button id="case-check-receipt" type="button" class="secondary">Check transaction</button><button id="receipt-return-case" type="button" hidden class="utility">Refresh transaction case</button></div></section>  <div id="case-empty"><p>Open a case from <a href="#my-work-section" data-view-link="work">My work</a> or <a href="#browse-section" data-view-link="browse">Browse cases</a>.</p><button id="resume-case" type="button" hidden>Refresh this case</button></div>
   <div id="case-content" hidden>
-    <div class="case-header"><p id="case-state" class="eyebrow"></p><p id="case-question" class="case-question"></p><div class="timing-line"><p id="case-timing" class="status"></p><button id="refresh-vote-time" class="secondary utility" type="button">Refresh case evidence</button></div><p id="eligibility-timing" class="hint" hidden></p><div id="draw-guidance" hidden><p id="draw-phase-note" class="status" role="status" aria-live="polite"></p><a id="draw-progress-link" href="#progress-heading" hidden>Go to Draw outcome</a></div><p id="evidence-age" class="hint"></p><p id="return-note" class="return-note" role="status" aria-live="polite"></p></div>
+    <div class="case-header"><p id="case-state" class="eyebrow"></p><p id="case-question" class="case-question"></p><div class="timing-line"><p id="case-timing" class="status"></p><button id="refresh-vote-time" class="secondary utility" type="button">Refresh case evidence</button></div><p id="eligibility-timing" class="hint" hidden></p><p id="evidence-age" class="hint"></p><p id="return-note" class="return-note" role="status" aria-live="polite"></p></div>
             <section id="removal-review" class="task-panel" hidden aria-labelledby="removal-heading">
           <div class="card-heading"><h2 id="removal-heading">Removal target and current listings</h2><button id="refresh-removal-status" class="secondary utility" type="button">Refresh listing status</button></div>
           <p id="removal-origin" class="long-value"></p><p id="removal-decision"></p>
@@ -264,12 +212,12 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
           <p id="removal-note" class="status" role="status" aria-live="polite"></p>
           <details><summary>Topic ownership at this read</summary><pre id="removal-topics"></pre><p class="hint">Current absence does not prove this removal deleted a topic. Other approvals can also change what is listed.</p></details>
         </section>
-<section class="current-duty" aria-labelledby="next-heading"><h2 id="next-heading">Next step</h2><div class="duty-layout"><div><p id="next-step">Open a case to see its current duty.</p><a id="unlock-saved-vote" href="#vote-storage" hidden>Unlock saved vote</a></div><div class="duty-actions"><div id="prepare-controls"><p class="hint">Saving a choice is private and local. Commitment is a separate transaction.</p><div class="choice-actions"><button id="draft-approve" type="button">Prepare approval vote</button><button id="draft-reject" type="button">Prepare rejection vote</button></div></div><div id="commit-controls" class="vote-stage"><h3>Commit the saved choice</h3><p id="commit-duty">After committing, return to reveal before the deadline, then settle the vote. Missing reveal can add frozen time.</p><p><a href="#vote-storage" data-view-link="recovery">Save and verify exact vote recovery</a></p><button id="commit-vote" type="button" aria-describedby="cta-help-commit-vote">Commit saved vote</button><p id="cta-help-commit-vote" class="cta-help" data-cta-help="commit-vote" hidden></p></div><div id="reveal-controls" class="vote-stage"><h3>Reveal the saved vote</h3><p id="reveal-result" class="status">Readiness has not been checked.</p><div class="actions"><button id="check-reveal" class="secondary utility" type="button">Check reveal readiness</button><button id="reveal-vote" type="button" aria-describedby="cta-help-reveal-vote">Reveal vote</button><p id="cta-help-reveal-vote" class="cta-help" data-cta-help="reveal-vote" hidden></p></div><details><summary>Reveal guard and source evidence</summary><p id="reveal-status" class="status">A readiness check requests no transaction. Revealing always repeats the full guard.</p></details></div><section id="settlement-controls" class="follow-up-panel" aria-labelledby="settlement-heading"><h2 id="settlement-heading">Complete your follow-up</h2><p id="settlement-summary" class="status"></p><div class="actions"><button id="claim" type="button" aria-describedby="cta-help-claim">Claim / settle vote</button><p id="cta-help-claim" class="cta-help" data-cta-help="claim" hidden></p><button id="refund" class="secondary" type="button" aria-describedby="cta-help-refund">Withdraw submission refund</button><p id="cta-help-refund" class="cta-help" data-cta-help="refund" hidden></p></div></section><section id="progress-controls" class="follow-up-panel" aria-labelledby="progress-heading"><div class="heading-line"><h2 id="progress-heading" tabindex="-1">Advance the case</h2><button id="refresh-action-time" class="secondary utility" type="button">Refresh case evidence</button></div><p class="hint">Anyone can advance this case. This is separate from your vote obligation.</p><p id="actions-note" class="status"></p><div class="actions"><button id="close-a" type="button" aria-describedby="cta-help-close-a">Close first committee</button><p id="cta-help-close-a" class="cta-help" hidden></p><button id="close-b" type="button" aria-describedby="cta-help-close-b">Close second committee</button><p id="cta-help-close-b" class="cta-help" hidden></p><button id="close-reveal" type="button" aria-describedby="cta-help-close-reveal">Close reveal and advance case</button><p id="cta-help-close-reveal" class="cta-help" hidden></p><button id="draw" type="button" aria-describedby="cta-help-draw">Draw outcome</button><p id="cta-help-draw" class="cta-help" hidden></p><button id="cache-outcome" class="secondary" type="button">Save original draw hash</button><button id="expire-outcome" type="button" aria-describedby="cta-help-expire-outcome">Complete expired draw</button><p id="cta-help-expire-outcome" class="cta-help" hidden></p><button id="finalize" type="button" aria-describedby="cta-help-finalize">Finalize outcome</button><p id="cta-help-finalize" class="cta-help" hidden></p></div><details><summary>Action availability at the last read</summary><pre id="action-status">Read a case first.</pre></details></section></div></div><div id="participation-links" hidden><a id="participation-stake" href="#stake-section" data-view-link="stake" hidden>Check Stake</a><a id="participation-browse" href="#browse-section" data-view-link="browse" hidden>Browse other cases</a></div></section>
+<section class="current-duty" aria-labelledby="next-heading"><h2 id="next-heading">What you can do now</h2><div class="duty-layout"><div><p id="next-step">Open a case to see its current duty.</p><a id="operator-route" href="#operator-section" data-view-link="operator" hidden>Operator action is needed to finish this review</a><a id="unlock-saved-vote" href="#vote-storage" hidden>Unlock saved vote</a></div><div class="duty-actions"><section id="challenge-section" class="optional-panel"><h3>Challenge this outcome</h3><p>A challenge records a public opposing vote. It creates a settlement duty and can add frozen time.</p><p id="challenge-limit">Bound challenges are unavailable for this deployment.</p><button id="challenge" type="button" disabled aria-describedby="cta-help-challenge">Challenge outcome</button><p id="cta-help-challenge" class="cta-help" hidden></p><p id="challenge-note" class="status"></p></section><div id="prepare-controls"><p class="hint">Choose your decision, save its recovery file, then submit it in your wallet.</p><div class="choice-actions"><button id="draft-approve" type="button">Approve this listing</button><button id="draft-reject" type="button">Reject this listing</button></div></div><div id="commit-controls" class="vote-stage"><h3>Submit your saved decision</h3><p id="commit-duty">You’ll need to return and reveal this vote. Missing the reveal can freeze your stake.</p><p><a href="#vote-storage" data-view-link="recovery">Save and verify exact vote recovery</a></p><div id="commit-backup-slot"></div><button id="commit-vote" type="button" aria-describedby="cta-help-commit-vote">Submit vote</button><p id="cta-help-commit-vote" class="cta-help" data-cta-help="commit-vote" hidden></p></div><div id="reveal-controls" class="vote-stage"><h3>Reveal the saved vote</h3><p id="reveal-result" class="status">Readiness has not been checked.</p><div class="actions"><button id="reveal-vote" type="button" aria-describedby="cta-help-reveal-vote">Reveal vote</button><p id="cta-help-reveal-vote" class="cta-help" data-cta-help="reveal-vote" hidden></p></div><details><summary>Reveal checks and source evidence</summary><button id="check-reveal" class="secondary utility" type="button">Check readiness without sending</button><p id="reveal-status" class="status">A readiness check requests no transaction. Revealing always repeats the full guard.</p></details></div><section id="settlement-controls" class="follow-up-panel" aria-labelledby="settlement-heading"><h2 id="settlement-heading">Settle your vote</h2><p id="settlement-summary" class="status"></p><div class="actions"><button id="claim" type="button" aria-describedby="cta-help-claim">Claim / settle vote</button><p id="cta-help-claim" class="cta-help" data-cta-help="claim" hidden></p></div></section></div></div><div id="participation-links" hidden><a id="participation-stake" href="#stake-section" data-view-link="stake" hidden>Check Stake</a><a id="participation-browse" href="#browse-section" data-view-link="browse" hidden>Browse other cases</a></div></section>
     <div class="case-layout">
       <div class="evidence-column">
 
-        <details id="review-documents" class="task-panel" open><summary>Content and review documents</summary><button id="load-review" type="button">Load and verify review documents</button><p id="review-note" class="status"></p><p id="metadata-summary" class="card-summary">No review metadata loaded.</p><details><summary>Metadata fields and references</summary><pre id="metadata">No metadata loaded.</pre></details><p><a id="content-link" class="content-link" target="_blank" rel="noopener noreferrer">Open content separately</a></p><details><summary>Read the pinned guidelines</summary><pre id="guidelines">Not loaded.</pre></details><label class="check"><input type="checkbox" id="guidelines-read">I have read the verified guidelines.</label><label class="check"><input type="checkbox" id="content-read">I have reviewed the submitted content.</label></details>
-        <details class="evidence-details"><summary>Case evidence and timing details</summary><p id="case-context" class="hint"></p><pre id="case-facts">No selected case.</pre><p id="phase-timing" class="status"></p></details>
+        <details id="review-documents" class="task-panel" open><summary>Content and review documents</summary><button id="load-review" type="button">Read the case materials</button><p id="review-note" class="status"></p><p id="metadata-summary" class="card-summary">No review metadata loaded.</p><details><summary>Metadata fields and references</summary><pre id="metadata">No metadata loaded.</pre></details><p><a id="content-link" class="content-link" target="_blank" rel="noopener noreferrer">Open content separately</a></p><details><summary>Read the pinned guidelines</summary><pre id="guidelines">Not loaded.</pre></details><div id="review-acknowledgements"><label class="check"><input type="checkbox" id="guidelines-read">I have read the verified guidelines.</label><label class="check"><input type="checkbox" id="content-read">I have reviewed the submitted content.</label></div></details>
+        <details class="evidence-details"><summary>Case evidence and timing details</summary><p id="case-context" class="hint"></p><pre id="selection-details"></pre><pre id="case-facts">No selected case.</pre><p id="phase-timing" class="status"></p></details>
       </div>
       <section id="saved-vote-section" class="task-panel" aria-labelledby="choice-heading">
         <h2 id="choice-heading" tabindex="-1">Your choice and vote</h2><p id="saved-vote">Unlock storage and select a case.</p><p id="vote-note" class="status"></p>
@@ -283,16 +231,17 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
     </div>
 
 
-    <details id="challenge-section" class="optional-panel"><summary>Optional outcome challenge</summary><p>A challenge records a public opposing vote. It creates a settlement duty and can add frozen time.</p><p id="challenge-limit">Bound challenges are unavailable for this deployment.</p><button id="challenge" type="button" disabled aria-describedby="cta-help-challenge">Challenge outcome</button><p id="cta-help-challenge" class="cta-help" hidden></p><p id="challenge-note" class="status"></p></details>
+
   </div>
 </section>
 
+<section id="operator-section" data-view="operator" hidden aria-labelledby="operator-heading"><h1 id="operator-heading" tabindex="-1">Advanced case operations</h1><p id="notice-operator" class="notice" role="status"></p><p>These permissionless transactions finish protocol work; they are not additional votes. This app does not run an automatic caller. A case can remain waiting until someone sends the required transaction, and outcome draws have a limited recovery window.</p><a href="#case-review" data-view-link="case">Return to the selected case</a><div id="draw-guidance" hidden><p id="draw-phase-note" class="status" role="status" aria-live="polite"></p><a id="draw-progress-link" href="#progress-heading" hidden>Go to Draw outcome</a></div><section id="progress-controls" class="follow-up-panel" aria-labelledby="progress-heading"><div class="heading-line"><h2 id="progress-heading" tabindex="-1">Advance the case</h2><button id="refresh-action-time" class="secondary utility" type="button">Refresh case evidence</button></div><p class="hint">Anyone can advance this case. This is separate from your vote obligation.</p><p id="actions-note" class="status"></p><div class="actions"><button id="close-a" type="button" aria-describedby="cta-help-close-a">Close first committee</button><p id="cta-help-close-a" class="cta-help" hidden></p><button id="close-b" type="button" aria-describedby="cta-help-close-b">Close second committee</button><p id="cta-help-close-b" class="cta-help" hidden></p><button id="close-reveal" type="button" aria-describedby="cta-help-close-reveal">Close reveal and advance case</button><p id="cta-help-close-reveal" class="cta-help" hidden></p><button id="draw" type="button" aria-describedby="cta-help-draw">Draw outcome</button><p id="cta-help-draw" class="cta-help" hidden></p><button id="cache-outcome" class="secondary" type="button">Save original draw hash</button><button id="expire-outcome" type="button" aria-describedby="cta-help-expire-outcome">Complete expired draw</button><p id="cta-help-expire-outcome" class="cta-help" hidden></p><button id="finalize" type="button" aria-describedby="cta-help-finalize">Finalize outcome</button><p id="cta-help-finalize" class="cta-help" hidden></p></div><p id="operator-refund-summary" class="status"></p><button id="refund" class="secondary" type="button" aria-describedby="cta-help-refund">Withdraw submission refund</button><p id="cta-help-refund" class="cta-help" data-cta-help="refund" hidden></p><details><summary>Action availability at the last read</summary><pre id="action-status">Read a case first.</pre></details></section></section>
 <section id="vote-storage" data-view="recovery" hidden aria-labelledby="recovery-heading">
   <div class="heading-line"><h1 id="recovery-heading" tabindex="-1">Private vote recovery</h1><a href="#case-review" data-view-link="case">Return to selected case</a></div><p id="notice-recovery" class="notice" role="status" aria-live="polite"></p>
   <p>Keep the encrypted recovery file and its password until settlement. Reconnecting your wallet does not unlock private storage.</p><p id="vault-note" class="status"></p>
   <div class="recovery-layout">
     <section class="task-panel"><h2>Unlock this browser</h2><label for="vault-password">Local vault password</label><input id="vault-password" type="password" autocomplete="off"><div class="actions"><button id="unlock-vault" type="button">Unlock or create encrypted storage</button><button id="lock-vault" class="secondary" type="button">Lock private storage</button></div><pre id="vault-status">Locked.</pre></section>
-    <section class="task-panel"><h2>Save and check recovery</h2><p class="hint">Export after saving a choice. Select the saved file and verify that it covers this exact vote before committing.</p><button id="export-vault" type="button">Export encrypted recovery</button><label for="backup-file">Saved encrypted recovery file</label><input id="backup-file" type="file" accept=".json,application/json"><label for="backup-password">Recovery file password</label><input id="backup-password" type="password" autocomplete="off" aria-describedby="backup-password-help"><p id="backup-password-help" class="hint">Leave empty to use the unlocked key.</p><div class="actions"><button id="verify-backup" type="button">Verify saved recovery file</button><button id="import-backup" class="secondary" type="button">Import recovery</button></div></section>
+    <div id="backup-home"><section id="backup-controls" class="task-panel"><h2>Save and check recovery</h2><p class="hint">Export after saving a choice. Select the saved file and verify that it covers this exact vote before committing.</p><button id="export-vault" type="button">Export encrypted recovery</button><label for="backup-file">Saved encrypted recovery file</label><input id="backup-file" type="file" accept=".json,application/json"><label for="backup-password">Recovery file password</label><input id="backup-password" type="password" autocomplete="off" aria-describedby="backup-password-help"><p id="backup-password-help" class="hint">Leave empty to use the unlocked key.</p><div class="actions"><button id="verify-backup" type="button">Verify saved recovery file</button><button id="import-backup" class="secondary" type="button">Import recovery</button></div></section></div>
   </div>
   <details><summary>Restore without losing an existing vault</summary><p>If you know the local vault password, unlock it before importing; matching recovery records will be merged. If that password is unavailable, keep this browser's site data. Use a separate browser profile with fresh storage for this same application, load the same deployment profile, connect the same account and import the recovery file using its password. This restores only votes included in that file. Do not clear the existing vault.</p></details>
 </section>
@@ -306,10 +255,10 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 <section id="source-section" data-view="source" hidden aria-labelledby="source-heading">
   <h1 id="source-heading" tabindex="-1">Source and wallet</h1><p id="notice-source" class="notice" role="status" aria-live="polite"></p>
   <div class="source-layout">
-    <section class="task-panel"><h2>Deployment profile</h2><p id="profile-source-note" class="hint">Get the public moderator profile from the operator of your intended deployment. An encrypted vote recovery file is not a deployment profile.</p><label for="profile">Moderator JSON profile</label><input id="profile" type="file" accept=".json,application/json" aria-describedby="profile-source-note"><pre id="profile-review">No candidate profile selected.</pre><p id="profile-purpose" class="status" hidden></p>
+    <section class="task-panel"><h2>1. Choose your community</h2><p id="profile-source-note" class="hint">Choose the moderator setup file supplied by your community. Review its identity before using it.</p><label for="profile">Moderator setup file</label><input id="profile" type="file" accept=".json,application/json" aria-describedby="profile-source-note"><pre id="profile-review">No candidate profile selected.</pre><p id="profile-purpose" class="status" hidden></p>
 <div id="version-settings" class="version-settings" hidden><label>Case contract <select id="profile-version"></select></label><p id="version-status" class="hint"></p></div>
 <button id="use-profile" type="button">Use reviewed profile</button><details><summary>Active deployment settings</summary><p id="configuration" class="status">No profile loaded.</p></details></section>
-    <section class="task-panel"><h2>Wallet account</h2><p id="wallet" class="status">Not connected.</p><label for="wallet-picker">Wallet</label><select id="wallet-picker"><option value="">Choose a wallet</option></select><button id="connect" type="button">Connect wallet</button><p class="hint">Requests account access only. No signature, transaction or automatic network switch.</p><p id="wallet-guidance" class="status" role="status" aria-live="polite"></p><div id="wallet-recovery-route" hidden><a href="#vote-storage" data-view-link="recovery">Open vote recovery</a><p class="hint">Keep your recovery files and existing site data.</p></div></section>
+    <section class="task-panel"><h2>2. Connect your wallet</h2><p id="wallet" class="status">Not connected.</p><label for="wallet-picker">Wallet</label><select id="wallet-picker"><option value="">Choose a wallet</option></select><button id="connect" type="button">Connect wallet</button><p class="hint">Requests account access only. No signature, transaction or automatic network switch.</p><p id="wallet-guidance" class="status" role="status" aria-live="polite"></p><div id="wallet-recovery-route" hidden><a href="#vote-storage" data-view-link="recovery">Open vote recovery</a><p class="hint">Keep your recovery files and existing site data.</p></div></section>
   </div>
   <section class="verification-panel"><h2>Verify the deployment</h2><button id="refresh" type="button">Verify deployment</button><p id="verification" class="status">Not checked.</p><details><summary>What this verification establishes</summary><p>The selected RPC supplies this evidence. Runtime pins and canonical-block checks verify deployment identity and consistency; they do not independently verify blockchain consensus.</p></details></section><p><a href="#my-work-section" data-view-link="work">Continue to my work</a></p>
 </section>

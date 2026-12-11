@@ -108,13 +108,25 @@ pub(super) fn refresh(app: &Shared) {
     let busy = a.busy.is_some();
     let task = a.busy;
     let profile = a.profile.is_some();
+    hidden(app, "choose-source", profile);
+    disabled(app, "choose-source", busy);
+    hidden(
+        app,
+        "result-section",
+        a.session.is_none()
+            && a.last_query.is_none()
+            && element(app, "search-error")
+                .text_content()
+                .unwrap_or_default()
+                .is_empty(),
+    );
     let _ =
         element(app, "search-main").set_attribute("aria-busy", if busy { "true" } else { "false" });
     text(
         app,
         "search-prerequisite",
         if !profile {
-            "Choose a search source to begin. No wallet is needed."
+            "Choose a trusted source before searching. No wallet needed."
         } else if busy {
             "Reading and verifying listings…"
         } else {
@@ -374,7 +386,7 @@ pub(super) fn render_rows(app: &Shared) {
             .set_attribute("aria-labelledby", &format!("title-{i}"))
             .unwrap();
         // Only this static template is HTML. Every fetched value is inserted as text.
-        article.set_inner_html(&format!(r#"<summary id="select-{i}"><h3 id="title-{i}"></h3></summary><p id="description-{i}" class="description"></p><p id="attributes-{i}" class="attributes"></p><p id="publisher-source-{i}" class="hint"></p><div class="row-actions"><button id="check-{i}" class="secondary">Check current listing</button><a id="open-{i}" class="open-content" target="_blank" rel="noopener noreferrer" hidden>Open content separately</a></div><p id="row-status-{i}" class="row-status" role="status" aria-live="polite"></p><details class="evidence"><summary>Listing evidence</summary><pre id="evidence-{i}"></pre></details>"#));
+        article.set_inner_html(&format!(r#"<summary id="select-{i}"><h3 id="title-{i}"></h3></summary><p id="description-{i}" class="description"></p><p id="attributes-{i}" class="attributes"></p><p id="publisher-source-{i}" class="hint"></p><div id="row-actions-{i}" class="row-actions"><button id="check-{i}" class="secondary">Check current listing</button><a id="open-{i}" class="open-content" target="_blank" rel="noopener noreferrer" hidden>Open content separately</a></div><p id="row-status-{i}" class="row-status" role="status" aria-live="polite"></p><details id="row-evidence-{i}" class="evidence"><summary>How this listing was verified</summary><pre id="evidence-{i}"></pre></details>"#));
         root.append_child(&article).unwrap();
         let a = app.clone();
         let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
@@ -517,10 +529,11 @@ pub(super) fn update_row(app: &Shared, i: usize) {
     let busy = a.busy == Some(Task::Row(i));
     let _ = element(app, &format!("result-{i}"))
         .set_attribute("aria-busy", if busy { "true" } else { "false" });
+    action.set_class_name("secondary utility");
     action.set_text_content(Some(if r.error.is_some() {
         "Retry listing check"
     } else {
-        "Recheck listing"
+        "Refresh listing status"
     }));
     let status = if busy {
         "Checking current listing…".into()
@@ -535,18 +548,26 @@ pub(super) fn update_row(app: &Shared, i: usize) {
         } else if matches!(e, "ENTRY_CONTEXT_CHANGED" | "CATEGORY_MEMBERSHIP_CHANGED") {
             "The listing changed since this search. Run a fresh search.".into()
         } else {
-            format!("Couldn't check listing · Retry. {}", message(e))
+            "Couldn't verify this listing. Retry the check; content remains unavailable.".into()
         }
-    } else if let Some((block, at)) = &r.checked {
-        format!(
-            "Still listed · checked at block {} on {}.",
-            block.number,
-            time(*at)
-        )
+    } else if let Some((_, at)) = &r.checked {
+        format!("Approved listing. Last checked {}.", time(*at))
     } else if collecting(s) || s.binding_limit || s.row_limit {
         "Collection incomplete; content is unavailable.".into()
     } else {
-        match &r.resolution{Resolution::Unresolved=>"No unique finalized LIST record found; content is unavailable.",Resolution::Ambiguous=>"Conflicting LIST records; content is unavailable.",Resolution::Resolved(_) if r.metadata.is_some()=>"Metadata authenticated · historical LIST provenance · current listing not rechecked.",_=>"Historical LIST record found; metadata is not verified."}.into()
+        match &r.resolution {
+            Resolution::Unresolved => {
+                "Approval unresolved: no verified listing record was found. Content is unavailable."
+            }
+            Resolution::Ambiguous => {
+                "Approval unresolved: conflicting listing records. Content is unavailable."
+            }
+            Resolution::Resolved(_) if r.metadata.is_some() => {
+                "Approval found. Open this result to check current listing status."
+            }
+            _ => "Unverified description. Content is unavailable until verification succeeds.",
+        }
+        .into()
     };
     text(app, &format!("row-status-{i}"), &status);
     element(app, &format!("row-status-{i}")).set_class_name(if busy {
@@ -600,5 +621,6 @@ pub(super) fn update_row(app: &Shared, i: usize) {
             )
         })
         .unwrap_or_default();
-    text(app,&format!("evidence-{i}"),&format!("Result {position}\nSource chain {}\nIndex {}\nSource block {}\nSource block hash {}\nEntry {}\nTopic key {}\n{binding}{checked}",s.profile.access.deployment.chain_id,s.profile.access.deployment.index.address,s.ctx.source.number,s.ctx.source.hash,r.entry,r.topic));
+    let diagnostics = r.error.map(message).unwrap_or_default();
+    text(app,&format!("evidence-{i}"),&format!("Result {position}\nSource chain {}\nIndex {}\nSource block {}\nSource block hash {}\nEntry {}\nTopic key {}\n{binding}{checked}\n{diagnostics}\nContent opens separately; availability is not checked by this listing read.",s.profile.access.deployment.chain_id,s.profile.access.deployment.index.address,s.ctx.source.number,s.ctx.source.hash,r.entry,r.topic));
 }

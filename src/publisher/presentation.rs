@@ -266,13 +266,15 @@ pub(super) fn render_history(a: &Rc<RefCell<App>>) -> Result<()> {
 }
 pub(super) fn error(code: &str) -> String {
     let help = match code {
+        "NO_VERIFIED_REFUND"=>"Refresh the selected publication before requesting its refund. The lookup field does not choose a refund recipient or case.",
+        "PUBLICATION_RECEIPT_CHANGED"=>"The saved receipt no longer verifies this displayed case. The previous result is historical; reopen the submission from Saved requests.",
         "IMPORTED_DECLINE_REQUIRED"=>"Select an imported, hashless declined approval. Local unknown sends and submissions cannot use this acknowledgment.",
         "ACKNOWLEDGMENT_CANCELLED"=>"Nothing changed. The imported request still blocks new payments.",
         "HISTORY_CONCURRENT_CHANGE"=>"Another tab checked this request differently while this tab had unsaved changes. Keep both the saved history and this tab. Select the request and check its receipt again before retrying a save or send; no result was overwritten.",
         "HISTORY_ACTIVE_CAPACITY"|"HISTORY_SIZE_LIMIT"=>"The active journal needs more space before a new wallet request. Check capacity in transaction recovery. Back up and archive resolved records; uncertain requests must remain active. Receipt checks and export remain available.",
         "HISTORY_STORAGE_CAPACITY"=>"Retained local history has reached its bounded storage capacity. Keep this tab open and export the relevant history pages. No records were removed; do not clear storage to bypass uncertain-request guards.",
         "HISTORY_IMPORT_CAPACITY"=>"This import would overfill the active journal. No imported records were saved. Archive eligible resolved records first, then retry; imported status cannot retire uncertainty.",
-        "HISTORY_BUSY_IN_ANOTHER_TAB"=>"Another publisher tab is changing history or waiting for its wallet request. Finish that action, then retry here explicitly. Nothing was queued to send later.",
+        "HISTORY_BUSY_IN_ANOTHER_TAB"=>"A transaction check or another tab is updating saved requests. Wait briefly, then retry explicitly. Nothing was queued to send later.",
         "HISTORY_COORDINATION_UNAVAILABLE"|"HISTORY_COORDINATION_FAILED"=>"This browser cannot coordinate safe journal writes between tabs. No new wallet request was made. Read and export remain available; use a browser with Web Locks support to continue writes.",
         "NOTHING_TO_ARCHIVE"=>"No locally resolved active records are eligible. Keep requesting, unknown and unchecked records, and check their receipts first. A missing hash or old age does not make a request safe to retire.",
         "ARCHIVE_PREPARE_REQUIRED"=>"Download a fresh archive backup for this account and deployment before verifying a file.",

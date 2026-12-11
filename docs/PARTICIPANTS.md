@@ -117,10 +117,9 @@ checks still apply. Older sources without origin records retain their existing
 review and settlement paths.
 
 On deployments with progressive selection, case cards and **Selected case** show
-the required selection bits and the next widening time at the last chain read. Selection widens
+eligibility and the next relevant time at the last chain read. Selection details remain available under case evidence. Selection widens
 every 30 minutes until the committee receives its third valid commitment. That
-commitment locks selection and leaves 15 more minutes to commit. Refresh the case
-to check eligibility; older deployments retain their original selection rules.
+commitment locks selection and leaves 15 more minutes to commit. Visible case and work screens refresh chain evidence automatically; older deployments retain their original selection rules.
 
 ### Save, commit and reveal
 
@@ -131,7 +130,7 @@ to check eligibility; older deployments retain their original selection rules.
    a hash that hides the choice and its random secret. It also creates an obligation
    to reveal and settle later.
 3. Return through **My work**. The case shows its deadlines and the next available
-   action. Reconnect and unlock or import recovery as needed; refresh the case.
+   action. Reconnect and unlock or import recovery as needed. While the page is visible, it checks for phase changes; it cannot notify you after the page is closed.
 4. Reveal the saved choice during the shared reveal period. The website checks
    finalized chain state and the time left for inclusion before disclosing the
    secret. Allow time for wallet confirmation and network inclusion; a timer at
@@ -212,3 +211,53 @@ case rather than claiming a final moderation outcome.
 Selecting a verified Reader result expands it and checks its current listing.
 **Open content** is offered only after that check; it remains a separate user
 choice. An unavailable check does not mean the listing was removed.
+
+## Scheduled participation and advanced operations
+
+On contracts that expose scheduled reveal timing, voting and reveal availability
+follow the recorded deadlines without a separate closing transaction. A full
+reveal window starts at the scheduled voting close, even if nobody opens the
+website or sends a transaction then. Late closing calls do not extend it.
+Schedules can change while votes are still arriving; keep My work open for
+updates or return to check the live schedule. Once reveal is open, its deadline
+is fixed. Older deployments can still need explicit phase advancement.
+
+Normal case work presents voting, reveal, challenge and claim/settlement.
+**Account > Advanced case operations** retains permissionless completion,
+outcome draw, hash recovery and expiry controls. These operations still need
+someone to send a transaction. The application never sends them in the
+background, so a case can remain waiting despite a deadline passing.
+
+Publisher loads fee information on connection and guidelines during review,
+without granting spending permission or checking review acknowledgements for
+you. Known payment receipts and the open submission's status are checked while
+the relevant screen is visible. A submitted or approved case is not automatically
+a currently listed publication. Uncertain sends still require recovery.
+
+Reader checks current listing status when a result is opened. Content opens only
+on your click after verification; it can still be unavailable at the content
+service. Failed checks never make content trusted. Evidence and manual rechecks
+remain in each result's disclosure. All three interfaces follow the system's
+light or dark appearance without changing wallets, sources or saved work.
+
+Background checks retain the selected case and do not change draft fields, receipt
+hash inputs or case-ID inputs. A failed publication-status check labels the last
+successful result as historical and disables refund readiness until a fresh check
+succeeds. Changing wallet or source keeps prepared publication data, but requires
+new authorization and review evidence. A moderator's acknowledgements are not
+cleared by polling; if a different round or review material appears, the case
+must be explicitly reviewed again before acting.
+
+Before voting closes, the reveal opening can move earlier when participation
+increases. The moderator view gives a conservative time to check back. Once the
+closing deadline locks, it shows the fixed opening and reveal deadline. Older
+deployments keep their original advancement rules. Routine Reader rechecks remain
+beside Open content; technical diagnostics stay in the evidence disclosure.
+
+Automatic checks prioritize the selected case and imminent known obligations.
+They do not replace comprehensive verification before a transaction or reveal.
+If Moderator evidence becomes stale, use **Refresh current case**; historical
+review material stays visible, but review and action controls remain unavailable
+until the refresh succeeds. Background interface updates yield to interaction.
+Publisher checks continue while fields are focused; they do not rewrite edited
+values, and control changes wait until they can be applied without disturbing input.

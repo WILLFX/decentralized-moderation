@@ -58,9 +58,14 @@ pub(super) struct State {
     pub view: View,
     pub notice_view: View,
     pub revision: u64,
+    pub interaction: Rc<std::cell::Cell<u64>>,
+    pub pointer_down: Rc<std::cell::Cell<bool>>,
+    pub key_down: Rc<std::cell::Cell<bool>>,
+    pub pending_render: bool,
     pub reference_route: bool,
     pub readiness: ReviewState,
     pub publication: Option<Publication>,
+    pub polling: bool,
 }
 pub(super) struct Publication {
     pub key: Option<String>,
@@ -70,6 +75,39 @@ pub(super) struct Publication {
     pub next: String,
     pub source: String,
     pub refund: bool,
+    pub verified: bool,
+}
+#[derive(Clone, Copy)]
+pub(super) struct ReadOwner {
+    epoch: u64,
+    revision: u64,
+    interaction: u64,
+    view: View,
+}
+impl ReadOwner {
+    fn capture(a: &Rc<RefCell<App>>) -> Self {
+        let s = a.borrow();
+        Self {
+            epoch: s.epoch,
+            revision: s.journey.revision,
+            interaction: s.journey.interaction.get(),
+            view: s.journey.view,
+        }
+    }
+    fn can_present(self, a: &Rc<RefCell<App>>) -> bool {
+        self.current(a)
+            && self.interaction == a.borrow().journey.interaction.get()
+            && !a.borrow().journey.pointer_down.get()
+            && !a.borrow().journey.key_down.get()
+            && !interactive_focus()
+    }
+    pub(super) fn current(self, a: &Rc<RefCell<App>>) -> bool {
+        let s = a.borrow();
+        self.epoch == s.epoch
+            && self.revision == s.journey.revision
+            && self.view == s.journey.view
+            && !s.busy
+    }
 }
 pub(super) fn hidden(id: &str, yes: bool) {
     if yes {
@@ -98,6 +136,9 @@ fn show(a: &Rc<RefCell<App>>, view: View, user: bool) {
         s.journey.revision = s.journey.revision.wrapping_add(1);
     }
     drop(s);
+    if user {
+        let _ = el("publisher-menu").remove_attribute("open");
+    }
     if matches!(view, View::Records | View::Publications) && context(a).is_ok() {
         if let Err(e) = presentation::render_history(a) {
             text("request-list-note", &presentation::error(e));
@@ -152,7 +193,10 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     let view = s.journey.view;
     hidden(
         "draft-tools",
-        !matches!(view, View::Editor | View::Review | View::Source),
+        !matches!(
+            view,
+            View::Editor | View::Review | View::Source | View::Records
+        ) && s.draft.is_none(),
     );
     let notice = el("notice").text_content().unwrap_or_default();
     let duplicates = [
@@ -239,6 +283,13 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             let _ = e.remove_attribute("aria-current");
         }
     }
+    hidden(
+        "content-upload-actions",
+        input("contentfile")
+            .files()
+            .is_none_or(|files| files.length() == 0),
+    );
+    hidden("content-inspection", value("reference").trim().is_empty());
     hidden("file-route", s.journey.reference_route);
     hidden("reference-route", !s.journey.reference_route);
     for (id, on) in [
@@ -262,12 +313,12 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
                     .unwrap_or_else(|| "not connected".into())
             )
         })
-        .unwrap_or_else(|| "No source selected · draft editing is available".into()),
+        .unwrap_or_else(|| "Draft mode · no source selected".into()),
     );
     text(
         "upload-prerequisite",
         if p.is_none() {
-            "Choose a source and Bee settings before uploading. You can write the description now."
+            "Set up your upload connection to send this file. You can write the description now."
         } else if s.upload.is_none() {
             "Apply Bee upload settings under Source & wallet."
         } else {
@@ -291,6 +342,17 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     );
     hidden("publication-review", s.draft.is_none());
     hidden("review-empty", s.draft.is_some());
+    hidden("review-preparation", s.draft.is_none());
+    hidden(
+        "payment-task",
+        s.draft.is_none()
+            && !s.journey.readiness.approval_open
+            && !s.journey.readiness.submission_open
+            && el("transaction-feedback")
+                .text_content()
+                .unwrap_or_default()
+                .is_empty(),
+    );
     if let Some(d) = &s.draft {
         text("review-changes", &d.changes.join("; "));
         if let Ok(m) = serde_json::from_slice::<Value>(&d.bytes) {
@@ -348,14 +410,28 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         })
         .unwrap_or_else(|| "Choose a source and the account that will pay.".into()),
     );
+    text(
+        "review-account-summary",
+        &p.map(|p| {
+            format!(
+                "{} · {}",
+                progress::network(p.deployment.chain_id),
+                s.account
+                    .as_ref()
+                    .map(|v| format!("Account {}…{}", &v[..8], &v[v.len() - 4..]))
+                    .unwrap_or_else(|| "Connect your payment account".into())
+            )
+        })
+        .unwrap_or_else(|| "Choose your publishing source before paying.".into()),
+    );
     text("review-cost", &review_cost(&s));
     let resumed_upload = s.draft.as_ref().is_some_and(authoring::previous_upload);
     text(
         "upload",
         if resumed_upload {
-            "Verify saved upload"
+            "Check saved upload"
         } else {
-            "Upload metadata"
+            "Upload publication details"
         },
     );
     text(
@@ -404,6 +480,8 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         }
     }
     hidden("custom-format-field", value("mimechoice") != "custom");
+    hidden("loadguidelines", s.guidelines);
+    text("loadguidelines", "Read publishing guidelines");
     let r = s.journey.readiness;
     let capacity_blocked = s.profile.is_some() && s.account.is_some() && !r.journal;
     hidden("records-limit-note", !capacity_blocked);
@@ -497,14 +575,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     hidden("publisher-next", true);
     hidden("payment-next", false);
     hidden("publication-current", s.journey.publication.is_none());
-    if let Some(v) = &s.journey.publication {
-        text("publication-current-heading", &format!("Case {}", v.id));
-        text("publication-current-state", &v.phase);
-        text("publication-current-membership", &v.membership);
-        text("publication-current-next", &v.next);
-        text("publication-current-source", &v.source);
-        hidden("refund", !v.refund || !s.refund_ready);
-    }
+    render_publication(&s, true);
     if let Some(pending) = &s.journal.pending() {
         text(
             "recover-pending",
@@ -522,6 +593,57 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         );
     }
 }
+fn render_publication(s: &App, controls: bool) {
+    if let Some(v) = &s.journey.publication {
+        text("publication-current-heading", &format!("Case {}", v.id));
+        text(
+            "publication-current-state",
+            &if v.verified {
+                v.phase.clone()
+            } else {
+                format!("Last verified result: {}", v.phase)
+            },
+        );
+        text("publication-current-membership", &v.membership);
+        text("publication-current-next", &v.next);
+        text(
+            "publication-current-source",
+            &if v.verified {
+                v.source.clone()
+            } else {
+                format!(
+                    "Historical evidence only; current status is not verified. {}",
+                    v.source
+                )
+            },
+        );
+        if controls {
+            hidden("refund", !v.verified || !v.refund || !s.refund_ready);
+        }
+    }
+}
+fn text_selected() -> bool {
+    doc()
+        .get_selection()
+        .map(|selection| selection.is_some_and(|s| !s.is_collapsed()))
+        .unwrap_or(true)
+}
+fn interactive_focus() -> bool {
+    text_selected() || doc().active_element().is_some_and(|e| e.matches("textarea,select,input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]),[contenteditable=true]").unwrap_or(true))
+}
+fn flush_observation(a: &Rc<RefCell<App>>) {
+    if !doc().hidden()
+        && !a.borrow().busy
+        && a.borrow().journey.pending_render
+        && !a.borrow().journey.pointer_down.get()
+        && !a.borrow().journey.key_down.get()
+        && !interactive_focus()
+    {
+        a.borrow_mut().journey.pending_render = false;
+        progress::render(a);
+    }
+}
+
 pub(super) fn request_summary(r: &Value, display: Option<&swarm_core::Display>) -> String {
     let action = r["action"].as_str().unwrap_or("request");
     let amount = if action == "approve" {
@@ -652,6 +774,95 @@ pub(super) fn after_action(a: &Rc<RefCell<App>>, action: Action, ok: bool, revis
     }
 }
 pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
+    let automatic = a.clone();
+    let tick = Closure::<dyn FnMut()>::new(move || poll(&automatic));
+    web_sys::window()
+        .unwrap()
+        .set_interval_with_callback_and_timeout_and_arguments_0(
+            tick.as_ref().unchecked_ref(),
+            30000,
+        )?;
+    tick.forget();
+    for event in [
+        "pointerdown",
+        "pointermove",
+        "pointerup",
+        "pointercancel",
+        "keyup",
+        "visibilitychange",
+        "wheel",
+        "scroll",
+        "keydown",
+        "focusin",
+        "input",
+        "change",
+        "selectionchange",
+    ] {
+        let (revision, pointer, key) = {
+            let s = a.borrow();
+            let j = &s.journey;
+            (
+                j.interaction.clone(),
+                j.pointer_down.clone(),
+                j.key_down.clone(),
+            )
+        };
+        let changed = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+            revision.set(revision.get().wrapping_add(1));
+            match event.type_().as_str() {
+                "pointerdown" => pointer.set(true),
+                "pointerup" | "pointercancel" => pointer.set(false),
+                "keydown" => key.set(true),
+                "keyup" => key.set(false),
+                "visibilitychange" => {
+                    pointer.set(false);
+                    key.set(false);
+                }
+                _ => {}
+            }
+        });
+        doc().add_event_listener_with_callback_and_bool(
+            event,
+            changed.as_ref().unchecked_ref(),
+            true,
+        )?;
+        changed.forget();
+    }
+
+    let (revision, pointer, key) = {
+        let s = a.borrow();
+        let j = &s.journey;
+        (
+            j.interaction.clone(),
+            j.pointer_down.clone(),
+            j.key_down.clone(),
+        )
+    };
+    let blur = Closure::<dyn FnMut()>::new(move || {
+        pointer.set(false);
+        key.set(false);
+        revision.set(revision.get().wrapping_add(1));
+    });
+    web_sys::window()
+        .unwrap()
+        .add_event_listener_with_callback("blur", blur.as_ref().unchecked_ref())?;
+    blur.forget();
+    for event in ["focusout", "pointerup", "keyup", "selectionchange"] {
+        let state = a.clone();
+        let flush = Closure::<dyn FnMut()>::new(move || {
+            let state = state.clone();
+            let later = Closure::once_into_js(move || flush_observation(&state));
+            let _ = web_sys::window()
+                .unwrap()
+                .set_timeout_with_callback_and_timeout_and_arguments_0(later.unchecked_ref(), 0);
+        });
+        doc().add_event_listener_with_callback_and_bool(
+            event,
+            flush.as_ref().unchecked_ref(),
+            true,
+        )?;
+        flush.forget();
+    }
     let state = a.clone();
     let refresh = Closure::<dyn FnMut()>::new(move || {
         let selected = state
@@ -695,7 +906,15 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
         let change = Closure::<dyn FnMut()>::new(move || {
             if !state.borrow().busy {
                 state.borrow_mut().journey.reference_route = reference;
+                if reference {
+                    let _ = el("content-reference").set_attribute("open", "");
+                }
                 render(&state);
+                focus(if reference {
+                    "reference"
+                } else {
+                    "contentfile"
+                });
             }
         });
         el(id).add_event_listener_with_callback("click", change.as_ref().unchecked_ref())?;
@@ -716,6 +935,103 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
     };
     a.borrow_mut().journey.view = initial_view;
     a.borrow_mut().journey.reference_route = !value("reference").is_empty();
+    if a.borrow().journey.reference_route {
+        let _ = el("content-reference").set_attribute("open", "");
+    }
     render(a);
     Ok(())
+}
+
+fn poll(a: &Rc<RefCell<App>>) {
+    flush_observation(a);
+    if doc().hidden() || a.borrow().busy || a.borrow().journey.polling {
+        return;
+    }
+    let owner = ReadOwner::capture(a);
+    let view = a.borrow().journey.view;
+    let publication = if view == View::Publications {
+        a.borrow()
+            .journey
+            .publication
+            .as_ref()
+            .map(|p| (p.id.clone(), p.key.clone()))
+    } else {
+        None
+    };
+    let receipt = if view == View::Review {
+        progress::pending_receipt(a)
+    } else {
+        None
+    };
+    if publication.is_none() && receipt.is_none() {
+        return;
+    }
+    a.borrow_mut().journey.polling = true;
+    if publication.is_some() {
+        publications::historical(a);
+        if owner.can_present(a) {
+            render(a);
+        } else {
+            if !text_selected() {
+                render_publication(&a.borrow(), false);
+            }
+            a.borrow_mut().journey.pending_render = true;
+        }
+    }
+    let a = a.clone();
+    spawn_local(async move {
+        let result = async {
+            if let Some((id, key)) = publication {
+                publications::refresh_background(&a, positive(&id)?, key, owner).await
+            } else if let Some((hash, key)) = receipt {
+                let key_copy = key.clone();
+                let outcome = history::with_lock(&a, move |state| {
+                    let hash = hash.clone();
+                    let key = key.clone();
+                    async move {
+                        if !owner.current(&state) {
+                            return Err("CONTEXT_CHANGED");
+                        }
+                        recovery::check_for(&state, hash, Some(key), false).await
+                    }
+                })
+                .await?;
+                if owner.current(&a) {
+                    if !text_selected() {
+                        text("transaction-feedback", &outcome.message);
+                    }
+                    let (p, who, _) = context(&a)?;
+                    if journal(&a).load_current(&p, &who)?.iter().any(|r| {
+                        recovery::identity(r) == key_copy
+                            && r["action"] == "approve"
+                            && r["state"] == "confirmed"
+                    }) {
+                        progress::refresh_funds_for(&a, false).await?;
+                    }
+                }
+                Ok(())
+            } else {
+                Ok(())
+            }
+        }
+        .await;
+        a.borrow_mut().journey.polling = false;
+        if owner.current(&a) {
+            if let Err(code) = result {
+                if !text_selected() {
+                    text(if view == View::Publications { "publication-feedback" } else { "transaction-feedback" },
+                    &format!("Automatic check could not finish. Previous evidence is historical; no transaction was sent. {}", presentation::error(code)));
+                }
+            }
+            if owner.can_present(&a) {
+                a.borrow_mut().journey.pending_render = false;
+                progress::render(&a);
+            } else {
+                if !text_selected() {
+                    render_publication(&a.borrow(), false);
+                }
+                a.borrow_mut().journey.pending_render = true;
+            }
+        }
+    });
 }

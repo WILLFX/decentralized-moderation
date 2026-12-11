@@ -11,14 +11,35 @@ pub(crate) fn metadata(m: &Metadata) -> String {
     )
 }
 
+pub(crate) fn phase_label(s: &CaseSnapshot) -> &'static str {
+    if !s.initial_committee_floor.known() {
+        return "Voting status unavailable";
+    }
+    match s.case.phase {
+        1 | 2 if committee_at(s).is_some() => "Voting open",
+        1 | 2 => "Waiting for phase advancement",
+        3 if s.case.outcome_seed_block != 0 => "Completing review",
+        3 if s.source.timestamp >= s.case.phase_deadline => "Reveal ended",
+        3 => "Reveal open",
+        4 if s.source.timestamp >= s.case.phase_deadline => "Awaiting finalization",
+        4 => "Challenge period",
+        5 => "Review complete",
+        6 => "Unresolved",
+        _ => "Unavailable",
+    }
+}
+
 pub(crate) fn deadline(s: &CaseSnapshot) -> Option<(&'static str, u64)> {
+    if !s.initial_committee_floor.known() {
+        return None;
+    }
     if s.case.phase == 1 && initial_a_below_floor(s) {
-        return Some(("Committee A closed", s.schedule.deadline_a));
+        return Some(("Voting deadline reached", s.schedule.deadline_a));
     }
     match s.case.phase {
         1 | 2 => match committee_at(s) {
-            Some(1) => Some(("Committee A commitment deadline", s.schedule.deadline_a)),
-            _ => Some(("Committee B commitment deadline", s.schedule.deadline_b)),
+            Some(1) => Some(("Voting deadline", s.schedule.deadline_a)),
+            _ => Some(("Voting deadline", s.schedule.deadline_b)),
         },
         3 if s.case.outcome_seed_block == 0 => Some(("Reveal deadline", s.case.phase_deadline)),
         4 => Some(("Challenge deadline", s.case.phase_deadline)),
@@ -121,17 +142,20 @@ pub(crate) fn participation_note(block: ParticipationBlock, frozen_until: &str) 
     }
 }
 pub(crate) fn own_duty(s: &CaseSnapshot, eligibility: Eligibility) -> &'static str {
+    if !s.initial_committee_floor.known() {
+        return "Current voting rules could not be verified. Keep your recovery; this page will retry.";
+    }
     match work_kind(s, eligibility) {
         WorkKind::Settled => "Your vote is settled. No further vote action is due.",
         WorkKind::Required if case_actions(s, eligibility).allowed(Action::Claim) => {
             "Settle your recorded vote. The result determines any payment or frozen time."
         }
-        WorkKind::Required => "Your reveal is due. Open the case to check readiness.",
+        WorkKind::Required => "Your reveal is due. Open the case and reveal before its deadline.",
         WorkKind::Blocked => {
-            "Outcome draw is blocked at this read. Keep recovery; settlement is not yet available."
+            "Review completion needs operator attention. Keep your recovery file until you can settle."
         }
         WorkKind::Waiting if s.vote.committee == 0 => {
-            "Your public challenge vote is recorded. Settle after the case finishes."
+            "Your challenge is recorded. Return to claim or settle after the review finishes."
         }
         WorkKind::Waiting if s.vote.round != s.case.challenges => {
             "Your vote is from an earlier round. Settle after the case finishes."
@@ -140,7 +164,7 @@ pub(crate) fn own_duty(s: &CaseSnapshot, eligibility: Eligibility) -> &'static s
             "Your vote is revealed. Return after the case finishes to settle."
         }
         WorkKind::Waiting if [1, 2].contains(&s.case.phase) => {
-            "Your commitment is recorded. Return for reveal and settlement."
+            "Your vote is recorded. Revealing is not open yet; this page watches for the change while it is open."
         }
         WorkKind::Waiting => {
             "Reveal is no longer available at this read. Keep recovery until settlement."
@@ -448,7 +472,7 @@ pub(crate) fn error(code: &str) -> String {
         "FINALITY_NOT_AVAILABLE" => "The source cannot confirm finality yet. Keep the saved request and check its receipt later.",
         "REQUEST_ORIGINAL_UNAVAILABLE" => "The original transaction could not be verified. Keep the saved request and check wallet activity; another hash alone cannot resolve it.",
         "REQUEST_WAIT_FINALITY" => "The matching transaction is mined. Wait for chain finality, then check its receipt again before sending another action.",
-        "REQUEST_BUSY_IN_ANOTHER_TAB" => "Another tab is checking or sending a transaction. Finish there, then return here.",
+        "REQUEST_BUSY_IN_ANOTHER_TAB" => "A transaction check or another tab is updating saved requests. Wait briefly and retry; no transaction was queued.",
         "REQUEST_COORDINATION_UNAVAILABLE" | "REQUEST_COORDINATION_FAILED" => "Sending is unavailable in this browser or connection. Use a secure HTTPS site or your local Bee gateway. Keep this site's data and recovery files.",
         "REQUEST_STORAGE_FAILED" | "REQUEST_HISTORY_INVALID" | "REQUEST_HISTORY_CONFLICT" | "REQUEST_HISTORY_FULL" => "The saved request could not be safely updated. Sending is blocked. Keep this site's data and recovery files.",
         "COMMIT_CAPABILITY_UNKNOWN" | "INITIAL_A_CAPABILITY_UNKNOWN" => "Could not verify this deployment's commitment rules. Refresh case evidence and retry before signing. An RPC error is not evidence of legacy behavior; an unrecognized older deployment needs its runtime compatibility reviewed.",
@@ -488,19 +512,29 @@ pub(crate) fn error(code: &str) -> String {
 pub(crate) fn eligibility_guidance(
     s: &CaseSnapshot,
     schedule: Option<&EligibilitySchedule>,
+    stake_established: Option<bool>,
 ) -> Option<String> {
+    if !s.initial_committee_floor.known() {
+        return Some("Voting rules could not be verified. You can inspect the case, but joining or advancing it requires a fresh successful check.".into());
+    }
     if s.case.phase == 1 && initial_a_below_floor(s) {
         return Some(if s.case.commits_a == 0 {
-            "Committee A closed without votes. Advance the case to make the submission fee refundable. Committee B will not open.".into()
+            "Voting ended without votes. This older deployment still needs an operator to complete the unresolved case before its fee is refundable.".into()
         } else {
-            "Committee A cannot meet the reveal minimum. Advance the case to open reveal for its existing voters; Committee B will not open. The reveal deadline starts when that transaction confirms.".into()
+            "Voting ended below the minimum. This older deployment needs an operator to open reveal for existing voters. Keep your saved vote; its reveal deadline starts when that transaction confirms.".into()
         });
+    }
+    if stake_established == Some(false)
+        && s.moderator.staked
+        && Uint256::hex(&s.vote.commitment).is_ok_and(|h| h == Uint256::ZERO)
+    {
+        return Some("This stake began too late for the current voting window. Widening will not change that cutoff; check another window or case.".into());
     }
     let committee = committee_at(s)?;
     let e = schedule?;
-    let group = if committee == 1 { "A" } else { "B" };
+    let _ = committee;
     let status = if e.locked {
-        "Threshold locked by the third commit; later commits do not extend closing.".to_string()
+        "Selection is fixed for the rest of this voting window.".to_string()
     } else if e.next_widen_at != 0 {
         format!(
             "Widens in {} at this read · {}. Refresh to check selection.",
@@ -508,10 +542,7 @@ pub(crate) fn eligibility_guidance(
             moment(e.next_widen_at)
         )
     } else {
-        "Selection is open to all active, unfrozen moderators with an unused case vote.".to_string()
+        "Selection is open to all moderators who meet this case’s stake and participation rules.".to_string()
     };
-    Some(format!(
-        "Committee {group}: {} required zero bits. {status}",
-        e.bits
-    ))
+    Some(status)
 }

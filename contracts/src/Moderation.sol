@@ -179,7 +179,9 @@ contract Moderation is ReentrancyGuard {
 
     mapping(uint256 => bytes32[MAX_TOPICS]) internal caseTopics;
     mapping(uint256 => mapping(address => Vote)) internal votes;
-    mapping(uint256 => uint256) public refundOwed;
+    // Same storage slot/type as the former public refundOwed mapping. The getter
+    // below retains its ABI and also reports refunds already due by schedule.
+    mapping(uint256 => uint256) private refundCredits;
     // Round-scoped original hashes survive all history windows. Never accept a caller hash.
     mapping(uint256 => mapping(uint8 => bytes32)) internal outcomeHashes;
     mapping(uint256 => bool) public outcomeExpired;
@@ -394,6 +396,7 @@ contract Moderation is ReentrancyGuard {
         uint256 deadlineA = block.timestamp + wait;
         uint256 deadlineB = deadlineA + wait;
         if (deadlineB > type(uint40).max) revert BadSchedule();
+        _revealDeadline(deadlineB);
         uint256 target = _futureTarget(wait);
         eligibilityClocks[caseId] = EligibilityClock(uint40(block.timestamp), bytes32(0));
         pairSchedules[caseId] = PairSchedule(uint40(deadlineA), uint40(deadlineB), bytes32(0), false);
@@ -477,6 +480,7 @@ contract Moderation is ReentrancyGuard {
                 schedule.deadlineA = uint40(block.timestamp + commitWindow);
                 uint256 deadlineB = block.timestamp + commitWindow + _committeeWait(c);
                 if (deadlineB > type(uint40).max) revert BadSchedule();
+                _revealDeadline(deadlineB);
                 schedule.deadlineB = uint40(deadlineB);
                 schedule.revised = true;
                 c.seedBlockB = uint40(target);
@@ -493,6 +497,7 @@ contract Moderation is ReentrancyGuard {
             if (n == 3) {
                 uint256 deadline = block.timestamp + commitWindow;
                 if (deadline > type(uint40).max) revert BadSchedule();
+                _revealDeadline(deadline);
                 schedule.deadlineB = uint40(deadline);
             }
             c.phaseDeadline = schedule.deadlineB;
@@ -502,6 +507,7 @@ contract Moderation is ReentrancyGuard {
     }
 
     function reveal(uint256 caseId, uint8 v, bytes32 salt) external {
+        _syncScheduledPhase(caseId);
         Case storage c = cases[caseId];
         if (c.phase != uint8(Phase.REVEAL)) revert BadPhase();
         if (block.timestamp >= c.phaseDeadline) revert TooLate();
@@ -533,41 +539,44 @@ contract Moderation is ReentrancyGuard {
 
     // ------------------------------------------------------- phase advance
 
-    /// @dev Optional phase synchronization. The target and deadlines are already
-    ///      scheduled; a first valid B commitment can perform this transition.
+    /// @notice Optional synchronization for older integrations. Participation
+    /// does not require either closing call on this implementation.
     function closeCommitA(uint256 caseId) external {
         Case storage c = cases[caseId];
         if (c.phase != uint8(Phase.COMMIT_A)) revert BadPhase();
-        if (block.timestamp < c.phaseDeadline) revert TooEarly();
-
-        if (_closeInsufficientInitialA(caseId)) return;
-
-        c.phase = uint8(Phase.COMMIT_B);
-        c.phaseDeadline = pairSchedules[caseId].deadlineB;
-        emit PhaseChanged(caseId, uint8(Phase.COMMIT_A), uint8(Phase.COMMIT_B));
+        if (block.timestamp < pairSchedules[caseId].deadlineA) revert TooEarly();
+        _syncScheduledPhase(caseId);
     }
 
     function closeCommitB(uint256 caseId) external {
         Case storage c = cases[caseId];
         if (c.phase != uint8(Phase.COMMIT_A) && c.phase != uint8(Phase.COMMIT_B)) revert BadPhase();
-        if (block.timestamp < pairSchedules[caseId].deadlineB) revert TooEarly();
-        if (_closeInsufficientInitialA(caseId)) return;
-        if (c.commitsA == 0 && c.challenges == 0) return _toUnresolved(caseId);
-
-        _openReveal(caseId);
+        (uint8 phase,) = _effectivePhase(caseId);
+        if (phase == uint8(Phase.COMMIT_A) || phase == uint8(Phase.COMMIT_B)) revert TooEarly();
+        _syncScheduledPhase(caseId);
     }
 
-    function _openReveal(uint256 caseId) internal {
-        Case storage c = cases[caseId];
-        uint8 previousPhase = c.phase;
-        c.phase = uint8(Phase.REVEAL);
-        c.phaseDeadline = uint40(block.timestamp + revealWindow);
-        emit PhaseChanged(caseId, previousPhase, uint8(Phase.REVEAL));
-    }
-
-    /// @notice Capability and configured floor for the initial-A early-exit rule.
     function initialCommitteeRevealFloor() external view returns (uint256) {
         return minRevealsPerCommittee;
+    }
+
+    /// @notice Read-only timing capability. The schedule can shorten when a third
+    /// commitment arrives; the closing time of a locked committee cannot extend.
+    function revealScheduleOf(uint256 caseId) external view returns (uint8 version, uint40 opensAt, uint40 deadline) {
+        Case storage c = cases[caseId];
+        if (c.phase == uint8(Phase.NONE)) revert BadPhase();
+        if (c.challenges == 0 && c.commitsA == 0 && block.timestamp >= pairSchedules[caseId].deadlineA) {
+            return (1, 0, 0);
+        }
+        opensAt = c.challenges == 0 && c.commitsA < minRevealsPerCommittee
+            ? pairSchedules[caseId].deadlineA : pairSchedules[caseId].deadlineB;
+        return (1, opensAt, _revealDeadline(opensAt));
+    }
+
+    function _revealDeadline(uint256 opensAt) internal view returns (uint40) {
+        uint256 end = opensAt + revealWindow;
+        if (end > type(uint40).max) revert BadSchedule();
+        return uint40(end);
     }
 
     function _initialABelowFloor(uint256 caseId) internal view returns (bool) {
@@ -576,12 +585,38 @@ contract Moderation is ReentrancyGuard {
             && block.timestamp >= pairSchedules[caseId].deadlineA;
     }
 
-    function _closeInsufficientInitialA(uint256 caseId) internal returns (bool) {
+    // One timing rule serves reads and writes. REVEAL remains the effective phase
+    // after its deadline until closeReveal performs the outcome/fallback work.
+    function _effectivePhase(uint256 caseId) internal view returns (uint8 phase, uint40 deadline) {
         Case storage c = cases[caseId];
-        if (c.phase != uint8(Phase.COMMIT_A) || !_initialABelowFloor(caseId)) return false;
-        if (c.commitsA == 0) _toUnresolved(caseId);
-        else _openReveal(caseId);
-        return true;
+        if (c.phase != uint8(Phase.COMMIT_A) && c.phase != uint8(Phase.COMMIT_B)) {
+            return (c.phase, c.phaseDeadline);
+        }
+        PairSchedule storage p = pairSchedules[caseId];
+        if (block.timestamp < p.deadlineA) return (uint8(Phase.COMMIT_A), p.deadlineA);
+        if (c.challenges == 0 && c.commitsA < minRevealsPerCommittee) {
+            if (c.commitsA == 0) return (uint8(Phase.UNRESOLVED), p.deadlineA);
+            return (uint8(Phase.REVEAL), _revealDeadline(p.deadlineA));
+        }
+        if (block.timestamp < p.deadlineB) return (uint8(Phase.COMMIT_B), p.deadlineB);
+        return (uint8(Phase.REVEAL), _revealDeadline(p.deadlineB));
+    }
+
+    // Materialize only the derived phase. Never base a reveal deadline on the
+    // advancing caller's timestamp. Returns true only for new zero-A completion.
+    function _syncScheduledPhase(uint256 caseId) internal returns (bool) {
+        Case storage c = cases[caseId];
+        (uint8 phase, uint40 deadline) = _effectivePhase(caseId);
+        if (phase == c.phase) return false;
+        if (phase == uint8(Phase.UNRESOLVED)) {
+            _toUnresolved(caseId);
+            return true;
+        }
+        uint8 previousPhase = c.phase;
+        c.phase = phase;
+        c.phaseDeadline = deadline;
+        emit PhaseChanged(caseId, previousPhase, phase);
+        return false;
     }
 
     /// @dev The outcome seed is armed at reveal close and consumed by `draw`, so
@@ -610,6 +645,7 @@ contract Moderation is ReentrancyGuard {
     ///      liability. This fallback settlement does not establish who caused
     ///      the round to fail.
     function closeReveal(uint256 caseId) external {
+        if (_syncScheduledPhase(caseId)) return;
         Case storage c = cases[caseId];
         if (c.phase != uint8(Phase.REVEAL)) revert BadPhase();
         // Keep the first target even after its hash is known or expired.
@@ -805,7 +841,7 @@ contract Moderation is ReentrancyGuard {
         c.phase = uint8(Phase.UNRESOLVED);
         emit PhaseChanged(caseId, previousPhase, c.phase);
         c.finalizedAt = uint40(block.timestamp);
-        refundOwed[caseId] += c.pot;
+        refundCredits[caseId] += c.pot;
         c.pot = 0;
         authority.completeCase(caseId);
         emit Unresolved(caseId);
@@ -880,10 +916,11 @@ contract Moderation is ReentrancyGuard {
     }
 
     function withdrawRefund(uint256 caseId) external nonReentrant {
+        _syncScheduledPhase(caseId);
         Case storage c = cases[caseId];
-        uint256 owed = refundOwed[caseId];
+        uint256 owed = refundCredits[caseId];
         if (owed == 0) revert NothingToClaim();
-        refundOwed[caseId] = 0;
+        refundCredits[caseId] = 0;
         address(token).safeTransfer(c.submitter, owed);
     }
 
@@ -1003,13 +1040,11 @@ contract Moderation is ReentrancyGuard {
     }
 
     function _currentCommittee(uint256 caseId) internal view returns (uint8) {
-        Case storage c = cases[caseId];
-        if (_initialABelowFloor(caseId)) return 0;
-        if (c.phase == uint8(Phase.COMMIT_B)) return 2;
-        if (c.phase != uint8(Phase.COMMIT_A)) return 0;
-        if (block.timestamp < pairSchedules[caseId].deadlineA) return 1;
-        if (c.challenges == 0 && c.commitsA == 0) return 0;
-        return 2;
+        (uint8 phase, uint40 deadline) = _effectivePhase(caseId);
+        if (block.timestamp >= deadline) return 0;
+        if (phase == uint8(Phase.COMMIT_A)) return 1;
+        if (phase == uint8(Phase.COMMIT_B)) return 2;
+        return 0;
     }
 
     function isEligible(uint256 caseId, address m) external view returns (bool) {
@@ -1027,8 +1062,18 @@ contract Moderation is ReentrancyGuard {
         return pairSchedules[caseId];
     }
 
-    function caseInfo(uint256 caseId) external view returns (Case memory) {
-        return cases[caseId];
+    function caseInfo(uint256 caseId) external view returns (Case memory c) {
+        c = cases[caseId];
+        (c.phase, c.phaseDeadline) = _effectivePhase(caseId);
+    }
+
+    /// @notice Includes a zero-A refund already due by schedule. Withdrawal
+    /// materializes completion and releases the case before paying the submitter.
+    function refundOwed(uint256 caseId) external view returns (uint256) {
+        Case storage c = cases[caseId];
+        (uint8 phase,) = _effectivePhase(caseId);
+        return refundCredits[caseId] + (phase == uint8(Phase.UNRESOLVED)
+            && c.phase != uint8(Phase.UNRESOLVED) ? c.pot : 0);
     }
 
     function voteOf(uint256 caseId, address m) external view returns (Vote memory) {

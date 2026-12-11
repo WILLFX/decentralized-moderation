@@ -38,6 +38,10 @@ pub(super) struct State {
     case_current: bool,
     moderator: Option<ModeratorEvidence>,
     next: Option<Uint256>,
+    browse: Vec<CaseEvidence>,
+    polling: bool,
+    poll_turn: usize,
+    case_needs_review: bool,
     review: Option<ReviewBinding>,
     last_transaction: Option<TransactionReturn>,
     work_ids: Vec<Uint256>,
@@ -79,12 +83,15 @@ impl State {
     pub(super) fn clear_context(&mut self) {
         self.selected = None;
         self.case_current = false;
+        self.case_needs_review = false;
+        self.poll_turn = 0;
         self.work.clear();
         self.journey.observed_at = None;
         self.journey.follow_case = None;
         self.journey.return_to_vote = None;
         self.moderator = None;
         self.next = None;
+        self.browse.clear();
         self.review = None;
         self.work_ids.clear();
         self.work_next = 0;
@@ -97,6 +104,7 @@ const IDS: &[&str] = &[
     "more-work",
     "check-reveal",
     "refresh-vote-time",
+    "refresh-stale-case",
     "refresh-action-time",
     "load-cases",
     "include-closed-cases",
@@ -238,6 +246,7 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
     filter.forget();
     bind(app.clone(), "read-case", Command::Read);
     bind(app.clone(), "refresh-vote-time", Command::RefreshSelected);
+    bind(app.clone(), "refresh-stale-case", Command::RefreshSelected);
     bind(app.clone(), "refresh-action-time", Command::RefreshSelected);
     bind(app.clone(), "refresh-stake", Command::ReadStake);
     bind(app.clone(), "load-review", Command::Review);
@@ -790,19 +799,23 @@ fn render_controls(app: &App) {
         disabled("stake", existing_only || pending.is_some() || !a.stake);
         disabled("withdraw-stake", pending.is_some() || !a.withdraw);
     }
+    disabled(
+        "load-review",
+        !app.controls.case_current || app.controls.selected.is_none(),
+    );
+    disabled("guidelines-read", !app.controls.case_current);
+    disabled("content-read", !app.controls.case_current);
+    disabled(
+        "refresh-stale-case",
+        !current || app.controls.selected.is_none(),
+    );
     let Ok(e) = selected(app) else {
         return;
     };
     let actions = case_actions(&e.snapshot, e.eligibility);
     let c = &e.snapshot.case;
-    text(
-        "draft-approve",
-        &format!("Save private choice: {}", view::choice(c.action_type, 1)),
-    );
-    text(
-        "draft-reject",
-        &format!("Save private choice: {}", view::choice(c.action_type, 2)),
-    );
+    text("draft-approve", view::choice(c.action_type, 1));
+    text("draft-reject", view::choice(c.action_type, 2));
     text("case-facts", &case_summary(e));
     text(
         "phase-timing",
@@ -887,7 +900,7 @@ fn render_controls(app: &App) {
                     .is_ok_and(|v| app.vault.is_backed_up(&v.context()).unwrap_or(false)),
             )
         } else if actions.allowed(Action::Reveal) {
-            "Check readiness, then reveal. Both guards run again before disclosure."
+            "Reveal your saved vote before the deadline. Safety checks run when you send."
         } else if [
             Action::CloseCommitA,
             Action::CloseCommitB,
@@ -899,7 +912,9 @@ fn render_controls(app: &App) {
         .iter()
         .any(|action| actions.allowed(*action))
         {
-            "Anyone can advance this case. The available action is below; it is separate from your vote duty."
+            "Waiting for review completion. A permissionless operator transaction is still needed; Advanced case operations shows it."
+        } else if actions.allowed(Action::Challenge) && e.challenge_bound {
+            "You can contest this outcome. A challenge records an opposing public vote and can freeze your stake if the outcome stands."
         } else if let Some(note) = participation_note.as_deref() {
             note
         } else {
@@ -1124,7 +1139,7 @@ fn confirmation(app: &App, command: Command) -> Option<String> {
         })
         .unwrap_or_default();
     let message = match command {
-        Command::Draft(vote) => format!("Save this private choice?\n{}\nNo transaction is sent.", context.map(|e|view::choice(e.snapshot.case.action_type,vote)).unwrap_or("No case selected")),
+        Command::Draft(_) => return None,
         Command::Change(vote) => format!("Change the saved choice to: {}?\nNo transaction is sent. Save and verify new recovery before committing.", context.map(|e|view::choice(e.snapshot.case.action_type,vote)).unwrap_or("No case selected")),
         Command::Commit => format!("Commit the saved choice: {}?\nYou must return to reveal before the deadline, then settle after the case ends. Missing reveal can add frozen time. Keep your verified recovery file and password.", context.and_then(|e|local_record(app,e).ok().map(|v|view::choice(e.snapshot.case.action_type,v.vote))).unwrap_or("No matching choice")),
         Command::Reveal => "Reveal the saved choice and salt publicly? The full finalized-state and inclusion-time guard must pass before disclosure, even after an earlier readiness check.".into(),
@@ -1187,6 +1202,10 @@ fn dispatch(app: Rc<RefCell<App>>, command: Command) {
     }
     if app.borrow().busy || app.borrow().controls.pending.is_some() {
         return;
+    }
+    {
+        let mut a = app.borrow_mut();
+        a.controls.journey.revision = a.controls.journey.revision.wrapping_add(1);
     }
     let message = confirmation(&app.borrow(), command);
     if let Some(message) = message {
@@ -1556,6 +1575,7 @@ fn choose(app: &Rc<RefCell<App>>, e: CaseEvidence) {
         a.controls.journey.follow_case = Some(e.snapshot.case_id);
         a.controls.selected = Some(e);
         a.controls.case_current = true;
+        a.controls.case_needs_review = false;
         if !keep {
             a.controls.review = None;
             a.controls.changing = None;
@@ -1616,6 +1636,66 @@ async fn removal_case(s: &Session, id: Uint256) -> Result<CaseEvidence> {
     Ok(e)
 }
 
+async fn load_review(app: &Rc<RefCell<App>>, s: &Session) -> Result<String> {
+    let mut e = selected(&app.borrow())?.clone();
+    if e.snapshot.case.action_type == 1 {
+        app.borrow_mut().controls.case_current = false;
+        e = removal_case(&s, e.snapshot.case_id).await?;
+        choose(app, e.clone());
+    }
+    app.borrow_mut().controls.review = None;
+    input("guidelines-read").set_checked(false);
+    input("content-read").set_checked(false);
+    let r = evidence::load_review(&s.profile, &e.snapshot.case.meta_hash, &e.topics).await?;
+    s.current()?;
+    let valid = r.metadata.is_some();
+    text(
+        "metadata-summary",
+        &r.metadata
+            .as_ref()
+            .map(|m| format!("{} · {} topic(s)", m.title, m.topics.len()))
+            .unwrap_or_else(|| "Metadata could not be verified. See its details below.".into()),
+    );
+    let guidelines = r.guidelines_text.is_some();
+    text(
+        "metadata",
+        &r.metadata.as_ref().map(view::metadata).unwrap_or_else(|| {
+            format!(
+                "Metadata is invalid or unavailable: {}",
+                r.metadata_error.unwrap_or("UNKNOWN")
+            )
+        }),
+    );
+    text(
+        "guidelines",
+        &r.guidelines_text.clone().unwrap_or_else(|| {
+            format!(
+                "Pinned guideline content could not be verified: {}",
+                r.guidelines_error.unwrap_or("UNKNOWN")
+            )
+        }),
+    );
+    if let Ok(url) = evidence::content_url(&s.profile, &e.snapshot.case.content_hash) {
+        element("content-link")
+            .set_attribute("href", &url)
+            .map_err(|_| "INVALID_CONTENT_URL")?;
+    }
+    app.borrow_mut().controls.review = Some(ReviewBinding {
+        case_id: e.snapshot.case_id,
+        meta_hash: e.snapshot.case.meta_hash,
+        content_hash: e.snapshot.case.content_hash,
+        round: e.snapshot.case.challenges,
+        guidelines_hash: s.profile.deployment.guidelines.hash.clone(),
+        metadata_valid: valid,
+        guidelines_valid: guidelines,
+    });
+    Ok(notice(if guidelines {
+        "Review documents loaded. Read the guidelines and content before preparing a vote."
+    } else {
+        "Guidelines could not be authenticated. Vote preparation is blocked."
+    }))
+}
+
 async fn show_case(app: &Rc<RefCell<App>>, s: &Session, id: Uint256) -> Result<()> {
     app.borrow_mut().controls.case_current = false;
     text(
@@ -1625,6 +1705,25 @@ async fn show_case(app: &Rc<RefCell<App>>, s: &Session, id: Uint256) -> Result<(
     let e = s.read(id, "latest").await?;
     s.current()?;
     choose(app, e);
+    let need_review = app.borrow().controls.review.is_none()
+        && app
+            .borrow()
+            .controls
+            .selected
+            .as_ref()
+            .is_some_and(|e| [1, 2, 4].contains(&e.snapshot.case.phase));
+    if need_review {
+        if let Err(code) = load_review(app, s).await {
+            s.current()?;
+            text(
+                "review-note",
+                &format!(
+                    "Review documents could not be loaded. Retry below. {}",
+                    view::error(code)
+                ),
+            );
+        }
+    }
     render(&app.borrow());
     Ok(())
 }
@@ -1639,7 +1738,14 @@ fn broadcast_result(app: &Rc<RefCell<App>>, s: &Session, result: Broadcast, stak
         .operation
         .clone()
         .unwrap_or_default();
-    app.borrow_mut().controls.clear_context();
+    if stake {
+        app.borrow_mut().controls.clear_context();
+    } else {
+        let mut a = app.borrow_mut();
+        a.controls.case_current = false;
+        a.controls.moderator = None;
+        a.controls.changing = None;
+    }
     app.borrow_mut().controls.journey.follow_case = follow;
     clear_dom();
     text(
@@ -1951,6 +2057,7 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
                 ),
             );
             journey::browse_rows(&page.cases);
+            app.borrow_mut().controls.browse = page.cases.clone();
             app.borrow_mut().controls.next = page.next_cursor;
             notice(&format!(
                 "Scanned {} case IDs, showing {} {}. {} Checked at block {}.",
@@ -2006,68 +2113,7 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
                 "Listing status could not be checked. Case and vote actions still use their own fresh evidence."
             })
         }
-        Command::Review => {
-            let mut e = selected(&app.borrow())?.clone();
-            if e.snapshot.case.action_type == 1 {
-                app.borrow_mut().controls.case_current = false;
-                e = removal_case(&s, e.snapshot.case_id).await?;
-                choose(app, e.clone());
-            }
-            app.borrow_mut().controls.review = None;
-            input("guidelines-read").set_checked(false);
-            input("content-read").set_checked(false);
-            let r =
-                evidence::load_review(&s.profile, &e.snapshot.case.meta_hash, &e.topics).await?;
-            s.current()?;
-            let valid = r.metadata.is_some();
-            text(
-                "metadata-summary",
-                &r.metadata
-                    .as_ref()
-                    .map(|m| format!("{} · {} topic(s)", m.title, m.topics.len()))
-                    .unwrap_or_else(|| {
-                        "Metadata could not be verified. See its details below.".into()
-                    }),
-            );
-            let guidelines = r.guidelines_text.is_some();
-            text(
-                "metadata",
-                &r.metadata.as_ref().map(view::metadata).unwrap_or_else(|| {
-                    format!(
-                        "Metadata is invalid or unavailable: {}",
-                        r.metadata_error.unwrap_or("UNKNOWN")
-                    )
-                }),
-            );
-            text(
-                "guidelines",
-                &r.guidelines_text.clone().unwrap_or_else(|| {
-                    format!(
-                        "Pinned guideline content could not be verified: {}",
-                        r.guidelines_error.unwrap_or("UNKNOWN")
-                    )
-                }),
-            );
-            if let Ok(url) = evidence::content_url(&s.profile, &e.snapshot.case.content_hash) {
-                element("content-link")
-                    .set_attribute("href", &url)
-                    .map_err(|_| "INVALID_CONTENT_URL")?;
-            }
-            app.borrow_mut().controls.review = Some(ReviewBinding {
-                case_id: e.snapshot.case_id,
-                meta_hash: e.snapshot.case.meta_hash,
-                content_hash: e.snapshot.case.content_hash,
-                round: e.snapshot.case.challenges,
-                guidelines_hash: s.profile.deployment.guidelines.hash.clone(),
-                metadata_valid: valid,
-                guidelines_valid: guidelines,
-            });
-            notice(if guidelines {
-                "Review documents loaded. Read the guidelines and content before preparing a vote."
-            } else {
-                "Guidelines could not be authenticated. Vote preparation is blocked."
-            })
-        }
+        Command::Review => load_review(app, &s).await?,
         Command::Draft(vote) => {
             let e = selected(&app.borrow())?.clone();
             if !review_allowed(&app.borrow(), &e, vote) {
@@ -2184,4 +2230,317 @@ async fn coordinated(a: &Rc<RefCell<App>>, command: Command) -> Result<String> {
         },
     )
     .await?
+}
+
+fn editing_control() -> bool {
+    document().active_element().is_some_and(|e| e.matches("textarea,select,input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]),[contenteditable=true]").unwrap_or(true))
+}
+fn poll_owns_ui(app: &Rc<RefCell<App>>, revision: u64, interaction: u64) -> bool {
+    let a = app.borrow();
+    !document().hidden()
+        && !a.busy
+        && a.controls.pending.is_none()
+        && a.controls.changing.is_none()
+        && a.controls.journey.revision == revision
+        && a.controls.journey.interaction.get() == interaction
+        && !a.controls.journey.pointer_down.get()
+        && !a.controls.journey.key_down.get()
+        && !document()
+            .get_selection()
+            .ok()
+            .flatten()
+            .is_some_and(|selection| !selection.is_collapsed())
+        && !editing_control()
+}
+
+pub(super) fn poll_visible(app: &Rc<RefCell<App>>) {
+    if editing_control() {
+        return;
+    }
+    {
+        let a = app.borrow();
+        if document().hidden()
+            || a.busy
+            || a.controls.polling
+            || a.controls.pending.is_some()
+            || a.controls.changing.is_some()
+            || !a.wallet.connected
+        {
+            return;
+        }
+    }
+    let receipt = {
+        let a = app.borrow();
+        a.controls
+            .last_transaction
+            .as_ref()
+            .filter(|tx| {
+                a.wallet
+                    .account
+                    .as_ref()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(&tx.voter))
+                    && a.profile.as_ref().is_some_and(|p| {
+                        p.deployment.chain_id == tx.profile.deployment.chain_id
+                            && p.deployment
+                                .moderation
+                                .address
+                                .eq_ignore_ascii_case(&tx.profile.deployment.moderation.address)
+                    })
+            })
+            .and_then(|tx| {
+                crate::moderator::requests::load(&tx.profile, &tx.voter)
+                    .ok()
+                    .and_then(|rows| {
+                        rows.into_iter()
+                            .find(|r| !r.settled && r.hash.as_deref() == Some(tx.hash.as_str()))
+                    })
+                    .map(|_| (tx.profile.clone(), tx.hash.clone()))
+            })
+    };
+    let turn = {
+        let mut a = app.borrow_mut();
+        let turn = a.controls.poll_turn;
+        a.controls.poll_turn = turn.wrapping_add(1);
+        turn
+    };
+    let (revision, interaction, view, ids) = {
+        let a = app.borrow();
+        if document().hidden()
+            || a.busy
+            || a.controls.polling
+            || a.controls.pending.is_some()
+            || a.controls.changing.is_some()
+            || !a.wallet.connected
+        {
+            return;
+        }
+        let ids = match a.controls.journey.view {
+            journey::View::Case | journey::View::Operator if !a.controls.case_needs_review => a
+                .controls
+                .selected
+                .as_ref()
+                .map(|e| vec![e.snapshot.case_id])
+                .unwrap_or_default(),
+            journey::View::Work => {
+                let mut rows = a
+                    .controls
+                    .work
+                    .iter()
+                    .filter(|(_, e)| e.as_ref().map_or(true, |e| !e.snapshot.vote.settled))
+                    .collect::<Vec<_>>();
+                rows.sort_by_key(|(id, e)| {
+                    e.as_ref()
+                        .map(|e| (view::work_order(&e.snapshot, e.eligibility), *id))
+                        .unwrap_or(((1, 0), *id))
+                });
+                // Local time schedules reads only; it never authorizes an action.
+                let now = (js_sys::Date::now() / 1000.0) as u64;
+                let urgent = rows
+                    .iter()
+                    .filter(|(_, e)| {
+                        e.as_ref().is_ok_and(|e| {
+                            case_actions(&e.snapshot, e.eligibility).allowed(Action::Reveal)
+                                || view::deadline(&e.snapshot)
+                                    .is_some_and(|(_, at)| at <= now.saturating_add(300))
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let mut ids = Vec::new();
+                if let Some((id, _)) = urgent.first() {
+                    ids.push(*id);
+                }
+                if urgent.len() > 1 {
+                    ids.push(urgent[1 + turn % (urgent.len() - 1)].0);
+                }
+                if turn % 4 == 0 && ids.len() < 2 {
+                    let rest = rows
+                        .iter()
+                        .filter(|(id, _)| !ids.contains(id))
+                        .collect::<Vec<_>>();
+                    if !rest.is_empty() {
+                        ids.push(rest[(turn / 4) % rest.len()].0);
+                    }
+                }
+                ids
+            }
+            journey::View::Browse if turn % 4 == 0 && !a.controls.browse.is_empty() => {
+                let rows = &a.controls.browse;
+                (0..rows.len().min(2))
+                    .map(|n| rows[((turn / 4) * 2 + n) % rows.len()].snapshot.case_id)
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        (
+            a.controls.journey.revision,
+            a.controls.journey.interaction.get(),
+            a.controls.journey.view,
+            ids,
+        )
+    };
+    if ids.is_empty() && receipt.is_none() {
+        return;
+    }
+    let Ok(session) = session(app) else {
+        return;
+    };
+    app.borrow_mut().controls.polling = true;
+    let app = app.clone();
+    spawn_local(async move {
+        let had_receipt = receipt.is_some();
+        if let Some((profile, hash)) = receipt {
+            let current = session.active.clone();
+            let _ = crate::browser::coordination::run_if_available(
+                "swarm-moderator-requests-v1",
+                crate::browser::coordination::Errors {
+                    unavailable: "REQUEST_COORDINATION_UNAVAILABLE",
+                    busy: "REQUEST_BUSY_IN_ANOTHER_TAB",
+                    failed: "REQUEST_COORDINATION_FAILED",
+                },
+                move || {
+                    let profile = profile.clone();
+                    let hash = hash.clone();
+                    let current = current.clone();
+                    async move {
+                        if !current() {
+                            return Err("CONTEXT_CHANGED");
+                        }
+                        workflow::receipt(&profile, &hash).await
+                    }
+                },
+            )
+            .await;
+        }
+        for id in ids {
+            if !poll_owns_ui(&app, revision, interaction) || session.current().is_err() {
+                break;
+            }
+            let previous = {
+                let a = app.borrow();
+                match view {
+                    journey::View::Case | journey::View::Operator if a.controls.case_current => {
+                        a.controls.selected.clone()
+                    }
+                    journey::View::Work => a
+                        .controls
+                        .work
+                        .iter()
+                        .find(|(known, _)| *known == id)
+                        .and_then(|(_, e)| e.as_ref().ok())
+                        .cloned(),
+                    journey::View::Browse => a
+                        .controls
+                        .browse
+                        .iter()
+                        .find(|e| e.snapshot.case_id == id)
+                        .cloned(),
+                    _ => None,
+                }
+            };
+            if let Some(previous) = previous {
+                match evidence::case_changed(&session.profile, &session.voter, &previous).await {
+                    Ok(false) => continue,
+                    Ok(true) => {}
+                    Err(_) => {
+                        if poll_owns_ui(&app, revision, interaction) && session.current().is_ok() {
+                            if matches!(view, journey::View::Case | journey::View::Operator) {
+                                app.borrow_mut().controls.case_current = false;
+                                render(&app.borrow());
+                            } else {
+                                journey::card_unavailable(id, view);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                if !poll_owns_ui(&app, revision, interaction) || session.current().is_err() {
+                    break;
+                }
+            }
+            let result = if matches!(view, journey::View::Case | journey::View::Operator)
+                && app
+                    .borrow()
+                    .controls
+                    .selected
+                    .as_ref()
+                    .is_some_and(|e| e.snapshot.case.action_type == 1)
+            {
+                removal_case(&session, id).await
+            } else {
+                session.read(id, "latest").await
+            };
+            if session.current().is_err() || !poll_owns_ui(&app, revision, interaction) {
+                break;
+            }
+            match result {
+                Ok(e) => {
+                    if matches!(view, journey::View::Case | journey::View::Operator) {
+                        if app
+                            .borrow()
+                            .controls
+                            .selected
+                            .as_ref()
+                            .is_none_or(|current| current.snapshot.case_id != id)
+                        {
+                            break;
+                        }
+                        let changed = app.borrow().controls.selected.as_ref().is_none_or(|old| {
+                            old.snapshot.case.challenges != e.snapshot.case.challenges
+                                || old.snapshot.case.meta_hash != e.snapshot.case.meta_hash
+                                || old.snapshot.case.content_hash != e.snapshot.case.content_hash
+                                || old.snapshot.case.action_type != e.snapshot.case.action_type
+                                || old.snapshot.case.target_case_id
+                                    != e.snapshot.case.target_case_id
+                                || old.target_moderation != e.target_moderation
+                                || old.topics != e.topics
+                        });
+                        if changed {
+                            app.borrow_mut().controls.case_needs_review = true;
+                            app.borrow_mut().controls.case_current = false;
+                            render(&app.borrow());
+                            text("stale-case-note", "The round or review material changed. Your current review is retained; open the current case evidence before taking another action.");
+                            continue;
+                        } else {
+                            let mut a = app.borrow_mut();
+                            a.controls.selected = Some(e);
+                            a.controls.case_current = true;
+                            a.controls.journey.observed_at = journey::now();
+                            a.controls.journey.returned = false;
+                        }
+                        render(&app.borrow());
+                    } else {
+                        journey::update_card(&e, view);
+                        let mut a = app.borrow_mut();
+                        if view == journey::View::Work {
+                            if let Some((_, old)) =
+                                a.controls.work.iter_mut().find(|(known, _)| *known == id)
+                            {
+                                *old = Ok(e);
+                            }
+                        } else if let Some(old) = a
+                            .controls
+                            .browse
+                            .iter_mut()
+                            .find(|old| old.snapshot.case_id == id)
+                        {
+                            *old = e;
+                        }
+                    }
+                }
+                Err(_) => {
+                    if matches!(view, journey::View::Case | journey::View::Operator) {
+                        app.borrow_mut().controls.case_current = false;
+                        render(&app.borrow());
+                        text("stale-case-note", "Could not update this case. Retrying while this page is open; previous evidence is not current.");
+                    } else {
+                        journey::card_unavailable(id, view);
+                    }
+                }
+            }
+        }
+        app.borrow_mut().controls.polling = false;
+        if had_receipt && session.current().is_ok() && poll_owns_ui(&app, revision, interaction) {
+            render(&app.borrow());
+        }
+    });
 }

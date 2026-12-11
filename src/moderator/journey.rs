@@ -10,6 +10,7 @@ pub(super) enum View {
     Stake,
     Source,
     Records,
+    Operator,
 }
 impl View {
     pub(super) fn name(self) -> &'static str {
@@ -21,6 +22,7 @@ impl View {
             Self::Stake => "stake",
             Self::Source => "source",
             Self::Records => "records",
+            Self::Operator => "operator",
         }
     }
     fn heading(self) -> &'static str {
@@ -32,6 +34,7 @@ impl View {
             Self::Stake => "stake-heading",
             Self::Source => "source-heading",
             Self::Records => "records-heading",
+            Self::Operator => "operator-heading",
         }
     }
     fn parse(value: &str) -> Option<Self> {
@@ -43,6 +46,7 @@ impl View {
             "stake" => Self::Stake,
             "source" => Self::Source,
             "records" => Self::Records,
+            "operator" => Self::Operator,
             _ => return None,
         })
     }
@@ -51,6 +55,9 @@ impl View {
 pub(super) struct State {
     pub view: View,
     pub revision: u64,
+    pub interaction: Rc<std::cell::Cell<u64>>,
+    pub pointer_down: Rc<std::cell::Cell<bool>>,
+    pub key_down: Rc<std::cell::Cell<bool>>,
     pub observed_at: Option<f64>,
     pub returned: bool,
     pub follow_case: Option<Uint256>,
@@ -104,6 +111,14 @@ pub(super) fn show(app: &Rc<RefCell<App>>, view: View, user: bool) {
     render(&app.borrow());
     super::presentation_state(&app.borrow());
     focus(view.heading());
+    if user && app.borrow().wallet.connected && !app.borrow().busy {
+        match view {
+            View::Work => dispatch(app.clone(), Command::Work(false)),
+            View::Browse => dispatch(app.clone(), Command::Page(false)),
+            View::Stake => dispatch(app.clone(), Command::ReadStake),
+            _ => {}
+        }
+    }
 }
 pub(super) fn now() -> Option<f64> {
     web_sys::window()?
@@ -113,6 +128,31 @@ pub(super) fn now() -> Option<f64> {
 }
 pub(super) fn render(app: &App) {
     let j = &app.controls.journey;
+    hidden(
+        "stale-case",
+        !matches!(j.view, View::Case | View::Operator)
+            || app.controls.selected.is_none()
+            || app.controls.case_current,
+    );
+    text(
+        "stale-case-note",
+        if app.controls.case_needs_review {
+            "The round or review material changed. Your previous review is retained. Refresh the current case to review the change before acting."
+        } else {
+            "Current case evidence is not verified. Refresh it before reviewing or acting; saved choices and acknowledgements are retained."
+        },
+    );
+    hidden("review-acknowledgements", !app.controls.case_current);
+    if j.view != View::Case {
+        let backup = element("backup-controls");
+        if backup
+            .parent_element()
+            .is_none_or(|p| p.id() != "backup-home")
+        {
+            let _ = element("backup-home").append_child(&backup);
+        }
+        hidden("backup-controls", false);
+    }
     let _ = element("moderator-skip").set_attribute("href", &format!("#{}", j.view.heading()));
     let nodes = element("app").query_selector_all("[data-view]").unwrap();
     for i in 0..nodes.length() {
@@ -187,9 +227,10 @@ pub(super) fn render(app: &App) {
                         .unwrap_or_else(|| "not connected".into())
                 )
             })
-            .unwrap_or_else(|| "Choose a source and connect your account.".into()),
+            .unwrap_or_else(|| "Account not connected".into()),
     );
     hidden("work-setup", app.wallet.connected);
+    hidden("work-connected", !app.wallet.connected);
     let tx = app
         .controls
         .last_transaction
@@ -213,6 +254,12 @@ pub(super) fn render(app: &App) {
     );
     let last = app.controls.last_transaction.as_ref().filter(|tx| {
         !tx.stake
+            && app.wallet.connected
+            && app
+                .wallet
+                .account
+                .as_ref()
+                .is_some_and(|v| v.eq_ignore_ascii_case(&tx.voter))
             && tx.case_id.is_some()
             && app.profile.as_ref().is_some_and(|p| {
                 p.deployment.chain_id == tx.profile.deployment.chain_id
@@ -278,6 +325,16 @@ pub(super) fn render(app: &App) {
     if let Some(e) = e {
         let s = &e.snapshot;
         let actions = case_actions(s, e.eligibility);
+        hidden(
+            "load-review",
+            !app.controls.case_current
+                || app
+                    .controls
+                    .review
+                    .as_ref()
+                    .is_some_and(|r| r.metadata_valid && r.guidelines_valid),
+        );
+        text("load-review", "Read the case materials");
         text(
             "close-a",
             if initial_a_below_floor(s) {
@@ -290,7 +347,10 @@ pub(super) fn render(app: &App) {
                 "Close first committee"
             },
         );
-        hidden("challenge-section", s.case.phase != 4);
+        hidden(
+            "challenge-section",
+            !app.controls.case_current || !actions.allowed(Action::Challenge),
+        );
         hidden("challenge-limit", e.challenge_bound);
         text(
             "challenge",
@@ -310,7 +370,11 @@ pub(super) fn render(app: &App) {
         text("case-question", &view::question(&s.case));
         text(
             "case-state",
-            &format!("{} · round {}", actions.state, s.case.challenges),
+            &if app.controls.case_current {
+                view::phase_label(s).to_owned()
+            } else {
+                format!("Last verified: {}", view::phase_label(s))
+            },
         );
         let timing = if s.case.phase == 3 && s.outcome_recovery.as_ref().is_some_and(|r| r.cached())
         {
@@ -333,23 +397,54 @@ pub(super) fn render(app: &App) {
                 .map(|(label, n)| format!("{label}: {} (at this read)", moment(n)))
                 .unwrap_or_else(|| "No current phase deadline.".into())
         };
-        text("case-timing", &timing);
-        if recorded
-            && s.vote.revealed == 0
-            && [1, 2].contains(&s.case.phase)
-            && !initial_a_below_floor(s)
-        {
-            if s.case.phase == 1
-                && s.case.challenges == 0
-                && s.initial_committee_floor
-                    .is_some_and(|floor| Uint256::from_u64(s.case.commits_a.into()) < floor)
-            {
-                text("case-timing", &format!("Commit confirmed. Check back at Committee A's deadline: {}. If A remains below the minimum, anyone can open reveal then. Refresh for the actual reveal deadline.", moment(s.schedule.deadline_a)));
+        text(
+            "case-timing",
+            if s.case.phase == 3 && s.case.outcome_seed_block != 0 {
+                "Waiting for review completion. No new vote is needed."
             } else {
-                text("case-timing", &format!("Commit confirmed. Reveal becomes possible after both committees close. Committee B is currently scheduled to close at {}. Refresh then for the actual reveal deadline.", moment(s.schedule.deadline_b)));
+                &timing
+            },
+        );
+        if recorded && s.vote.revealed == 0 && [1, 2].contains(&s.case.phase) {
+            if !s.initial_committee_floor.known() {
+                text("case-timing", "Voting timing is not currently verified. Keep your saved vote; this page will retry the read.");
+            } else if let Some(schedule) = &e.reveal_schedule {
+                if s.case.phase == 2 && s.case.commits_b >= 3 {
+                    text("case-timing", &format!("Reveal opens {}. Its deadline is fixed at {}. Missing it can freeze your stake.", moment(schedule.opens_at), moment(schedule.deadline)));
+                } else {
+                    // Version-1 schedules use a fixed 15-minute third-vote window.
+                    let earliest = if s.case.phase == 1 {
+                        let a_close = if s.case.commits_a >= 3 {
+                            s.schedule.deadline_a
+                        } else {
+                            s.schedule
+                                .deadline_a
+                                .min(s.source.timestamp.saturating_add(900))
+                        };
+                        let via_b = a_close.saturating_add(900).min(schedule.opens_at);
+                        if s.case.challenges == 0
+                            && s.initial_committee_floor.minimum().is_some_and(|floor| {
+                                Uint256::from_u64(s.case.commits_a.into()) < floor
+                            })
+                        {
+                            via_b.min(s.schedule.deadline_a)
+                        } else {
+                            via_b
+                        }
+                    } else {
+                        s.source
+                            .timestamp
+                            .saturating_add(900)
+                            .min(schedule.opens_at)
+                    };
+                    text("case-timing", &format!("Check back by {}: reveal may open from then as voting finishes. Once it opens, you have {} to reveal; missing it can freeze your stake. This page watches for changes while open.", moment(earliest), view::duration(schedule.deadline.saturating_sub(schedule.opens_at))));
+                }
+            } else if !initial_a_below_floor(s) {
+                text("case-timing", &format!("Vote recorded. Current voting deadline: {}. Reveal timing is not yet verified; this page checks for updates. Older deployments can still need operator advancement.", moment(if s.case.phase == 1 && s.initial_committee_floor.minimum().is_some_and(|floor| Uint256::from_u64(s.case.commits_a.into()) < floor) { s.schedule.deadline_a } else { s.schedule.deadline_b })));
             }
         }
-        let selection = view::eligibility_guidance(s, e.eligibility_schedule.as_ref());
+        let selection =
+            view::eligibility_guidance(s, e.eligibility_schedule.as_ref(), e.stake_established);
         text("eligibility-timing", selection.as_deref().unwrap_or(""));
         hidden("eligibility-timing", selection.is_none());
         let draw_note = view::draw_phase_note(s);
@@ -380,8 +475,36 @@ pub(super) fn render(app: &App) {
         );
         hidden("participation-stake", !stake_route);
         hidden("participation-browse", stake_route);
-        let prepare = !recorded && actions.allowed(Action::Commit);
+        let prepare = app.controls.case_current && !recorded && actions.allowed(Action::Commit);
+        let host = element(if j.view == View::Case && prepare {
+            "commit-backup-slot"
+        } else {
+            "backup-home"
+        });
+        let backup = element("backup-controls");
+        if backup.parent_element().is_none_or(|p| p.id() != host.id()) {
+            let _ = host.append_child(&backup);
+        }
+        hidden(
+            "operator-route",
+            ![
+                Action::CloseCommitA,
+                Action::CloseCommitB,
+                Action::CloseReveal,
+                Action::Draw,
+                Action::CacheOutcome,
+                Action::ExpireOutcome,
+                Action::CloseChallenge,
+                Action::WithdrawRefund,
+            ]
+            .iter()
+            .any(|action| actions.allowed(*action)),
+        );
         let saved = local_record(app, e);
+        hidden(
+            "backup-controls",
+            j.view == View::Case && (saved.is_err() || !app.vault.is_unlocked()),
+        );
         let editing = app.controls.changing.as_ref().is_some_and(|old| {
             saved.as_ref().is_ok_and(|v| v == old) && app.vault.can_correct(old)
         });
@@ -389,16 +512,14 @@ pub(super) fn render(app: &App) {
         hidden("commit-controls", !prepare || editing);
         hidden(
             "reveal-controls",
-            !recorded
+            !app.controls.case_current
+                || !recorded
                 || s.vote.settled
                 || s.vote.revealed != 0
                 || s.vote.round != s.case.challenges
                 || ![1, 2].contains(&s.vote.committee),
         );
-        hidden(
-            "settlement-controls",
-            !actions.allowed(Action::Claim) && !actions.allowed(Action::WithdrawRefund),
-        );
+        hidden("settlement-controls", !actions.allowed(Action::Claim));
         for (id, action) in ACTIONS {
             if *action != Action::Challenge {
                 hidden(id, !actions.allowed(*action));
@@ -414,6 +535,7 @@ pub(super) fn render(app: &App) {
                 Action::CacheOutcome,
                 Action::ExpireOutcome,
                 Action::CloseChallenge,
+                Action::WithdrawRefund,
             ]
             .iter()
             .any(|a| actions.allowed(*a))
@@ -421,10 +543,11 @@ pub(super) fn render(app: &App) {
         );
         hidden(
             "unlock-saved-vote",
-            !recorded
-                || s.vote.settled
-                || s.vote.revealed != 0
-                || (app.vault.is_unlocked() && local_record(app, e).is_ok()),
+            !(actions.allowed(Action::Commit) && !app.vault.is_unlocked()
+                || recorded
+                    && !s.vote.settled
+                    && s.vote.revealed == 0
+                    && (!app.vault.is_unlocked() || local_record(app, e).is_err())),
         );
         text(
             "unlock-saved-vote",
@@ -444,7 +567,7 @@ pub(super) fn render(app: &App) {
             },
         );
         text(
-            "settlement-summary",
+            "operator-refund-summary",
             &if s.refund_owed != Uint256::ZERO {
                 format!(
                     "Refund: {} to original submitter {}. Anyone can trigger withdrawal; the contract always pays that original submitter address.",
@@ -459,7 +582,36 @@ pub(super) fn render(app: &App) {
             },
         );
 
+        text("settlement-summary", "Claim any reward and settle this vote. Settlement releases its stake obligation and applies any freeze due under the result.");
+        text(
+            "selection-details",
+            &e.eligibility_schedule
+                .as_ref()
+                .map(|v| {
+                    format!(
+                        "Required zero bits: {}. Threshold locked: {}. Next widening: {}.",
+                        v.bits, v.locked, v.next_widen_at
+                    )
+                })
+                .unwrap_or_else(|| {
+                    "No current selection detail supplied by this deployment.".into()
+                }),
+        );
         if !app.controls.case_current {
+            hidden("progress-controls", true);
+            text(
+                "case-timing",
+                &view::deadline(s)
+                    .map(|(label, at)| {
+                        format!(
+                            "Last observed {label}: {}. Current state is unverified.",
+                            moment(at)
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        "Previous state is historical; current timing is unverified.".into()
+                    }),
+            );
             text("next-step", "Fresh case evidence is unavailable. Refresh before continuing; your reviewed documents and saved recovery are retained.");
         }
         elapsed(app);
@@ -603,7 +755,7 @@ pub(super) fn elapsed(app: &App) {
     let age = elapsed
         .map(|n| {
             format!(
-                "Read {} ago · source block {}. Local elapsed time is an estimate.",
+                "Last verified {} ago. Checking automatically while this page is open (block {}).",
                 format!("{} min {} sec", n / 60, n % 60),
                 e.snapshot.source.number
             )
@@ -613,7 +765,7 @@ pub(super) fn elapsed(app: &App) {
     text(
         "return-note",
         if j.returned {
-            "You returned to this tab. Refresh case evidence before continuing; the saved choice and review are retained."
+            "Checking for changes since you left. Your saved choice and recovery are retained."
         } else {
             ""
         },
@@ -627,7 +779,7 @@ pub(super) fn elapsed(app: &App) {
             text(
                 "next-step",
                 &if remaining == 0 {
-                    "The reveal deadline has been reached on this device. Refresh the case.".into()
+                    "The countdown has ended. Checking the chain for current availability.".into()
                 } else {
                     format!(
                         "Your reveal is due in {} min (device-time estimate). {}",
@@ -658,18 +810,7 @@ fn card_heading(parent: &web_sys::Element, id: Uint256, evidence: Option<&CaseEv
     row.set_class_name("card-heading");
     card_text(&row, "h3", "", &format!("Case {id}"));
     let phase = evidence
-        .map(|e| match committee_at(&e.snapshot) {
-            Some(1) => "Committee A",
-            Some(2) => "Committee B",
-            _ => match e.snapshot.case.phase {
-                3 if e.snapshot.case.outcome_seed_block != 0 => "Outcome draw",
-                3 => "Reveal",
-                4 => "Challenge",
-                5 => "Finalized",
-                6 => "Unresolved",
-                _ => "Awaiting progress",
-            },
-        })
+        .map(|e| view::phase_label(&e.snapshot))
         .unwrap_or("Evidence unavailable");
     card_text(&row, "span", "badge", phase);
     parent.append_child(&row).unwrap();
@@ -710,6 +851,7 @@ pub(super) fn work_rows(app: &App) -> Result<()> {
             .create_element("article")
             .map_err(|_| "DOM_UNAVAILABLE")?;
         article.set_class_name("work-card");
+        article.set_id(&format!("work-card-{id}"));
         card_heading(&article, *id, result.as_ref().ok());
         card_text(
             &article,
@@ -732,10 +874,13 @@ pub(super) fn work_rows(app: &App) -> Result<()> {
                     "card-summary",
                     &view::question(&e.snapshot.case),
                 );
-                let guidance =
-                    view::eligibility_guidance(&e.snapshot, e.eligibility_schedule.as_ref())
-                        .map(|v| format!("{} {v}", view::own_duty(&e.snapshot, e.eligibility)))
-                        .unwrap_or_else(|| view::own_duty(&e.snapshot, e.eligibility).into());
+                let guidance = view::eligibility_guidance(
+                    &e.snapshot,
+                    e.eligibility_schedule.as_ref(),
+                    e.stake_established,
+                )
+                .map(|v| format!("{} {v}", view::own_duty(&e.snapshot, e.eligibility)))
+                .unwrap_or_else(|| view::own_duty(&e.snapshot, e.eligibility).into());
                 card_text(&article, "p", "hint", &guidance);
                 let timing = view::deadline(&e.snapshot)
                     .map(|(label, n)| format!("{label}: {} · ", moment(n)))
@@ -777,6 +922,7 @@ pub(super) fn browse_rows(cases: &[CaseEvidence]) {
     for e in cases {
         let article = document().create_element("article").unwrap();
         article.set_class_name("work-card");
+        article.set_id(&format!("browse-card-{}", e.snapshot.case_id));
         card_heading(&article, e.snapshot.case_id, Some(e));
         let actions = case_actions(&e.snapshot, e.eligibility);
         let status = if actions.allowed(Action::Commit) {
@@ -805,10 +951,18 @@ pub(super) fn browse_rows(cases: &[CaseEvidence]) {
             &article,
             "p",
             "hint",
-            &view::eligibility_guidance(&e.snapshot, e.eligibility_schedule.as_ref())
-                .unwrap_or_else(|| if committee_at(&e.snapshot).is_some() {
-                    format!("Opening requirement: {} zero bits. Current widening details are unavailable; eligibility above comes from the contract.", e.snapshot.case.elig_bits)
-                } else { view::own_duty(&e.snapshot, e.eligibility).into() }),
+            &view::eligibility_guidance(
+                &e.snapshot,
+                e.eligibility_schedule.as_ref(),
+                e.stake_established,
+            )
+            .unwrap_or_else(|| {
+                if committee_at(&e.snapshot).is_some() {
+                    "Selection timing is unavailable. Open the case to refresh eligibility.".into()
+                } else {
+                    view::own_duty(&e.snapshot, e.eligibility).into()
+                }
+            }),
         );
         card_text(
             &article,
@@ -832,7 +986,137 @@ pub(super) fn browse_rows(cases: &[CaseEvidence]) {
         list.append_child(&article).unwrap();
     }
 }
+pub(super) fn update_card(e: &CaseEvidence, view: View) {
+    let prefix = if view == View::Work { "work" } else { "browse" };
+    let Some(card) = document().get_element_by_id(&format!("{prefix}-card-{}", e.snapshot.case_id))
+    else {
+        return;
+    };
+    if let Ok(Some(badge)) = card.query_selector(".card-heading .badge") {
+        badge.set_text_content(Some(view::phase_label(&e.snapshot)));
+    }
+    if let Ok(Some(badge)) = card.query_selector(":scope > .badge") {
+        let actions = case_actions(&e.snapshot, e.eligibility);
+        badge.set_text_content(Some(if actions.allowed(Action::Reveal) {
+            "Reveal due"
+        } else if actions.allowed(Action::Claim) {
+            "Ready to claim / settle"
+        } else if actions.allowed(Action::Commit) {
+            "Eligible to vote"
+        } else if actions.allowed(Action::Challenge) {
+            "Challenge available"
+        } else {
+            "No action available now"
+        }));
+    }
+    if let Ok(Some(hint)) = card.query_selector("p.hint") {
+        let duty = view::own_duty(&e.snapshot, e.eligibility);
+        let guidance = if view == View::Browse {
+            view::eligibility_guidance(
+                &e.snapshot,
+                e.eligibility_schedule.as_ref(),
+                e.stake_established,
+            )
+            .map(|timing| format!("{duty} {timing}"))
+            .unwrap_or_else(|| duty.into())
+        } else {
+            duty.into()
+        };
+        hint.set_text_content(Some(&guidance));
+    }
+    if let Ok(Some(time)) = card.query_selector(".meta") {
+        time.set_text_content(Some(
+            &view::deadline(&e.snapshot)
+                .map(|(label, at)| format!("{label}: {}", moment(at)))
+                .unwrap_or_else(|| "No current voting deadline.".into()),
+        ));
+    }
+}
+pub(super) fn card_unavailable(id: Uint256, view: View) {
+    let prefix = if view == View::Work { "work" } else { "browse" };
+    if let Some(card) = document().get_element_by_id(&format!("{prefix}-card-{id}")) {
+        if let Ok(Some(badge)) = card.query_selector(":scope > .badge") {
+            badge.set_text_content(Some("Could not update"));
+        }
+        if let Ok(Some(phase)) = card.query_selector(".card-heading .badge") {
+            phase.set_text_content(Some("Previous state"));
+        }
+        if let Ok(Some(hint)) = card.query_selector("p.hint") {
+            hint.set_text_content(Some(
+                "Could not update this case. Retrying while this page is open.",
+            ));
+        }
+    }
+}
+
 pub(super) fn install(app: Rc<RefCell<App>>) {
+    for event in [
+        "pointerdown",
+        "pointermove",
+        "pointerup",
+        "pointercancel",
+        "keyup",
+        "visibilitychange",
+        "wheel",
+        "scroll",
+        "keydown",
+        "focusin",
+        "input",
+        "change",
+        "selectionchange",
+    ] {
+        let (revision, pointer, key) = {
+            let a = app.borrow();
+            let j = &a.controls.journey;
+            (
+                j.interaction.clone(),
+                j.pointer_down.clone(),
+                j.key_down.clone(),
+            )
+        };
+        let interaction =
+            Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+                revision.set(revision.get().wrapping_add(1));
+                match event.type_().as_str() {
+                    "pointerdown" => pointer.set(true),
+                    "pointerup" | "pointercancel" => pointer.set(false),
+                    "keydown" => key.set(true),
+                    "keyup" => key.set(false),
+                    "visibilitychange" => {
+                        pointer.set(false);
+                        key.set(false);
+                    }
+                    _ => {}
+                }
+            });
+        document()
+            .add_event_listener_with_callback_and_bool(
+                event,
+                interaction.as_ref().unchecked_ref(),
+                true,
+            )
+            .unwrap();
+        interaction.forget();
+    }
+    let (revision, pointer, key) = {
+        let a = app.borrow();
+        let j = &a.controls.journey;
+        (
+            j.interaction.clone(),
+            j.pointer_down.clone(),
+            j.key_down.clone(),
+        )
+    };
+    let blur = Closure::<dyn FnMut()>::new(move || {
+        pointer.set(false);
+        key.set(false);
+        revision.set(revision.get().wrapping_add(1));
+    });
+    web_sys::window()
+        .unwrap()
+        .add_event_listener_with_callback("blur", blur.as_ref().unchecked_ref())
+        .unwrap();
+    blur.forget();
     let returning = app.clone();
     let unlock = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
         event.prevent_default();
@@ -888,17 +1172,27 @@ pub(super) fn install(app: Rc<RefCell<App>>) {
         }
         copy.borrow_mut().controls.journey.returned = true;
         elapsed(&copy.borrow());
-        text("reveal-result","Previous readiness is a past observation. Check again after returning; Reveal repeats both guards.");
+        super::poll_visible(&copy);
+        text(
+            "reveal-result",
+            "Reveal repeats both safety checks before sending. This page is updating chain status.",
+        );
     });
     document()
         .add_event_listener_with_callback("visibilitychange", back.as_ref().unchecked_ref())
         .unwrap();
     back.forget();
     let copy = app.clone();
-    let tick = Closure::<dyn FnMut()>::new(move || elapsed(&copy.borrow()));
+    let tick = Closure::<dyn FnMut()>::new(move || {
+        elapsed(&copy.borrow());
+        super::poll_visible(&copy);
+    });
     web_sys::window()
         .unwrap()
-        .set_interval_with_callback_and_timeout_and_arguments_0(tick.as_ref().unchecked_ref(), 5000)
+        .set_interval_with_callback_and_timeout_and_arguments_0(
+            tick.as_ref().unchecked_ref(),
+            15000,
+        )
         .unwrap();
     tick.forget();
     let copy = app.clone();

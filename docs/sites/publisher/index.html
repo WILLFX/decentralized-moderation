@@ -3,196 +3,180 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-a62GJWMz/ffiI/6bmXlN8wNPxXq566siQY8l085DKRU='; style-src 'self' 'sha256-zOnnpzNzK+LAtcz3rQAivyh3RsR2c7yT1NW4CzPppJA='; connect-src 'self' https: http://127.0.0.1:* http://localhost:* http://[::1]:*; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-a62GJWMz/ffiI/6bmXlN8wNPxXq566siQY8l085DKRU='; style-src 'self' 'sha256-u8/RSV5AP15BuwzaKBOXLLIwkV/3cQaQHEtHYsowUfQ='; connect-src 'self' https: http://127.0.0.1:* http://localhost:* http://[::1]:*; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <meta name="referrer" content="no-referrer">
   <title>Swarm Publish</title>
   <style id="app-style">:root {
-  --accent: var(--purple); --accent-hover: var(--purple-hover); --on-accent: #ffffff; --accent-edge: var(--purple);
-  --header: var(--orange); --on-header: #18121f; --header-mark: var(--purple);
-  --soft: #352143; --page: #151019;
+  color-scheme: light;
+  --page: #f8f7fa; --surface: #ffffff; --surface-raised: #f0edf4;
+  --field: #ffffff; --soft: #eee8f6; --hover-surface: #e7e0ef;
+  --ink: #251a2e; --muted: #655b70; --line: #ded8e5; --field-line: #897d95;
+  --purple: #7134a2; --link: #673095; --focus: #7134a2;
+  --orange: #f49a37; --orange-hover: #e68a27;
+  --accent: var(--orange); --accent-hover: var(--orange-hover); --on-accent: #251a2e; --accent-edge: #b46b1b;
+  --disabled-bg: #eeeaf1; --disabled-ink: #736a7c; --disabled-line: #d3ccd9;
+  --success-bg: #edf6ef; --success-ink: #245d39; --success-line: #418359;
+  --warning-bg: #fff5d8; --warning-ink: #644b05; --warning-line: #927017;
+  --error-bg: #fcedf0; --error-ink: #922340; --error-line: #bd4e6a;
+  --radius: .75rem; --shadow: 0 2px 12px #251a2e08;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 16px; line-height: 1.5; color: var(--ink); background: var(--page);
 }
-:root {
-  --orange: #ff8a00; --orange-hover: #ff9d2e;
-  --purple: #a000ff; --purple-hover: #8700dc;
-  --ink: #f4eef8; --muted: #c1b3ce; --line: #574662;
-  --surface: #241c2d; --surface-raised: #30253a; --field: #17121e;
-  --link: #d8a9ff; --focus: #ffb64f; --field-line: #887296;
-  --disabled-bg: #302838; --disabled-ink: #b8a9c5; --disabled-line: #65546f;
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #18131f; --surface: #25202e; --surface-raised: #302938;
+    --field: #201a28; --soft: #332740; --hover-surface: #3e324c;
+    --ink: #f6f0fa; --muted: #bfb4ca; --line: #494050; --field-line: #887b96;
+    --purple: #cba3ed; --link: #d2acf2; --focus: #deb9ff;
+    --orange: #ff9f41; --orange-hover: #ffb467; --accent-edge: #ff9f41;
+    --disabled-bg: #302a36; --disabled-ink: #a79bac; --disabled-line: #554b5e;
+    --success-bg: #1d3228; --success-ink: #adddc0; --success-line: #70ae8a;
+    --warning-bg: #352e1b; --warning-ink: #eed793; --warning-line: #b49c57;
+    --error-bg: #3b2330; --error-ink: #f4b3c4; --error-line: #cf7d94;
+    --shadow: none;
+  }
 }
-:root { font-family: "Segoe UI", system-ui, sans-serif; color-scheme: dark; color: var(--ink); background: var(--page); line-height: 1.55; }
 * { box-sizing: border-box; }
-html { scroll-padding-block: 1rem; }
-body { margin: 0; }
+body { margin: 0; background: var(--page); }
 [hidden] { display: none !important; }
-main { max-width: 70rem; margin: auto; padding: 0 1.25rem 3rem; }
-a { color: var(--link); text-underline-offset: .2em; }
-:is(button,input,textarea,select,a,summary,[tabindex]) { scroll-margin-block: 1rem; touch-action: manipulation; }
-:is(button,input,textarea,select,a,summary,[tabindex]):focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
-[tabindex="-1"]:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
-.skip { position: absolute; top: -8rem; left: 1rem; z-index: 2; padding: .75rem; background: var(--surface); }
+html { scroll-padding-block: 1rem; }
+main, .header-inner { width: 100%; max-width: 72rem; margin-inline: auto; padding-inline: clamp(1rem, 3vw, 2rem); }
+main { padding-bottom: 3rem; }
+section, article, aside, div { min-width: 0; }
+h1, h2, h3, p, label, summary { overflow-wrap: anywhere; }
+h1 { font-size: clamp(1.65rem, 3vw, 2.2rem); line-height: 1.2; letter-spacing: -.035em; margin: 0 0 .65rem; font-weight: 700; }
+h2 { font-size: 1.15rem; line-height: 1.35; margin: 0 0 .65rem; letter-spacing: -.015em; }
+h3 { font-size: 1rem; margin: .5rem 0; }
+p { margin: .6rem 0; }
+p:empty, .callout:empty, .notice:empty, .field-error:empty { display: none; }
+a { color: var(--link); text-underline-offset: .2em; overflow-wrap: anywhere; }
+:is(button,a,input,select,textarea,summary,[tabindex]) { scroll-margin-block: 1rem; touch-action: manipulation; }
+:is(button,a,input,select,textarea,summary,[tabindex]):focus-visible, [tabindex="-1"]:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
+.skip { position: absolute; top: -8rem; left: 1rem; z-index: 10; padding: .75rem; background: var(--surface); }
 .skip:focus { top: .5rem; }
-.site-header { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1.5rem; border-bottom: 1px solid var(--line); padding: 1rem 0; }
-.site-header > a, .task-nav a { display: inline-flex; align-items: center; padding: .5rem .25rem; min-height: 2.75rem; }
-.brand { margin-right: auto; text-decoration: none; font-weight: 750; }
-.brand span { margin-left: .5rem; font-weight: 400; }
-#publisher-context { font-size: .9rem; }
-.task-nav { display: flex; flex-wrap: wrap; gap: .25rem 1.2rem; margin: .65rem 0 1.5rem; }
-.task-nav a { text-decoration: none; border-bottom: 2px solid transparent; }
-.task-nav a[aria-current="page"] { border-bottom-color: var(--link); font-weight: 700; }
-h1, h2, h3 { overflow-wrap: anywhere; }
-h1 { font-size: clamp(1.6rem,4vw,2rem); line-height: 1.25; margin: 0 0 1rem; }
-h2 { font-size: 1.2rem; margin: 0 0 .75rem; }
-h3 { font-size: 1.1rem; margin: .5rem 0; }
-p { margin: .65rem 0; overflow-wrap: anywhere; }
-p:empty { display: none; }
-section, article { min-width: 0; }
-section[data-view] { padding-top: .35rem; }
-.editor-layout { display: grid; grid-template-columns: minmax(0,.9fr) minmax(0,1.3fr); gap: 2rem; margin: 1.5rem 0; }
-.review-layout { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 2rem; margin-top: 1.5rem; }
-.review-layout > section { border-top: 1px solid var(--line); padding-top: 1.2rem; }
-.heading-line { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .5rem 1.5rem; }
-label { display: block; font-weight: 600; margin: 1rem 0 .35rem; overflow-wrap: anywhere; }
-input:not([type="checkbox"]), textarea, select { display: block; width: 100%; min-width: 0; max-width: 100%; padding: .65rem; border: 1px solid var(--field-line); border-radius: .3rem; background: var(--surface); color: var(--ink); font: inherit; }
-textarea { resize: vertical; }
-input[type="file"] { padding: .5rem; }
-input[type="checkbox"] { width: 1.15rem; height: 1.15rem; flex: 0 0 auto; margin: .2rem 0 0; accent-color: var(--accent); }
-.check, label:has(input[type="checkbox"]) { display: flex; align-items: flex-start; gap: .65rem; font-weight: 400; min-height: 2.75rem; }
-button { background: var(--accent); color: var(--on-accent); border: 1px solid var(--accent-edge); padding: .65rem 1rem; border-radius: .35rem; cursor: pointer; min-height: 2.75rem; font: inherit; line-height: 1.4; overflow-wrap: anywhere; margin: .4rem .4rem .4rem 0; }
-button.secondary, .route-choice button { background: var(--secondary-bg, transparent); color: var(--secondary-ink, var(--link)); border-color: var(--purple); }
-button:hover:enabled { background: var(--accent-hover); color: var(--on-accent); }
-button:disabled { cursor: not-allowed; opacity: 1; background: var(--disabled-bg); color: var(--disabled-ink); border-color: var(--disabled-line); }
-.route-choice { display: flex; flex-wrap: wrap; gap: .5rem; margin: .5rem 0; }
-.route-choice button[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
-.actions button { margin-right: 0; }
-summary { cursor: pointer; font-weight: 600; min-height: 2.75rem; padding: .65rem .1rem; overflow-wrap: anywhere; }
-details { margin: .5rem 0; }
-pre { font: inherit; font-size: .9rem; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.hint, footer, #authoring-note, #entrytype-help, #contenttype-help { font-size: .9rem; color: var(--muted); }
-.context, #review-cost { white-space: pre-wrap; }
-#publication-review, #publication-current, .request-card { background: var(--surface); border: 1px solid var(--line); border-radius: .6rem; padding: 1.2rem; margin: 1rem 0; overflow-wrap: anywhere; }
-#publication-current { border-left: 4px solid var(--accent); }
-.wallet-banner { border: 2px solid var(--accent); border-radius: .5rem; background: var(--soft); padding: 1rem; margin: 1rem 0; }
-#publisher-next { border-left: 3px solid var(--accent); padding-left: .8rem; }
-#publisher-steps li { padding: .3rem 0; }
-#notice, [id$="feedback"], #authoring-note { white-space: pre-wrap; overflow-wrap: anywhere; }
-.field-error { color: #ffacb9; border-left: 3px solid #ffacb9; padding-left: .7rem; }
-.field-error:empty, #field-summary:empty { display: none; }
-[aria-invalid="true"] { border: 2px solid #ffacb9 !important; }
-#field-summary { border: 2px solid #ffacb9; padding: .5rem 1rem; }
-.long-value { overflow-wrap: anywhere; }
-footer { border-top: 1px solid var(--line); margin-top: 2.5rem; padding-top: 1rem; }
-@media (max-width: 52rem) { .editor-layout, .review-layout { grid-template-columns: minmax(0,1fr); gap: 1.5rem; } }
-@media (max-width: 28rem) { main { padding: 0 .9rem 2rem; } .site-header { gap: .4rem 1rem; } #publisher-context { order: 3; width: 100%; } .actions > *, .route-choice button { width: 100%; text-align: center; } .route-choice { display: block; } #publication-review, #publication-current, .request-card { padding: 1rem; } }
-@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-
-#wallet-picker { display: block; width: 100%; max-width: 32rem; min-width: 0; min-height: 2.75rem; box-sizing: border-box; font: inherit; line-height: 1.4; margin: .4rem 0; padding: .6rem; border: 1px solid var(--field-line); border-radius: .3rem; background: var(--surface); color: var(--ink); }
-
-.version-settings { min-width: 0; max-width: 100%; flex-basis: 100%; overflow-wrap: anywhere; }
-.version-settings select { min-width: 0; width: 100%; max-width: 100%; }
-
-/* Interface identity stays consistent through the existing task views. */
-.site-header { background: var(--header); color: var(--on-header); border: 0; box-shadow: inset 0 -4px 0 var(--header-mark); }
-.site-header a { color: inherit; }
-.brand { font-size: 1.15rem; letter-spacing: -.02em; flex-wrap: wrap; gap: 0 .3em; overflow-wrap: normal; }
-.brand span { font-weight: 700; margin-left: 0; color: var(--brand-ink, inherit); }
-#boot:not(:empty) { margin: 0; padding: .6rem 1.25rem; color: var(--muted); background: var(--surface); border-bottom: 1px solid var(--line); }
-.site-header :is(a,button,input,select):focus-visible { outline-color: var(--on-header); }
-button.secondary:hover:enabled, .route-choice button:hover:enabled { background: var(--purple-hover); color: #ffffff; border-color: var(--purple-hover); }
-
-.site-header { padding: 1.1rem 1.25rem; border-radius: 0 0 .85rem .85rem; }
-
-main, .header-inner { width: 100%; max-width: 46rem; margin-inline: auto; }
-main { padding: 0 1rem 3rem; }
-.site-header { box-shadow: inset 0 -3px 0 var(--header-mark); }
-.task-nav { gap: .35rem; padding-block: .45rem; }
-.task-nav a { padding: .55rem .8rem; border-radius: .5rem; border: 1px solid transparent; }
-.task-nav a[aria-current="page"] { background: var(--soft); border-color: var(--link); color: var(--link); }
-.editor-layout, .review-layout, .case-layout, .source-layout, .recovery-layout, .source-grid { grid-template-columns: minmax(0,1fr); gap: 1.35rem; }
-.step-card, .task-panel, .work-card, .request-card, #results > .listing-card, .query, .verification-panel { background: var(--surface); border: 1px solid var(--line); border-radius: .8rem; padding: 1.25rem; margin-block: 1.25rem; min-width: 0; }
-.step-card[data-ready="false"] { background: var(--field); border-style: dashed; }
-.current-duty { background: var(--soft); border: 1px solid var(--line); border-left: 5px solid var(--accent); border-radius: .65rem; padding: 1rem 1.25rem; margin-block: 1.5rem; }
-.current-duty h2 { font-size: .85rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-.current-duty #next-step { font-size: 1.1rem; font-weight: 650; margin-bottom: 0; }
-.card-heading, .field-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .4rem .85rem; }
-.card-heading h3, .field-heading label { margin: 0; }
+.hint, .muted, .meta, .attributes, .context, .cta-help, footer { color: var(--muted); font-size: .875rem; }
+.status, .context, .notice, [id$="feedback"] { white-space: pre-wrap; }
+:where(pre,.long-value,.context,.meta,.attributes,.badge,.status) { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+pre { font: .85rem/1.6 ui-monospace, Consolas, monospace; white-space: pre-wrap; max-width: 100%; padding: .8rem; background: var(--field); border: 1px solid var(--line); border-radius: .4rem; }
+::selection { background: var(--soft); color: var(--ink); }
+footer { border-top: 1px solid var(--line); margin-top: 2rem; padding-top: 1rem; }
+.site-header, .header-inner { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem 1.25rem; }
+.site-header { min-height: 4.75rem; padding-block: .85rem; border-bottom: 1px solid var(--line); }
+.site-header a { min-height: 2.75rem; display: inline-flex; align-items: center; }
+.brand { margin-right: auto; text-decoration: none; color: var(--ink); font-size: 1.25rem; font-weight: 750; letter-spacing: -.04em; white-space: nowrap; gap: .3em; }
+.brand::before { content: ""; width: .65rem; height: .65rem; border-radius: .15rem; background: var(--orange); transform: rotate(30deg); margin-right: .35rem; }
+.brand span { color: var(--purple); }
+.site-header p, #source-summary { margin: 0; font-size: .8rem; color: var(--muted); }
+.task-nav { display: flex; align-items: start; flex-wrap: wrap; gap: .25rem; margin: .6rem 0 1.6rem; }
+.task-nav a, .account-menu a, .account-menu > summary { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding: .55rem .8rem; border-radius: .5rem; text-decoration: none; color: var(--muted); font-size: .9rem; }
+.task-nav a:hover, .account-menu a:hover { background: var(--surface-raised); color: var(--ink); }
+.task-nav a[aria-current="page"], .account-menu a[aria-current="page"], .account-menu:has([aria-current="page"]) > summary { background: var(--soft); color: var(--link); font-weight: 650; }
+.account-menu { position: relative; margin: 0 0 0 auto; }
+.account-menu > summary { display: list-item; list-style-position: inside; }
+.account-menu .menu-items { position: absolute; right: 0; top: 100%; z-index: 5; width: min(18rem, 85vw); padding: .5rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: 0 8px 24px #0002; }
+.account-menu .menu-items a { display: flex; justify-content: start; }
+.heading-line, .card-heading, .field-heading, .result-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .4rem 1rem; }
 .field-heading { margin-top: 1rem; }
-.inline-tools { display: inline-flex; flex-wrap: wrap; gap: .25rem; }
-.badge { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: .2rem .6rem; color: var(--muted); background: var(--surface-raised); font-size: .8rem; font-weight: 650; }
-.card-summary { font-weight: 550; }
-.meta, .attributes, .hint { color: var(--muted); font-size: .9rem; }
-button, button.secondary, .route-choice button { background: var(--surface-raised); color: var(--ink); border: 1px solid var(--line); box-shadow: none; }
-button.secondary:hover:enabled, button:not(.primary):not([data-primary="true"]):hover:enabled { background: #44334f; color: var(--ink); border-color: var(--field-line); }
-button.primary, button[data-primary="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent-edge); font-weight: 700; }
-button.primary:hover:enabled, button[data-primary="true"]:hover:enabled { background: var(--accent-hover); color: var(--on-accent); }
-button.utility, button.utility:hover:enabled { background: transparent; color: var(--link); border-color: transparent; border-radius: 999px; font-size: .85rem; padding: .35rem .55rem; margin: 0; min-height: 2.75rem; }
-button.utility:hover:enabled { background: var(--soft); text-decoration: underline; }
-button:disabled, button.primary:disabled, button[data-primary="true"]:disabled { background: var(--disabled-bg); color: var(--disabled-ink); border-color: var(--disabled-line); cursor: not-allowed; }
-button.utility:disabled { background: transparent; border-color: transparent; color: var(--muted); }
-.receipt-drawer { border: 1px solid var(--line); border-radius: .65rem; padding: .25rem .85rem; margin-block: 1rem; background: var(--field); }
-.receipt-drawer[open] { padding-bottom: .85rem; }
-details > summary { color: var(--link); }
-.callout { border: 1px solid var(--line); border-left-width: 4px; border-radius: .5rem; padding: .75rem 1rem; }
-.callout.info { background: var(--soft); border-color: var(--link); }
-.callout.success { background: #183326; border-color: #62b684; color: #c2efd3; }
-.callout.warning { background: #3c2a12; border-color: #e6a744; color: #ffe0a3; font-weight: 600; }
-.callout.error, [role="alert"]:not(:empty) { background: #3e2029; border-color: #ed8598; color: #ffd5de; }
-.callout.warning[role="alert"] { background: #3c2a12; border-color: #e6a744; color: #ffe0a3; }
-.cta-help { font-size: .9rem; color: var(--muted); margin-top: .35rem; }
-:where(p,pre,.long-value,.context,.meta,.attributes,.badge) { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-pre { white-space: pre-wrap; max-width: 100%; padding: .75rem; background: var(--field); border-radius: .4rem; }
-[aria-busy="true"] { cursor: progress; }
-main[aria-busy="true"] { box-shadow: inset 0 3px 0 var(--accent); }
-[aria-busy="true"] button:disabled { cursor: progress; }
-:is(button,a,input,select,textarea,summary,[tabindex]):focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
-#search-prerequisite, #summary { padding: .75rem 1rem; border-radius: .5rem; background: var(--soft); }
-@media (max-width: 639px) {
-  main { padding-inline: .85rem; }
-  .step-card, .task-panel, .work-card, .request-card, #results > .listing-card { padding: 1rem; }
-  .actions, .row-actions, .query-line { display: flex; flex-direction: column; align-items: stretch; }
-  .actions > *, .row-actions > *, .query-line > * { width: 100%; margin-inline: 0; }
-  .field-heading, .card-heading { align-items: flex-start; }
-  .task-nav a { flex: 1 1 auto; justify-content: center; }
-}
-
-#query:has(#category-query[open]) #search { background: var(--surface-raised); color: var(--ink); border-color: var(--line); font-weight: 400; }
-.callout:empty { display: none; }
-
-.account-menu { margin: 0; position: relative; }
-.account-menu summary { padding: .55rem .8rem; border-radius: .5rem; }
-.account-menu[open] { padding: 0 .5rem .5rem; background: var(--surface); border: 1px solid var(--line); border-radius: .5rem; }
-.account-menu a { display: flex; }
-.account-menu:has([aria-current="page"]) summary { background: var(--soft); color: var(--link); font-weight: 700; }
-.duty-layout { display: grid; grid-template-columns: minmax(0,1fr) minmax(12rem,1fr); gap: 1rem; align-items: start; }
-.current-duty .vote-stage, .current-duty .follow-up-panel { padding: 0; margin: 0; border: 0; background: transparent; }
-.current-duty .vote-stage h3 { font-size: 1rem; }
-.listing-card > summary { display: block; padding: .25rem; }
-.listing-card > summary h3 { display: inline; font-size: 1.15rem; }
-.listing-card[open] { border-color: var(--accent-edge); }
-.listing-card summary[aria-disabled="true"] { cursor: progress; }
-@media (max-width: 639px) { .duty-layout { grid-template-columns: minmax(0,1fr); } }
-
-/* Typography and surfaces share the same hierarchy across all three journeys. */
-h1, .brand { font-family: Georgia, "Times New Roman", serif; font-weight: 400; letter-spacing: -.035em; }
-h1 { font-size: clamp(2rem, 5vw, 3rem); line-height: 1.12; margin-block: 1.5rem 1rem; }
-h2 { letter-spacing: -.02em; }
-.site-header { padding: 1.1rem 1.25rem; border-radius: 0 0 .8rem .8rem; }
-.brand { font-size: 1.65rem; }
-.brand span { font-weight: 400; }
-.step-card, .task-panel, .work-card, .request-card, #results > .listing-card { border-top: 2px solid var(--header-mark); }
-.current-duty { border-color: var(--accent-edge); }
-input, textarea, select { caret-color: var(--orange); }
+.field-heading label, .card-heading h3 { margin: 0; }
+.inline-tools { display: inline-flex; gap: .25rem; flex-wrap: wrap; }
+button, .button, .open-content { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 2.75rem; max-width: 100%; padding: .6rem 1rem; border: 1px solid var(--field-line); border-radius: .5rem; font: 600 .9rem/1.4 "Segoe UI", system-ui, sans-serif; background: var(--surface); color: var(--link); cursor: pointer; text-decoration: none; overflow-wrap: anywhere; }
+button:hover:enabled, .button:hover { background: var(--hover-surface); }
+button.primary, button[data-primary="true"], .button.primary, .open-content { background: var(--accent); border-color: var(--accent-edge); color: var(--on-accent); }
+button.primary:hover:enabled, button[data-primary="true"]:hover:enabled, .button.primary:hover, .open-content:hover { background: var(--accent-hover); color: var(--on-accent); }
+button.utility { background: transparent; border-color: transparent; padding: .4rem .55rem; font-size: .85rem; }
+button.utility:hover:enabled { background: var(--soft); }
+button:disabled, button[aria-disabled="true"], button.primary:disabled, button[data-primary="true"]:disabled { background: var(--disabled-bg); color: var(--disabled-ink); border-color: var(--disabled-line); cursor: not-allowed; }
+button.utility:disabled { background: transparent; border-color: transparent; }
+.actions, .row-actions, .navigation, .route-choice { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: .8rem 0; }
+.route-choice { border-bottom: 1px solid var(--line); padding-bottom: .75rem; }
+.route-choice button { flex: 1 1 0; border-color: transparent; background: transparent; }
+.route-choice button[aria-pressed="true"] { color: var(--link); background: var(--soft); border-color: var(--line); }
+label { display: block; font-size: .9rem; font-weight: 600; margin: 1rem 0 .35rem; }
+input:not([type="checkbox"]):not([type="radio"]), textarea, select { display: block; width: 100%; min-width: 0; max-width: 100%; min-height: 2.75rem; padding: .65rem .75rem; border: 1px solid var(--field-line); border-radius: .45rem; background: var(--field); color: var(--ink); font: inherit; }
+textarea { resize: vertical; }
+input[type="file"] { padding: .5rem; font-size: .875rem; }
+::file-selector-button { font: inherit; background: var(--surface-raised); color: var(--ink); border: 1px solid var(--field-line); border-radius: .3rem; padding: .35rem .6rem; margin-right: .6rem; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
-::selection { background: #ffd08a; color: #18121f; }
+input, textarea, select { caret-color: var(--link); }
+input[type="checkbox"], input[type="radio"] { width: 1.15rem; height: 1.15rem; flex: 0 0 auto; margin: .15rem 0 0; accent-color: var(--purple); }
+.check, label:has(input[type="checkbox"]) { display: flex; align-items: flex-start; gap: .65rem; font-weight: 400; min-height: 2.75rem; }
+fieldset { min-width: 0; margin: 1rem 0; padding: .85rem; border: 1px solid var(--line); border-radius: .5rem; }
+legend { max-width: 100%; overflow-wrap: anywhere; padding-inline: .3rem; }
+summary { cursor: pointer; min-height: 2.75rem; padding: .65rem 0; font-size: .9rem; font-weight: 600; color: var(--link); }
+details { margin: .6rem 0; }
+.step-card, .task-panel, .work-card, .request-card, .listing-card, .verification-panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: clamp(1rem, 2.5vw, 1.5rem); box-shadow: var(--shadow); min-width: 0; margin: 1rem 0; }
+.step-card[data-ready="false"] { background: var(--page); }
+.step-card > :first-child, .task-panel > :first-child, .work-card > :first-child { margin-top: 0; }
+.task-panel > summary { font-size: 1rem; }
+.editor-layout, .review-layout, .case-layout, .source-layout, .recovery-layout, .source-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1.25rem; align-items: start; }
+.current-duty { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--purple); border-radius: var(--radius); padding: 1.25rem; margin: 1rem 0; }
+.current-duty > h2 { font-size: .8rem; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.current-duty #next-step { font-size: 1.05rem; font-weight: 600; }
+.duty-layout { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 1.25rem; }
+.current-duty .vote-stage, .current-duty .follow-up-panel, .current-duty .optional-panel { margin: 0; padding: 0; border: 0; }
+.badge { display: inline-block; background: var(--surface-raised); color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: .2rem .6rem; font-size: .75rem; font-weight: 600; }
+.callout, .notice:not(:empty), .pending-context, .action-review, .wallet-banner { background: var(--soft); border: 1px solid var(--line); border-left: 3px solid var(--purple); border-radius: .5rem; padding: .8rem 1rem; margin: .8rem 0; }
+.callout.info { background: var(--soft); }
+.callout.success { background: var(--success-bg); color: var(--success-ink); border-color: var(--success-line); }
+.callout.warning, .return-note:not(:empty) { background: var(--warning-bg); color: var(--warning-ink); border: 1px solid var(--warning-line); border-left-width: 3px; border-radius: .5rem; padding: .8rem 1rem; }
+.callout.error, [role="alert"]:not(:empty), .field-error { color: var(--error-ink); }
+.callout.error { background: var(--error-bg); border-color: var(--error-line); }
+.callout.warning[role="alert"] { color: var(--warning-ink); }
+[aria-invalid="true"] { border-color: var(--error-line) !important; }
+.field-error { border-left: 3px solid var(--error-line); padding-left: .65rem; font-size: .875rem; }
+.receipt-drawer, .evidence-details, .optional-panel { border-top: 1px solid var(--line); padding-top: .35rem; margin-top: 1rem; }
+[aria-busy="true"], [aria-busy="true"] button:disabled { cursor: progress; }
+#boot:not(:empty) { padding: .7rem 1rem; background: var(--surface); color: var(--muted); font-size: .875rem; }
+.empty-state { max-width: 48rem; padding: 1.5rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.empty-state p { max-width: 48ch; }
+.version-settings { flex-basis: 100%; min-width: 0; }
+@media (max-width: 760px) {
+  .editor-layout, .review-layout, .case-layout, .source-layout, .recovery-layout, .source-grid, .duty-layout { grid-template-columns: minmax(0,1fr); gap: .5rem; }
+  .site-header { gap: .25rem .65rem; }
+  .site-header .context, #publisher-context, #source-summary { flex-basis: 100%; order: 2; }
+  .task-nav { margin-bottom: 1.2rem; gap: .15rem; }
+  .task-nav a, .account-menu a, .account-menu > summary { padding-inline: .55rem; font-size: .85rem; }
+}
+@media (max-width: 400px) { .actions > button, .row-actions > *, .navigation > * { flex: 1 1 auto; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; } }
+@media (forced-colors: active) {
+  .brand::before { background: Highlight; }
+  button, .button, .open-content, .badge, .callout, .current-duty { border: 1px solid ButtonText; }
+  .task-nav a[aria-current="page"] { outline: 2px solid Highlight; }
+  :is(button,a,input,select,textarea,summary):focus-visible { outline-color: Highlight; }
+  button:disabled { color: GrayText; border-color: GrayText; }
+}
+#draft-tools { margin: -.3rem 0 1.5rem; padding-bottom: .75rem; border-bottom: 1px solid var(--line); }
+#draft-tools .draft-actions { display: flex; align-items: start; flex-wrap: wrap; gap: .5rem 1rem; }
+#draft-tools details { margin: 0; flex: 1; min-width: 12rem; }
+#authoring-note { font-size: .8rem; color: var(--muted); margin: .35rem 0 0; }
+#draft-tools summary { font-size: .85rem; }
+#draft-tools button { min-height: 2.75rem; }
+#review-title { font-size: 1.3rem; }
+#publication-review, #publication-current { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.25rem; margin: 1rem 0; }
+#review-cost { white-space: pre-wrap; font-weight: 600; }
+#publisher-steps { padding-left: 1.3rem; }
+#publisher-steps li { margin-block: .4rem; }
+#publisher-next { font-weight: 600; }
+#field-summary:empty { display: none; }
+#field-summary:not(:empty) { border: 1px solid var(--error-line); padding: .75rem; border-radius: .5rem; }
+#authoring-note, #notice { white-space: pre-wrap; }
+#description { min-height: 6rem; }
+#topics { min-height: 5rem; }
+.form-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+#content-task > details { margin-top: 1rem; }
+#payment-task { align-self: start; }
+.review-checks > a { display: block; margin-block: .65rem; }
+@media (max-width: 400px) { .form-pair { grid-template-columns: 1fr; gap: 0; } }
 </style>
 </head>
 <body>
   <p id="boot" role="status">Starting Swarm Publish…</p><button id="boot-retry" type="button" hidden>Reload</button><main id="app" inert aria-busy="true"><a id="publisher-skip" class="skip" href="#editor-heading">Skip to current task</a>
-<header class="site-header"><a class="brand" href="#editor" data-view-link="editor">Swarm <span>Publish</span></a><p id="publisher-context">No source selected · draft editing is available</p><a href="#setup-task" data-view-link="source">Source &amp; wallet</a></header>
-<nav class="task-nav" aria-label="Publisher tasks"><a href="#editor" data-view-link="editor">Editor</a><a href="#review" data-view-link="review">Review &amp; submit</a><a href="#removal" data-view-link="removal">Request removal</a><a href="#my-publications" data-view-link="publications">My submissions</a><a href="#transaction-recovery" data-view-link="records">Saved requests</a></nav>
+<header class="site-header"><a class="brand" href="#editor" data-view-link="editor">Swarm <span>Publish</span></a><p id="publisher-context">No source selected · draft editing is available</p><details class="account-menu" id="publisher-menu"><summary>More</summary><div class="menu-items"><a href="#removal" data-view-link="removal">Request removal</a><a href="#transaction-recovery" data-view-link="records">Saved requests</a><a href="#setup-task" data-view-link="source">Source &amp; wallet</a></div></details></header>
+<nav class="task-nav" aria-label="Publisher tasks"><a href="#editor" data-view-link="editor">Editor</a><a href="#review" data-view-link="review">Review &amp; submit</a><a href="#my-publications" data-view-link="publications">My submissions</a></nav>
 <section id="draft-tools" aria-label="Save and resume publication">
-<div class="heading-line"><button id="exportdraft" class="secondary">Save draft file</button><details><summary>Load an authoring draft</summary><label for="draftfile">Saved authoring or older draft file</label><input id="draftfile" type="file" accept=".json"><button id="importdraft">Load as unreviewed text</button></details></div>
-<p class="hint">Before closing this tab, save a draft file. To resume, reopen Publisher and load it here. Reconnect the same account and use Saved requests to check any uncertain payment before sending again.</p>
+<div class="draft-actions"><button id="exportdraft" class="utility">Save draft</button><details><summary>Resume a draft</summary><label for="draftfile">Saved draft file</label><input id="draftfile" type="file" accept=".json"><button id="importdraft">Load draft</button><p class="hint">A draft restores your text, not wallet permissions or verification. Use <a href="#transaction-recovery" data-view-link="records">Saved requests</a> to check an uncertain payment.</p></details></div>
 <p id="authoring-note" class="hint" role="status" aria-live="polite"></p></section>
 <section id="wallet-request" class="wallet-banner" hidden tabindex="-1" aria-labelledby="wallet-request-title"><h2 id="wallet-request-title">Saved wallet request</h2><p id="wallet-request-note" role="status" aria-live="polite"></p><pre id="wallet-short"></pre><details><summary>Full saved request</summary><pre id="wallet-intent"></pre></details><a id="recover-pending" href="#transaction-recovery" data-view-link="records">Check this saved request</a></section>
 <p id="publisher-activity" class="hint" role="status" aria-live="polite"></p>
@@ -216,15 +200,21 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 <p id="removal-next" class="next-step" aria-live="polite"></p><details id="removal-followup" class="receipt-drawer"><summary>Transaction follow-up &amp; receipt checks</summary><div class="actions"><button id="removal-approval-receipt" type="button" class="secondary">Check fee approval receipt</button><button id="removal-receipt" type="button" class="secondary">Check removal receipt</button></div></details><p id="removal-feedback" class="status" tabindex="-1" role="status" aria-live="polite"></p>
 <a href="#transaction-recovery" data-view-link="records">Saved requests and recovery</a></div>
 </section>
-<section id="editor" data-view="editor"><h1 id="editor-heading" tabindex="-1">Create a publication</h1><p class="hint">Start with content and its description. Wallet setup comes when you are ready to publish.</p>
+<section id="editor" data-view="editor"><h1 id="editor-heading" tabindex="-1">Create a publication</h1><p class="hint">Content → Description → Review and submit</p>
 <div class="editor-layout"><div id="content-task" class="step-card"><h2>1. Content</h2><div class="route-choice" role="group" aria-label="Content starting point"><button type="button" id="choose-file">Upload a file</button><button type="button" id="choose-reference">Use an existing reference</button></div>
-<div id="file-route"><label for="contentfile">Local content file</label><input id="contentfile" type="file" aria-describedby="content-file-note contentfile-error"><p id="content-file-note" class="hint">Selecting a file uploads nothing.</p><p id="contentfile-error" class="field-error"></p><p class="hint">Public, unencrypted raw upload · up to 256 KiB · uses your Bee postage.</p><button id="uploadcontent">Upload public content and verify readback</button><p id="upload-prerequisite" class="hint"></p></div>
+<div id="file-route"><label for="contentfile">Choose your content file</label><input id="contentfile" type="file" aria-describedby="content-file-note contentfile-error"><p id="content-file-note" class="hint">Choose a file first. Nothing is uploaded until you approve the upload below.</p><p id="contentfile-error" class="field-error"></p><div id="content-upload-actions"><p class="hint">Public upload · up to 256 KiB · uses your Bee storage credit.</p><button id="uploadcontent" data-primary="true">Upload content</button><p id="upload-prerequisite" class="hint"></p><a href="#setup-task" data-view-link="source">Set up upload connection</a></div></div>
 <div id="reference-route" hidden><p class="hint">Paste a reference from your upload workflow. For larger files or collections, use <a href="https://docs.ethswarm.org/docs/desktop/upload-content/" target="_blank" rel="noopener noreferrer">Swarm Desktop</a> first.</p></div>
-<label for="reference">Content reference</label><input id="reference" spellcheck="false" aria-describedby="reference-error reference-help"><p id="reference-help" class="hint">64 hexadecimal digits, with optional 0x. A verified upload fills this field.</p><p id="reference-error" class="field-error"></p>
-<details id="inspection-tools"><summary>Inspect the current content</summary><label for="contentgateway">Separate content gateway URL</label><input id="contentgateway" type="url" aria-describedby="contentgateway-error"><p id="contentgateway-error" class="field-error"></p><label class="check"><input id="contentcollection" type="checkbox">File or collection reference (/bzz)</label><p class="hint">Raw files use /bytes. Collections open their root/default document; no inner path is selected. This app does not authenticate all bytes of larger content or collections.</p><div class="actions"><button id="checkcontent" class="secondary">Check raw reference bytes (up to 256 KiB)</button><button id="downloadcontent" class="secondary">Download checked content</button></div><p><a id="contentviewer" target="_blank" rel="noopener noreferrer">Open current content separately</a></p><details><summary>Content address</summary><p id="content-view-address" class="long-value"></p></details></details>
-<label class="check"><input id="contentack" type="checkbox">I inspected this exact content and the description below matches it.</label><p id="contentack-error" class="field-error"></p><p id="content-feedback" role="status" aria-live="polite"></p><a href="#setup-task" data-view-link="source">Bee settings</a></div>
-<div id="draft-task" class="step-card"><h2>2. Description</h2><p class="hint">Title: 1–200 characters. Description: up to 5000. One to five topics, each 1–64 characters after normalization.</p><div id="field-summary" role="alert" tabindex="-1"></div>
-  <label for="entrytype">Category</label>
+<details id="content-reference"><summary>Content reference</summary><label for="reference">Content reference</label><input id="reference" spellcheck="false" aria-describedby="reference-error reference-help"><p id="reference-help" class="hint">Filled after upload. For existing content, paste its 64-digit Swarm reference.</p><p id="reference-error" class="field-error"></p>
+</details><div id="content-inspection"><details id="inspection-tools"><summary>Inspect the current content</summary><label for="contentgateway">Separate content gateway URL</label><input id="contentgateway" type="url" aria-describedby="contentgateway-error"><p id="contentgateway-error" class="field-error"></p><label class="check"><input id="contentcollection" type="checkbox">File or collection reference (/bzz)</label><p class="hint">Raw files use /bytes. Collections open their root/default document; no inner path is selected. This app does not authenticate all bytes of larger content or collections.</p><div class="actions"><button id="checkcontent" class="secondary">Check raw reference bytes (up to 256 KiB)</button><button id="downloadcontent" class="secondary">Download checked content</button></div><p><a id="contentviewer" target="_blank" rel="noopener noreferrer">Open current content separately</a></p><details><summary>Content address</summary><p id="content-view-address" class="long-value"></p></details></details>
+<label class="check"><input id="contentack" type="checkbox">I inspected this exact content and the description below matches it.</label><p id="contentack-error" class="field-error"></p></div><p id="content-feedback" role="status" aria-live="polite"></p></div>
+<div id="draft-task" class="step-card"><h2>2. Description</h2><p class="hint">Describe what readers will find.</p><div id="field-summary" role="alert" tabindex="-1"></div>
+  <label for="title">Title</label>
+  <input id="title" placeholder="Give your publication a clear title" aria-describedby="title-error">
+  <p id="title-error" class="field-error"></p>
+  <label for="topics">Topics — one per line, up to five</label>
+  <textarea id="topics" rows="2" placeholder="biology&#10;open science" aria-describedby="topics-error"></textarea>
+  <p id="topics-error" class="field-error"></p>
+<div class="form-pair"><div>  <label for="entrytype">Category</label>
   <select id="entrytype" aria-describedby="entrytype-help entrytype-error">
     <option value="article">Article</option>
     <option value="post">Post</option>
@@ -236,18 +226,9 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
     <option value="dataset">Dataset</option>
     <option value="other">Other</option>
   </select>
-  <p id="entrytype-help">Category describes the work; format describes the file. Category does not set its format.</p>
+  <p id="entrytype-help">What kind of work is this?</p>
   <p id="entrytype-error" class="field-error"></p>
-  <label for="title">Title</label>
-  <input id="title" aria-describedby="title-error">
-  <p id="title-error" class="field-error"></p>
-  <label for="description">Description (optional)</label>
-  <textarea id="description" rows="4" aria-describedby="description-error"></textarea>
-  <p id="description-error" class="field-error"></p>
-  <label for="topics">Topics — one per line, up to five</label>
-  <textarea id="topics" rows="5" aria-describedby="topics-error"></textarea>
-  <p id="topics-error" class="field-error"></p>
-  <label for="mimechoice">Format</label>
+</div><div>  <label for="mimechoice">Format</label>
   <select id="mimechoice">
     <option value="custom">Custom format</option>
     <option value="text/plain" selected>Plain text</option>
@@ -267,6 +248,9 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
     <option value="text/csv">CSV table</option>
     <option value="application/octet-stream">Other binary file</option>
   </select>
+</div></div>  <label for="description">Description (optional)</label>
+  <textarea id="description" rows="3" placeholder="A short introduction for readers" aria-describedby="description-error"></textarea>
+  <p id="description-error" class="field-error"></p>
   <button hidden id="usemimetype" class="utility">Use selected format</button>
 
   <div id="custom-format-field" hidden><label for="contenttype">Custom format (exact MIME value)</label>
@@ -280,11 +264,11 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
   <input id="source" aria-describedby="source-error">
   <p id="source-error" class="field-error"></p>
 </details></div></div>
-<div class="actions"><button id="draft">Review publication</button></div></section>
-<section id="review" data-view="review" hidden><div class="heading-line"><h1 id="review-heading" tabindex="-1">Review &amp; submit</h1><a href="#editor" data-view-link="editor">Edit publication</a></div><p id="review-empty">Build a review from the editor first. Editing clears the earlier review and upload checks.</p>
+<div class="actions"><button id="draft" data-primary="true">Review publication</button></div></section>
+<section id="review" data-view="review" hidden><div class="heading-line"><h1 id="review-heading" tabindex="-1">Review &amp; submit</h1><a href="#editor" data-view-link="editor">Edit publication</a></div><div id="review-empty" class="empty-state"><h2>Your publication is not ready to review yet</h2><p>Prepare its content and description in the editor, then choose Review publication.</p><a class="button primary" href="#editor" data-view-link="editor">Continue editing</a><p class="hint">Already sent a payment? <a href="#transaction-recovery" data-view-link="records">Check saved requests</a> before submitting again.</p></div>
 <article id="publication-review" hidden><h2 id="review-title"></h2><p id="review-description"></p><p id="review-attributes" class="hint"></p><p id="review-source" class="hint"></p><p id="review-changes" class="hint"></p><p id="review-content-state"></p><details><summary>Exact metadata, references and normalization</summary><pre id="preview"></pre></details></article>
-<div class="review-layout"><section class="review-checks step-card"><h2 id="progress-title">1. Review publication</h2><p id="publisher-next" class="next-step" role="status" aria-live="polite"></p><a id="review-setup" href="#setup-task" data-view-link="source">Choose source or connect wallet</a><a id="review-inspect" href="#editor" data-view-link="editor">Inspect content in the editor</a><button id="loadguidelines">Load and verify pinned guidelines</button><details><summary>Verified guidelines text</summary><pre id="guidelines"></pre></details><label class="check" id="metadata-ack"><input type="checkbox" id="ack">I reviewed this exact metadata and the verified guidelines.</label><p id="metadata-upload-effect" class="hint">Publishes metadata using Bee postage. This does not submit or pay the moderation fee.</p><button id="upload">Upload and verify public metadata</button><p id="draft-feedback" role="status" aria-live="polite"></p><details><summary>Prerequisite checklist</summary><ol id="publisher-steps"></ol></details></section>
-<section id="payment-task" class="step-card"><h2>2. Approve &amp; submit</h2><p id="review-account" class="context"></p><p id="review-cost"></p><div class="field-heading"><label for="fee" id="fee-label">Publication fee</label><span class="inline-tools"><button id="paymentfunds" class="secondary utility">Refresh fee and balances</button><button id="useminimum" class="secondary utility">Use current minimum fee</button></span></div><input id="fee" inputmode="decimal" aria-describedby="fee-exact fee-error"><p id="fee-error" class="field-error"></p><details><summary>Exact token amounts and read source</summary><p id="token-context"></p><pre id="funds"></pre><p id="fee-exact"></p></details><p id="funds-feedback" role="status" aria-live="polite"></p><p class="hint">Wallet gas is separate. This call sends zero native coins as value.</p><div class="actions"><button id="approve" aria-describedby="payment-next">Approve exact fee in wallet</button></div><label id="resubmit-label" class="check"><input id="resubmit" type="checkbox" disabled>Deliberately submit this exact publication again and pay another fee. The earlier case stays unchanged.</label><div class="actions"><button id="submit" aria-describedby="payment-next">Submit for moderation</button></div><p id="payment-state" class="status" role="status" aria-live="polite" hidden></p><p id="upload-progress" class="status" role="status" hidden></p><p id="payment-next" class="hint"></p><div id="payment-recovery-action" class="actions"></div><details id="payment-followup" class="receipt-drawer"><summary>Transaction follow-up &amp; receipt checks</summary><div id="payment-receipt-controls" class="actions"><button id="approvalreceipt" class="secondary">Check fee approval receipt</button><button id="submissionreceipt" class="secondary">Check submission receipt</button><p id="approval-note"></p><p id="submission-note"></p></div></details><p id="transaction-feedback" tabindex="-1" role="status" aria-live="polite"></p><a href="#transaction-recovery" data-view-link="records">Open saved requests and recovery</a></section></div></section>
+<div class="review-layout"><section id="review-preparation" class="review-checks step-card"><h2 id="progress-title">1. Review publication</h2><p id="publisher-next" class="next-step" role="status" aria-live="polite"></p><a id="review-setup" href="#setup-task" data-view-link="source">Choose source or connect wallet</a><a id="review-inspect" href="#editor" data-view-link="editor">Inspect content in the editor</a><button id="loadguidelines">Read publishing guidelines</button><details><summary>Verified guidelines text</summary><pre id="guidelines"></pre></details><label class="check" id="metadata-ack"><input type="checkbox" id="ack">I reviewed this exact metadata and the verified guidelines.</label><p id="metadata-upload-effect" class="hint">Uses the configured Bee postage to store your publication details publicly. The moderation fee is separate.</p><button id="upload">Save publication details to Swarm</button><p id="draft-feedback" role="status" aria-live="polite"></p><details><summary>Prerequisite checklist</summary><ol id="publisher-steps"></ol></details></section>
+<section id="payment-task" class="step-card"><h2>2. Submit for review</h2><p id="review-account-summary" class="context"></p><details><summary>Payment account and contract addresses</summary><p id="review-account" class="context"></p></details><p id="review-cost"></p><div class="field-heading"><label for="fee" id="fee-label">Publication fee</label><span class="inline-tools"><button id="paymentfunds" class="secondary utility">Refresh fee and balances</button><button id="useminimum" class="secondary utility">Use current minimum fee</button></span></div><input id="fee" inputmode="decimal" aria-describedby="fee-exact fee-error"><p id="fee-error" class="field-error"></p><details><summary>Exact token amounts and read source</summary><p id="token-context"></p><pre id="funds"></pre><p id="fee-exact"></p></details><p id="funds-feedback" role="status" aria-live="polite"></p><p class="hint">Your wallet also shows a separate network fee.</p><div class="actions"><button id="approve" aria-describedby="payment-next">Approve exact fee in wallet</button></div><label id="resubmit-label" class="check"><input id="resubmit" type="checkbox" disabled>Deliberately submit this exact publication again and pay another fee. The earlier case stays unchanged.</label><div class="actions"><button id="submit" aria-describedby="payment-next">Submit for moderation</button></div><button id="view-submitted-publication" class="secondary" hidden>View case</button><p id="payment-state" class="status" role="status" aria-live="polite" hidden></p><p id="upload-progress" class="status" role="status" hidden></p><p id="payment-next" class="hint"></p><div id="payment-recovery-action" class="actions"></div><details id="payment-followup" class="receipt-drawer"><summary>Transaction follow-up &amp; receipt checks</summary><div id="payment-receipt-controls" class="actions"><button id="approvalreceipt" class="secondary">Check fee approval receipt</button><button id="submissionreceipt" class="secondary">Check submission receipt</button><p id="approval-note"></p><p id="submission-note"></p></div></details><p id="transaction-feedback" tabindex="-1" role="status" aria-live="polite"></p><a href="#transaction-recovery" data-view-link="records">Open saved requests and recovery</a></section></div></section>
 <section id="setup-task" data-view="source" hidden><h1 id="source-heading" tabindex="-1">Source &amp; wallet</h1><p class="hint">Choose the deployment source you trust. The fingerprint verifies supplied bytes, not an operator's identity.</p>
   <details open>
     <summary>Load a public profile URL or setup link</summary>
@@ -370,7 +354,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 </details>
 
 </section>
-<footer>Profiles and private Bee access stay in memory. Draft text is per tab; saved public requests stay in this browser. Metadata upload does not prove persistence or replication.</footer>
+<footer><details><summary>Storage and privacy</summary>Profiles and private Bee access stay in memory. Draft text is per tab; saved public requests stay in this browser. Metadata upload does not prove persistence or replication.</details></footer>
 </main>
   <script id="app-bootstrap" type="module">// Bootstrap only. The existing Rust application owns all participant workflows.
 const page = document.documentElement;

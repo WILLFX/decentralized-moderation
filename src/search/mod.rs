@@ -323,7 +323,7 @@ fn launch_query(app: Shared, category: bool) {
     if app.borrow().profile.is_none() {
         text(&app, "topic-feedback", "Choose a search source first.");
         set_open(&app, "source-settings", true);
-        focus(&app, "profile-url");
+        focus(&app, "profile");
         return;
     }
     let q = match query(&app, category) {
@@ -967,9 +967,12 @@ pub fn start_search() -> std::result::Result<(), JsValue> {
     event(&app, "graph", "change", |a| {
         start_work(a, Task::Graph, setup::load_graph)
     })?;
-    button(&app, "source-link", |a| {
-        set_open(&a, "source-settings", true)
-    })?;
+    for id in ["source-link", "choose-source"] {
+        button(&app, id, |a| {
+            set_open(&a, "source-settings", true);
+            focus(&a, "profile");
+        })?;
+    }
     button(&app, "search", |a| launch_query(a, false))?;
     button(&app, "category-search", |a| launch_query(a, true))?;
     event(&app, "topic", "input", |a| {

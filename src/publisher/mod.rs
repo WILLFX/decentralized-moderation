@@ -250,10 +250,20 @@ fn invalidate(a: &Rc<RefCell<App>>) {
     content::clear(a);
     a.borrow_mut().funding = None;
     text("funds-feedback","Funding evidence cleared after the deployment or wallet context changed. Refresh before preparing a payment.");
-    invalidate_review(a);
-    authoring::restore_upload(a, false);
+    invalidate_authorization(a);
+    if a.borrow().draft.is_none() {
+        authoring::restore_upload(a, false);
+    }
 }
 fn invalidate_review(a: &Rc<RefCell<App>>) {
+    a.borrow_mut().draft = None;
+    invalidate_authorization(a);
+    text(
+        "preview",
+        "Authoring text retained. Prepare the updated publication before submitting.",
+    );
+}
+fn invalidate_authorization(a: &Rc<RefCell<App>>) {
     let mut s = a.borrow_mut();
     s.journal.context_changed();
     s.archive_candidate = None;
@@ -266,7 +276,6 @@ fn invalidate_review(a: &Rc<RefCell<App>>) {
     s.removal = None;
     input("removal-ack").set_checked(false);
     s.epoch = s.epoch.wrapping_add(1);
-    s.draft = None;
     s.uploaded = false;
     s.guidelines = false;
     input("ack").set_checked(false);
@@ -275,7 +284,6 @@ fn invalidate_review(a: &Rc<RefCell<App>>) {
     for id in ["funds", "case", "owned", "guidelines"] {
         text(id, "Evidence cleared after context changed.");
     }
-    text("preview", "Authoring text retained. Preview, upload and review evidence cleared. Preview exact metadata again before submitting.");
     el("request-list").set_text_content(None);
     text("selected-request", "No saved request selected.");
     text("selected-request-short", "Select a saved request to check.");
@@ -322,6 +330,10 @@ fn bind(a: &Rc<RefCell<App>>, id: &str, action: Action, event: &str) {
 fn dispatch(a: Rc<RefCell<App>>, action: Action) {
     if a.borrow().busy {
         return;
+    }
+    {
+        let mut s = a.borrow_mut();
+        s.journey.revision = s.journey.revision.wrapping_add(1);
     }
     let navigation_revision = a.borrow().journey.revision;
     let feedback = presentation::task_feedback(action, a.borrow().journey.view);
@@ -539,39 +551,26 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             active(a, epoch)?;
             text("wallet", &format!("Connected: {account}"));
             a.borrow_mut().account = Some(account);
+            if a.borrow().draft.is_some() {
+                if let Err(code) = load_guidelines(a).await {
+                    text(
+                        "draft-feedback",
+                        &format!(
+                            "Guidelines could not be verified. Retry in Review. Details: {code}"
+                        ),
+                    );
+                }
+            }
+            match progress::refresh_funds(a).await {
+                Ok(()) => { if value("fee").trim().is_empty() { progress::minimum(a)?; } }
+                Err(code) => text("funds-feedback", &format!("Connected, but fee information could not be loaded. Retry fee refresh. Details: {code}")),
+            }
         }
         Action::ReadFunds => {
             progress::refresh_funds(a).await?;
         }
         Action::LoadGuidelines => {
-            let (p, who, epoch) = context(a)?;
-            wallet::check(p.deployment.chain_id, &who).await?;
-            let c = io::begin(&p).await?;
-            let url = if p.guidelines_url == "./MODERATION_GUIDELINES.md" {
-                let loc = web_sys::window()
-                    .unwrap()
-                    .location()
-                    .href()
-                    .map_err(|_| "INVALID_LOCATION")?;
-                web_sys::Url::new_with_base(&p.guidelines_url, &loc)
-                    .map_err(|_| "INVALID_LOCATION")?
-                    .href()
-            } else {
-                p.guidelines_url.clone()
-            };
-            let bytes = crate::browser::transport::fetch(
-                &url,
-                &web_sys::RequestInit::new(),
-                swarm_core::review::MAX_REVIEW_BYTES,
-            )
-            .await?;
-            let body =
-                swarm_core::review::verify_guideline_bytes(&bytes, &p.deployment.guidelines.hash)
-                    .map_err(|e| e.0)?;
-            io::finish(&p, &c).await?;
-            active(a, epoch)?;
-            text("guidelines", &body);
-            a.borrow_mut().guidelines = true;
+            load_guidelines(a).await?;
         }
         Action::PreviewDraft => {
             invalidate_review(a);
@@ -590,7 +589,14 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
                 ),
             );
             a.borrow_mut().draft = Some(draft);
-            outcome.message = "Review normalized topics and exact metadata; load verified guidelines before acknowledging.".into();
+            if context(a).is_ok() {
+                match load_guidelines(a).await {
+                    Ok(()) => outcome.message = "Review the publication and guidelines, then confirm your review below.".into(),
+                    Err(code) => outcome.message = format!("Publication prepared. Guidelines could not be verified; use Retry guidelines before continuing. Details: {code}"),
+                }
+            } else {
+                outcome.message = "Publication prepared. Connect your chosen source and wallet to continue the review.".into();
+            }
         }
         Action::UploadMetadata => {
             content::require(a)?;
@@ -624,6 +630,20 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
         | Action::ApproveRemoval
         | Action::SubmitRemoval
         | Action::Refund => {
+            let refund_case = if action == Action::Refund {
+                Some(
+                    a.borrow()
+                        .journey
+                        .publication
+                        .as_ref()
+                        .filter(|p| p.verified && p.refund)
+                        .ok_or("NO_VERIFIED_REFUND")?
+                        .id
+                        .clone(),
+                )
+            } else {
+                None
+            };
             let removing = matches!(action, Action::ApproveRemoval | Action::SubmitRemoval);
             let approving = matches!(action, Action::Approve | Action::ApproveRemoval);
             let request = match action {
@@ -656,7 +676,7 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             }
             let mut removal_intent = None;
             let (to, data) = if action == Action::Refund {
-                let id = positive(&value("caseid"))?;
+                let id = positive(refund_case.as_deref().ok_or("NO_VERIFIED_REFUND")?)?;
                 let (case, owed, _) = io::case(&p, &c, id).await?;
                 if owed == Uint256::ZERO {
                     return Err("NO_REFUND".into());
@@ -770,7 +790,7 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             let records = journal(a).load_current(&p, &who)?;
             let intent = intended.clone().unwrap_or(Value::Null);
             let caseid = if action == Action::Refund {
-                value("caseid")
+                refund_case.ok_or("NO_VERIFIED_REFUND")?
             } else {
                 String::new()
             };
@@ -891,6 +911,37 @@ fn positive(s: &str) -> Result<Uint256> {
     }
     Ok(n)
 }
+async fn load_guidelines(a: &Rc<RefCell<App>>) -> Result<()> {
+    let (p, who, epoch) = context(a)?;
+    wallet::check(p.deployment.chain_id, &who).await?;
+    let c = io::begin(&p).await?;
+    let url = if p.guidelines_url == "./MODERATION_GUIDELINES.md" {
+        let loc = web_sys::window()
+            .unwrap()
+            .location()
+            .href()
+            .map_err(|_| "INVALID_LOCATION")?;
+        web_sys::Url::new_with_base(&p.guidelines_url, &loc)
+            .map_err(|_| "INVALID_LOCATION")?
+            .href()
+    } else {
+        p.guidelines_url.clone()
+    };
+    let bytes = crate::browser::transport::fetch(
+        &url,
+        &web_sys::RequestInit::new(),
+        swarm_core::review::MAX_REVIEW_BYTES,
+    )
+    .await?;
+    let body = swarm_core::review::verify_guideline_bytes(&bytes, &p.deployment.guidelines.hash)
+        .map_err(|e| e.0)?;
+    io::finish(&p, &c).await?;
+    active(a, epoch)?;
+    text("guidelines", &body);
+    a.borrow_mut().guidelines = true;
+    Ok(())
+}
+
 pub fn start_publisher() -> std::result::Result<(), JsValue> {
     el("app").set_inner_html(include_str!("view.html"));
     let a = Rc::new(RefCell::new(App::default()));

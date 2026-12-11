@@ -57,6 +57,8 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
     });
     el("publication-list")
         .add_event_listener_with_callback("click", handler.as_ref().unchecked_ref())?;
+    el("view-submitted-publication")
+        .add_event_listener_with_callback("click", handler.as_ref().unchecked_ref())?;
     handler.forget();
     Ok(())
 }
@@ -189,8 +191,67 @@ pub(super) fn render(a: &Rc<RefCell<App>>) -> Result<()> {
     );
     Ok(())
 }
+pub(super) fn historical(a: &Rc<RefCell<App>>) {
+    let mut state = a.borrow_mut();
+    state.refund_ready = false;
+    if let Some(publication) = state.journey.publication.as_mut() {
+        publication.verified = false;
+    }
+}
+
+pub(super) async fn refresh_background(
+    a: &Rc<RefCell<App>>,
+    id: Uint256,
+    key: Option<String>,
+    owner: journey::ReadOwner,
+) -> Result<()> {
+    if !owner.current(a) {
+        return Err("CONTEXT_CHANGED");
+    }
+    let intent = if let Some(key) = key.as_ref() {
+        let (p, who, _) = context(a)?;
+        let records = journal(a).load_current(&p, &who)?;
+        let record = records
+            .iter()
+            .find(|r| recovery::identity(r) == *key && history::submission(r))
+            .ok_or("SAVED_REQUEST_NOT_FOUND")?;
+        let hash = history::recovery_hash(record)
+            .ok_or("REQUEST_HASH_REQUIRED")?
+            .to_owned();
+        let intent = record["intent"].clone();
+        let key = key.clone();
+        let receipt = history::with_lock(a, move |state| {
+            let hash = hash.clone();
+            let key = key.clone();
+            async move {
+                if !owner.current(&state) {
+                    return Err("CONTEXT_CHANGED");
+                }
+                recovery::check_for(&state, hash, Some(key), false).await
+            }
+        })
+        .await?;
+        if receipt.submission != Some(id) {
+            return Err("PUBLICATION_RECEIPT_CHANGED");
+        }
+        Some(intent)
+    } else {
+        None
+    };
+    read_case_inner(a, id, intent.as_ref(), Some(owner), key).await
+}
+
 pub(super) async fn open(a: &Rc<RefCell<App>>) -> Result<()> {
-    journey::clear_publication(a);
+    historical(a);
+    if a.borrow()
+        .journey
+        .publication
+        .as_ref()
+        .and_then(|p| p.key.as_ref())
+        != a.borrow().publication_target.as_ref()
+    {
+        journey::clear_publication(a);
+    }
     text(
         "publication-status",
         "Checking the saved submission receipt before reading current publication status…",
@@ -273,23 +334,20 @@ pub(super) fn stage(
     now: u64,
 ) -> (&'static str, Option<u64>) {
     match c.phase {
-        1 if now < schedule.deadline_a => (
-            "In moderation · committee A commitments",
-            Some(schedule.deadline_a),
-        ),
+        1 if now < schedule.deadline_a => ("In moderation · voting", Some(schedule.deadline_a)),
         1 | 2
             if now < schedule.deadline_b
                 && !(c.phase == 1 && c.challenges == 0 && c.commits_a == 0) =>
         {
-            (
-                "In moderation · committee B commitments",
-                Some(schedule.deadline_b),
-            )
+            ("In moderation · voting", Some(schedule.deadline_b))
         }
         1 | 2 => ("Commit windows closed — awaiting case progress", None),
         3 if c.outcome_seed_block != 0 => ("Awaiting outcome draw", None),
         3 if now >= c.phase_deadline => ("Reveal deadline reached — awaiting case progress", None),
-        3 => ("In moderation · reveal phase", Some(c.phase_deadline)),
+        3 => (
+            "In moderation · votes being revealed",
+            Some(c.phase_deadline),
+        ),
         4 => (
             "Preliminary outcome — challenge phase",
             Some(c.phase_deadline),
@@ -340,8 +398,37 @@ pub(super) async fn read_case(
     id: Uint256,
     expected: Option<&Value>,
 ) -> Result<()> {
-    a.borrow_mut().refund_ready = false;
-    journey::clear_publication(a);
+    let key = if expected.is_some() {
+        a.borrow().publication_target.clone()
+    } else {
+        None
+    };
+    read_case_inner(a, id, expected, None, key).await
+}
+async fn read_case_inner(
+    a: &Rc<RefCell<App>>,
+    id: Uint256,
+    expected: Option<&Value>,
+    owner: Option<journey::ReadOwner>,
+    key: Option<String>,
+) -> Result<()> {
+    if owner.is_some_and(|owner| !owner.current(a)) {
+        return Err("CONTEXT_CHANGED");
+    }
+    historical(a);
+    if a.borrow()
+        .journey
+        .publication
+        .as_ref()
+        .is_none_or(|p| p.id != id.to_decimal())
+    {
+        journey::clear_publication(a);
+    } else {
+        text(
+            "publication-current-source",
+            "Updating. The displayed result is from the previous successful check.",
+        );
+    }
     text("case", "Reading current case evidence…");
     let (p, who, epoch) = context(a)?;
     let ctx = io::begin(&p).await?;
@@ -474,30 +561,26 @@ pub(super) async fn read_case(
     }).unwrap_or_default();
     let body=format!("Case {id}\n{}\n{phase}{when}{draw}{completed}\n{} outcome: {decision}\nCurrent index membership: {listed} of {} submitted topics listed.{target_note}\nRefund owed: {refund}; recipient {}.\n{next}\nSource: block {height}, {}. Refresh for current evidence.\nContent: {}\nMetadata: {}",
         crate::browser::presentation::question(&case),if case.phase==5 {"Final"} else {"Preliminary"},case.topic_count,case.submitter,time(now),case.content_hash,case.meta_hash);
-    let publication_key = if expected.is_some() {
-        a.borrow().publication_target.clone()
-    } else {
-        None
-    };
+    if owner.is_some_and(|owner| !owner.current(a)) {
+        return Err("CONTEXT_CHANGED");
+    }
+    let publication_key = key;
     a.borrow_mut().journey.publication = Some(journey::Publication {
         key: publication_key,
         id: id.to_decimal(),
-        phase: format!(
-            "{phase} · {} outcome: {decision}",
-            if case.phase == 5 {
-                "Final"
-            } else {
-                "Preliminary"
-            }
-        ),
+        phase: if case.phase < 4 {
+            phase.to_owned()
+        } else {
+            format!("{phase}: {decision}")
+        },
         membership: format!(
-            "Current index: {listed} of {} submitted topics listed.{target_note}",
+            "Listed topics: {listed} of {} submitted topics.{target_note}",
             case.topic_count
         ),
         next: if owed != Uint256::ZERO {
             format!("Refund owed at this read: {refund}. Recipient: {}. A later request needs a fresh check.",case.submitter)
         } else if !draw.is_empty() {
-            draw.trim().to_owned()
+            "Review completion needs a permissionless operator transaction. This page watches for the result; no additional publication payment is needed.".into()
         } else {
             next.to_owned()
         },
@@ -506,8 +589,11 @@ pub(super) async fn read_case(
             time(now)
         ),
         refund: owed != Uint256::ZERO,
+        verified: true,
     });
-    input("caseid").set_value(&id.to_decimal());
+    if owner.is_none() {
+        input("caseid").set_value(&id.to_decimal());
+    }
     a.borrow_mut().refund_ready = owed != Uint256::ZERO;
     text("case", &body);
     if expected.is_some() {

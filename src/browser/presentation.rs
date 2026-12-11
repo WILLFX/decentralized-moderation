@@ -13,9 +13,9 @@ pub(crate) fn choice(action_type: u8, vote: u8) -> &'static str {
 
 pub(crate) fn question(c: &CaseInfo) -> String {
     match c.action_type {
-        0 => "LIST request: should this content be added to the index?".into(),
+        0 => "Should this content appear in search?".into(),
         1 => format!(
-            "REMOVE request: should the listing from Case {} be removed from the index?",
+            "Should the listing approved in Case {} be removed from search?",
             c.target_case_id
         ),
         _ => "Unsupported case type. Vote preparation is blocked.".into(),
@@ -23,13 +23,23 @@ pub(crate) fn question(c: &CaseInfo) -> String {
 }
 
 pub(crate) fn duration(seconds: u64) -> String {
-    format!(
-        "{}d {}h {}m {}s",
-        seconds / 86400,
-        seconds / 3600 % 24,
-        seconds / 60 % 60,
-        seconds % 60
-    )
+    let parts = [
+        (seconds / 86400, "d"),
+        (seconds / 3600 % 24, "h"),
+        (seconds / 60 % 60, "m"),
+        (seconds % 60, "s"),
+    ];
+    let text = parts
+        .iter()
+        .filter(|(value, _)| *value > 0)
+        .map(|(value, unit)| format!("{value}{unit}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.is_empty() {
+        "0s".into()
+    } else {
+        text
+    }
 }
 
 pub(crate) fn moment(seconds: u64) -> String {

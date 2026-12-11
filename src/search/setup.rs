@@ -148,6 +148,8 @@ pub(super) fn from_link(app: &Shared) {
     if let Ok(params) = web_sys::UrlSearchParams::new_with_str(fragment.trim_start_matches('#')) {
         if let Some(url) = params.get("profile") {
             input(app, "profile-url").set_value(&url);
+            set_open(app, "source-settings", true);
+            set_open(app, "source-url-settings", true);
             text(app,"source-feedback","This link supplied a profile URL. Check its source and fingerprint before reading it.");
         }
         if let Some(pin) = params.get("fingerprint") {

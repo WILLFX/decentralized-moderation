@@ -139,7 +139,7 @@ pub(super) fn save_tab(a: &Rc<RefCell<App>>) {
     text(
         "authoring-note",
         if result.is_ok() {
-            "Authoring text saved in this tab for reloads. Save a draft file before closing the tab or browser. Wallet and review permissions are not saved. Completed metadata uploads can be rechecked after a reload."
+            "Text saved for reloads. Save a draft file before closing this tab."
         } else {
             "This tab could not save the latest text. Your entered values are still here. Save a draft file before leaving; the earlier tab copy has not been removed."
         },
@@ -154,15 +154,25 @@ pub(super) fn restore_tab(a: &Rc<RefCell<App>>) {
             .transpose()
     })();
     match result {
-        Ok(Some(fields)) => {fill(&fields); text("authoring-note","Restored unreviewed authoring text from this tab. Preview exact metadata and repeat deployment, upload and guideline checks before submitting. Save a file before closing this tab."); restore_upload(a, true);}
-        Ok(None) => text("authoring-note","This tab keeps authoring text through reloads as you type. Save a draft file before closing the tab or browser. Saving and loading text need no wallet."),
-        Err(_) => {a.borrow_mut().authoring_storage_blocked=true; text("authoring-note","The saved tab draft is unavailable or unreadable. It has not been replaced. You can still type and save a draft file; no wallet is needed.");}
+        Ok(Some(fields)) => {
+            fill(&fields);
+            text("authoring-note","Draft text restored. Review and verify it again before submitting. Save a draft file before closing this tab.");
+            restore_upload(a, true);
+        }
+        Ok(None) => text(
+            "authoring-note",
+            "Text stays through reloads. Save a draft file before closing this tab.",
+        ),
+        Err(_) => {
+            a.borrow_mut().authoring_storage_blocked = true;
+            text("authoring-note","The saved tab draft is unavailable or unreadable. It has not been replaced. You can still type and save a draft file; no wallet is needed.");
+        }
     }
 }
 pub(super) async fn transfer(a: &Rc<RefCell<App>>, action: Action) -> Result<()> {
     if action == Action::ExportDraft {
         transfers::download("swarm-authoring-draft.json", &encode(&capture())?)?;
-        text("authoring-note","Authoring draft file prepared. It contains text only, including incomplete fields. Loading it never restores wallet, upload or review readiness.");
+        text("authoring-note","Draft file prepared with your text. Loading it requires fresh review and verification.");
         return Ok(());
     }
     let file = input("draftfile")

@@ -212,7 +212,7 @@ contract ModerationAuthority {
 function moderationRulesHash(Moderation.Config memory cfg) pure returns (bytes32) {
         return keccak256(
             abi.encode(
-                keccak256("moderation-progressive-eligibility-v1"),
+                keccak256("moderation-stake-period-eligibility-v1"),
                 cfg.token,
                 cfg.commitWindow,
                 cfg.revealWindow,

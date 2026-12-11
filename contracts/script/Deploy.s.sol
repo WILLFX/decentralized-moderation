@@ -6,6 +6,7 @@ import {ModerationAuthority} from "../src/ModerationAuthority.sol";
 import {StakeRegistry} from "../src/StakeRegistry.sol";
 import {IndexRegistry} from "../src/IndexRegistry.sol";
 import {Moderation} from "../src/Moderation.sol";
+import {RetiredModeration} from "../src/RetiredModeration.sol";
 
 /// @notice Prepare a registry family or a replacement moderation version. Does not borrow the deployer's identity
 /// as authorizer, bind registries on behalf of the multisig, or bypass its delay.
@@ -62,6 +63,14 @@ contract Deploy is Script {
         version = new Moderation(cfg, authority_);
         verify(Stack(authority_, StakeRegistry(cfg.stakes), IndexRegistry(cfg.index), version));
         // No binding, proposal or activation here. The existing authorizer and delay still apply.
+    }
+
+    /// Prepare only. The old authority's authorizer must propose this exact runtime;
+    /// activation after its notice period retires admission, not existing cases.
+    function runRetirement(ModerationAuthority oldAuthority) public returns (RetiredModeration retired) {
+        vm.startBroadcast();
+        retired = new RetiredModeration(oldAuthority);
+        vm.stopBroadcast();
     }
 
     function _validateConfig(Moderation.Config memory cfg) internal view {

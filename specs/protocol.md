@@ -63,7 +63,19 @@ case ID, group number (1 or 2), group seed, moderator address
 
 The staked count includes frozen addresses and remains fixed for the case, including
 challenges. It does not create a fixed roster: an address must be currently staked
-and unfrozen when committing, and new addresses can stake after case opening.
+and unfrozen when committing. New addresses may stake after case opening only
+if the uninterrupted deposit begins strictly before the applicable committee seed
+block. `StakeRegistry.stakeStartedAtBlock(address)` records that starting block;
+withdrawal clears it and restaking records a fresh block. A stake begun in the seed
+block itself is too late. The guard applies to A and B in every challenge round,
+including at zero bits, before any vote or obligation is recorded. B uses its
+current scheduled target, including the permitted pre-seed revision after A's
+third commitment. Widening changes only selection bits, never this cutoff.
+
+The new moderation constructor requires `stakePeriodVersion() == 1` from its
+registry. `stakeEstablishedFor(caseId,address)` explains the current window's
+cutoff; `isEligible` and `commit` enforce it. Older deployments keep their original
+rules. This guard does not change the separate public challenge vote.
 Previously used addresses cannot vote again in the case.
 
 For example, 64 staked addresses produce `bits = 2`, a one-in-four selection chance

@@ -229,3 +229,18 @@ and fund/top up storage before it expires. Price changes affect duration. Cover
 both website assets and submitted content/metadata; approval in the topic index
 does not keep bytes stored. If a new upload produces a different reference, update
 public access information rather than silently treating it as the old collection.
+
+### Native stake-period family
+
+Current source requires a registry with `stakePeriodVersion() == 1`. The released
+pre-period Chiado registry cannot support this source through `runVersion`.
+Prepare a clean family with `Deploy.run`; use the same intended token, stake amount,
+authorizer and notice period only after reviewing those configuration values.
+No participant or listing state is imported.
+
+To stop old case admission, prepare `Deploy.runRetirement(oldAuthority)` and
+propose its exact runtime hash and `rulesHash()` through the old authority. After
+the notice period, activate it. Existing case completion and custody withdrawal
+rules remain in force. Then activate the reviewed new family and publish profiles
+with its actual addresses and hashes. Do not replace the released profiles with
+predicted or placeholder addresses. See [retirement semantics](../specs/persistent-registries.md#clean-replacement-and-retirement).

@@ -111,9 +111,10 @@ the reviewed version. The script does not read a signing key or assume
 the deploying account is the authorizer. Broadcasting is a separate operator action.
 
 The current source prefixes the configuration fingerprint with
-`keccak256("moderation-progressive-eligibility-v1")`. This distinguishes the new
-30-minute eligibility tiers from earlier fixed-threshold rules even if other
-configuration values agree. Existing registered versions keep their recorded
+`keccak256("moderation-stake-period-eligibility-v1")`. This identifies native
+continuous-stake eligibility in addition to progressive widening. Its registry
+must expose stake-period version 1; the released older registry is not compatible
+with a logic-only replacement using this source. Existing registered versions keep their recorded
 fingerprints and case-completion rights. New runtime hashes and fingerprints must
 be reviewed before a replacement proposal; existing profile pins do not change
 automatically.
@@ -190,3 +191,29 @@ This client policy cannot disable old contracts or websites. Separate deployment
 keep their own tokens, stakes, cases and index provenance. The
 [Chiado existing-work profiles](../deployments/chiado/existing-work/README.md)
 retain those original sources without adding them to a persistent authority.
+
+## Clean replacement and retirement
+
+The stake-period upgrade starts a clean registry family. It does not import
+balances, cases, approval rows or stake history. Deploy with `Deploy.run`, not
+`runVersion` against the released pre-period registry. The starting block is written
+by the new registry during each successful stake, without a registration transaction.
+The existing `infoOf` tuple and custody/settlement interfaces remain unchanged.
+
+`Deploy.runRetirement(oldAuthority)` prepares an inert `RetiredModeration` target
+bound to the old authority's actual registries and token. The old authorizer must
+propose its exact runtime hash and `rulesHash`, then wait the old notice period
+before activation. Once active, only this inert contract could register new cases,
+and it has no function that does so. Old moderation submissions revert atomically,
+including fee transfers. Existing registrations and completion rights are unchanged.
+This does not disable the old registry's public staking method. Governance can
+still activate another reviewed version later; retirement is not an irreversible
+renunciation of the authority.
+
+Deploy and bind the new family, review both proposals, then retire old admission
+before activating the new official source. Update profiles only after confirming
+actual deployed addresses and runtime hashes. Keep the old profiles with `purpose: "existingWork"` for receipts,
+recovery and any test-balance withdrawal; do not list the retirement target as a
+case-processing version. No removal bridge, combined index or stake-account wrapper
+is part of this replacement. Existing released profile files continue to describe
+their deployed contracts until the replacement is deployed.

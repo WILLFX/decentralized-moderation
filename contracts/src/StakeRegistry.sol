@@ -9,7 +9,7 @@ import {SafeTransferLib} from "solady/utils/SafeTransferLib.sol";
 
 /// @title StakeRegistry
 /// @notice Moderator custody for `specs/protocol.md` §2: a fixed-size stake, and
-///         a total frozen time. That is the whole of it.
+///         total frozen time, and the starting block of the current stake period.
 ///
 /// **There is no bond.** The previous revision carried `bond`, `liabilities`,
 /// `openVoteCount`, `openChallenges` and a claim ledger, and its solvency check
@@ -46,6 +46,8 @@ contract StakeRegistry {
 
     mapping(address => Moderator) internal mods;
     uint256 public stakedCount;
+    // Current uninterrupted deposit only. Old periods never qualify a restake.
+    mapping(address => uint256) public stakeStartedAtBlock;
 
     event Staked(address indexed m);
     event Withdrawn(address indexed m);
@@ -70,6 +72,7 @@ contract StakeRegistry {
         Moderator storage s = mods[msg.sender];
         if (s.staked) revert AlreadyStaked();
         s.staked = true;
+        stakeStartedAtBlock[msg.sender] = block.number;
         ++stakedCount;
         address(token).safeTransferFrom(msg.sender, address(this), stakeAmount);
         emit Staked(msg.sender);
@@ -88,6 +91,7 @@ contract StakeRegistry {
         if (s.openVotes != 0) revert HasOpenVotes();
 
         s.staked = false;
+        delete stakeStartedAtBlock[msg.sender];
         --stakedCount;
         address(token).safeTransfer(msg.sender, stakeAmount);
         emit Withdrawn(msg.sender);
@@ -138,6 +142,10 @@ contract StakeRegistry {
     }
 
     // --------------------------------------------------------------- views
+
+    function stakePeriodVersion() external pure returns (uint8) {
+        return 1;
+    }
 
     function isActive(address a) external view returns (bool) {
         return mods[a].staked;

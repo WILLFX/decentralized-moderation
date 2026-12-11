@@ -12,6 +12,8 @@ interface IStakeRegistry {
     function isActive(address a) external view returns (bool);
     function isFrozen(address a) external view returns (bool);
     function stakedCount() external view returns (uint256);
+    function stakePeriodVersion() external view returns (uint8);
+    function stakeStartedAtBlock(address a) external view returns (uint256);
     function authority() external view returns (address);
     function noteCommit(uint256 id, address voter) external;
     function settle(uint256 id, address voter) external;
@@ -229,6 +231,8 @@ contract Moderation is ReentrancyGuard {
     error TooEarly();
     error TooLate();
     error NotEligible();
+    error StakePeriodNotEstablished();
+    error UnsupportedStakeRegistry();
     error AlreadyVoted();
     error NoCommitment();
     error BadReveal();
@@ -270,6 +274,8 @@ contract Moderation is ReentrancyGuard {
         if (cfg.seedLag == 0 || cfg.commitWindow != 15 minutes || cfg.maxWaitForThird != 30 minutes) revert BadSchedule();
         token = IERC20(cfg.token);
         stakes = IStakeRegistry(cfg.stakes);
+        // A logic-only replacement against an old registry must fail closed.
+        if (stakes.stakePeriodVersion() != 1) revert UnsupportedStakeRegistry();
         index = IIndexRegistry(cfg.index);
         commitWindow = cfg.commitWindow;
         revealWindow = cfg.revealWindow;
@@ -457,7 +463,8 @@ contract Moderation is ReentrancyGuard {
         if (block.timestamp >= (committee == 1 ? schedule.deadlineA : schedule.deadlineB)) revert TooLate();
         if (!stakes.isActive(msg.sender) || stakes.isFrozen(msg.sender)) revert NotEligible();
         if (votes[caseId][msg.sender].commitment != bytes32(0)) revert AlreadyVoted();
-        // Zero bits means universal selection: no seed lookup can exclude a voter.
+        if (!_stakeEstablished(caseId, msg.sender, committee)) revert StakePeriodNotEstablished();
+        // Zero bits widens selection, never the stake-period cutoff.
         // B still opens only after A closes; positive thresholds use its future seed.
         bytes32 entropy = _requiredBits(caseId, committee) == 0
             ? bytes32(0) : _eligibilitySeed(caseId, committee);
@@ -1034,7 +1041,21 @@ contract Moderation is ReentrancyGuard {
         return h >> (256 - bits) == 0;
     }
 
+    function _stakeEstablished(uint256 caseId, address m, uint8 committee) internal view returns (bool) {
+        uint256 started = stakes.stakeStartedAtBlock(m);
+        Case storage c = cases[caseId];
+        uint256 target = committee == 1 ? c.seedBlockA : c.seedBlockB;
+        return stakes.isActive(m) && started != 0 && started < target;
+    }
+
+    /// @notice Optional client explanation; isEligible and commit enforce the same cutoff.
+    function stakeEstablishedFor(uint256 caseId, address m) external view returns (bool) {
+        uint8 committee = _currentCommittee(caseId);
+        return committee != 0 && _stakeEstablished(caseId, m, committee);
+    }
+
     function _eligible(uint256 caseId, address m, uint8 committee) internal view returns (bool) {
+        if (!_stakeEstablished(caseId, m, committee)) return false;
         if (_requiredBits(caseId, committee) == 0) return true;
         return _matchesEligibility(caseId, m, committee, _eligibilitySeed(caseId, committee));
     }

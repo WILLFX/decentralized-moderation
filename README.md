@@ -12,15 +12,15 @@ and present in their own way.
 
 ## Use the testnet MVP
 
-The [testnet release entry](docs/releases/TESTNET_MVP.md) contains the three published
-websites, source revision, Chiado contracts and downloadable connection profiles.
-It explains how to open the websites through a Swarm testnet Bee or gateway.
+Open the latest websites through the public weeb-3 links below. The existing
+Chiado contracts and connection profiles remain unchanged; find their details in
+the [testnet release entry](docs/releases/TESTNET_MVP.md).
 
 | What you want to do | Website | Guide |
 | --- | --- | --- |
-| Find approved content and open it | Swarm Search | [Discover content](docs/PARTICIPANTS.md#discover-content) |
-| Describe content and submit it for review | Swarm Publish | [Publish content](docs/PARTICIPANTS.md#publish-content) |
-| Stake, review cases, vote and collect rewards | Swarm Review | [Moderate content](docs/PARTICIPANTS.md#moderate-content) |
+| Find approved content and open it | [Swarm Search](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/c2000fc857e60ee48300c7e37245865fbe98f61d3bdf7b0334d47c3cdd8f03aa/) | [Discover content](docs/PARTICIPANTS.md#discover-content) |
+| Describe content and submit it for review | [Swarm Publish](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/d593e3a153889ed703ecb8b9db445d6857d729c2118e9a598e65d4b61b0e35c3/) | [Publish content](docs/PARTICIPANTS.md#publish-content) |
+| Stake, review cases, vote and collect rewards | [Swarm Review](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/dda3f51331e59962004d86485fe553c01a4fc8d641ff70dff5dc5c3c9672aff5/) | [Moderate content](docs/PARTICIPANTS.md#moderate-content) |
 
 Reading needs no wallet. Publishing and moderation use a compatible browser wallet
 on Chiado, the Gnosis testnet. Moderation fees and stakes use the release's **TEST**

@@ -45,6 +45,20 @@ fn digest(data: &str) -> Result<String> {
     ))
 }
 impl Request {
+    pub(crate) fn unsent(&self) -> bool {
+        self.settled && (self.rejected || self.not_sent)
+    }
+    pub(crate) fn same_submission(&self, other: &Self) -> bool {
+        self.chain == other.chain
+            && self.contract == other.contract
+            && self.voter == other.voter
+            && self.to == other.to
+            && self.action == other.action
+            && self.case_id == other.case_id
+            && self.digest == other.digest
+            && self.after_block == other.after_block
+            && self.hash == other.hash
+    }
     /// Presentation reads the recorded resolution; this never resolves a request.
     pub(crate) fn resolved_outcome(&self) -> Option<&str> {
         if self.settled {
@@ -398,12 +412,108 @@ pub(crate) async fn reconcile(
     hash: &str,
     receipt: &Value,
 ) -> Result<Option<&'static str>> {
+    reconcile_inner(p, hash, receipt, None, &|| true).await
+}
+
+pub(crate) async fn reconcile_submission(
+    p: &ModeratorProfile,
+    expected: &Request,
+    receipt: &Value,
+    current: &dyn Fn() -> bool,
+) -> Result<Option<&'static str>> {
+    expected.validate(p, &expected.voter)?;
+    if !matches!(
+        expected.action.as_str(),
+        "commit" | "claim(uint256,address)"
+    ) || expected.settled
+        || !expected
+            .to
+            .eq_ignore_ascii_case(&p.deployment.moderation.address)
+    {
+        return Err("REQUEST_TRANSACTION_MISMATCH");
+    }
+    reconcile_inner(
+        p,
+        expected
+            .hash
+            .as_deref()
+            .ok_or("REQUEST_ORIGINAL_UNAVAILABLE")?,
+        receipt,
+        Some(expected),
+        current,
+    )
+    .await
+}
+
+async fn reconcile_inner(
+    p: &ModeratorProfile,
+    hash: &str,
+    receipt: &Value,
+    expected: Option<&Request>,
+    current: &dyn Fn() -> bool,
+) -> Result<Option<&'static str>> {
+    if !current() {
+        return Err("CONTEXT_CHANGED");
+    }
     let tx = rpc(p, "eth_getTransactionByHash", json!([hash])).await?;
     let voter = tx["from"].as_str().ok_or("INVALID_RPC_RESULT")?;
     if !hex(voter, 20) {
         return Err("INVALID_RPC_RESULT");
     }
+    if let Some(expected) = expected {
+        let id = swarm_core::moderator::Uint256::decimal(
+            expected
+                .case_id
+                .as_deref()
+                .ok_or("REQUEST_TRANSACTION_MISMATCH")?,
+        )
+        .map_err(|_| "REQUEST_TRANSACTION_MISMATCH")?;
+        let data = tx["input"].as_str().ok_or("REQUEST_TRANSACTION_MISMATCH")?;
+        let commit_selector = (data.len() == 138
+            && data.get(..10).is_some_and(|s| {
+                s.eq_ignore_ascii_case(&swarm_core::selector("commit(uint256,bytes32)"))
+            }))
+            || (data.len() == 202
+                && data.get(..10).is_some_and(|s| {
+                    s.eq_ignore_ascii_case(&swarm_core::selector("commit(uint256,uint8,bytes32)"))
+                }));
+        let claim_selector = data.len() == 138
+            && data.get(..10).is_some_and(|s| {
+                s.eq_ignore_ascii_case(&swarm_core::selector("claim(uint256,address)"))
+            })
+            && data.get(74..138).is_some_and(|word| {
+                word.eq_ignore_ascii_case(&format!("{:0>64}", &expected.voter[2..]))
+            });
+        let selector_ok = match expected.action.as_str() {
+            "commit" => commit_selector,
+            "claim(uint256,address)" => claim_selector,
+            _ => false,
+        };
+        if !voter.eq_ignore_ascii_case(&expected.voter)
+            || receipt["from"]
+                .as_str()
+                .is_none_or(|v| !v.eq_ignore_ascii_case(&expected.voter))
+            || receipt["to"]
+                .as_str()
+                .is_none_or(|v| !v.eq_ignore_ascii_case(&expected.to))
+            || !selector_ok
+            || data
+                .get(10..74)
+                .is_none_or(|word| !word.eq_ignore_ascii_case(&id.abi()))
+            || quantity(
+                tx["chainId"]
+                    .as_str()
+                    .ok_or("REQUEST_TRANSACTION_MISMATCH")?,
+            )? != expected.chain
+        {
+            return Err("REQUEST_TRANSACTION_MISMATCH");
+        }
+    }
     let mut rows = load(p, voter)?;
+    let original = expected.map(|_| rows.clone());
+    if expected.is_some_and(|r| !rows.iter().any(|saved| saved == r)) {
+        return Err("REQUEST_HISTORY_CONFLICT");
+    }
     let Some(index) = rows.iter().position(|r| !r.settled) else {
         return Ok(rows
             .iter()
@@ -415,6 +525,9 @@ pub(crate) async fn reconcile(
                 "Same-nonce cancellation verified. Refresh current evidence before another action."
             }));
     };
+    if expected.is_some_and(|r| rows[index] != *r) {
+        return Err("REQUEST_HISTORY_CONFLICT");
+    }
     let block = quantity(receipt["blockNumber"].as_str().ok_or("INVALID_RECEIPT")?)?;
     let anchor = receipt["blockHash"].as_str().ok_or("INVALID_RECEIPT")?;
     let mut observed_nonce = None;
@@ -459,6 +572,13 @@ pub(crate) async fn reconcile(
         p.deployment.chain_id,
         &chain,
     )?;
+    if !current()
+        || original
+            .as_ref()
+            .is_some_and(|before| load(p, voter).as_ref() != Ok(before))
+    {
+        return Err("CONTEXT_CHANGED");
+    }
     if let Some(nonce) = observed_nonce {
         rows[index].nonce = nonce;
         rows[index].version = 2;

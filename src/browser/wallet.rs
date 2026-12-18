@@ -8,9 +8,7 @@ use wasm_bindgen_futures::JsFuture;
 
 #[path = "wallet/discovery.rs"]
 mod discovery;
-pub(crate) use discovery::{
-    discover, needs_selection, picker_choice, render_picker, select, selected_id,
-};
+pub(crate) use discovery::{discover, picker_choice, render_picker, select, selected_id};
 pub(crate) fn provider() -> Result<JsValue> {
     discovery::provider()
 }

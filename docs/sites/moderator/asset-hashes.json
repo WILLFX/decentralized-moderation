@@ -1,6 +1,14 @@
 {
-  "index.html": "89e3b54ca82b8cd4e6d2159c116228a17556f22bdf510e0258a5515a270d1f2e",
+  "index.html": "f97bfbba8c01360e2fb396f4fa8d73cb232f0a8e98538705031f36ab28c53145",
   "MODERATION_GUIDELINES.md": "5c91983e50fd7cb0e3d18285089e80da60fff9af27d0b689964f56a44df07acf",
-  "swarm_moderator.js": "dbbbb56905d0e28fe6f7a317e606fe280e8e9915a9f44b9d272be1d577451228",
-  "swarm_moderator_bg.wasm.gz": "f8cb1e2b173cc2d4fa0b1e894d960f26ce151e2fde28e0d19f26382837cc7ce6"
+  "swarm_moderator.js": "94223b7d0dbc1e762ad737e67091c1e52f6a7b9da3ab1d9edbb185e62551f70c",
+  "swarm_moderator_bg.wasm.gz": "7e246d4c74a087068a2b82ccdbaf20422c82886100020abf5bf4d897a384e1d6",
+  "swarm/read.js": "f2e4a132e5ccdc15b396943e4ea981972203e4941c35b64404872414ff690c8a",
+  "swarm/reader-worker.js": "d6e801f7635dd6f4b1546942cd65805be679d4cae8166e5772a73686b85365dc",
+  "swarm/peers.js": "e4bdd99f0416f23bae32fec22c5896f76520053a1c705fe25fde46ded73f046b",
+  "swarm/weeb_3.js": "32d9fa14e2a3488b4c5fe481fcd882f3d2a54b87043a8e4b67e5f9a6f9374904",
+  "swarm/weeb_3_bg.wasm.gz": "777e509b63adc97713bdcfa2480a281b580cef31c1873656bda269c289dc6a25",
+  "swarm/LICENSE": "dbcebad61666da297172cd59b3f364c22f8f02f17082f047f93cf6c5b9e65904",
+  "swarm/snippets/web3-0742d85b024bb6f5/inline0.js": "e0bb201521f4b8f1376499755278783ad46f4cc7a86bc803fef2dc5b6d264ba9",
+  "swarm/snippets/weeb_3-03f860286800ffdb/static/hls_loader.js": "7bfa3a1709a468b88171a801a0624b517d6767e998e096eec885b9640b7ca468"
 }

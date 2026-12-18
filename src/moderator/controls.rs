@@ -11,13 +11,17 @@ use crate::moderator::{
     workflow::{self, Broadcast, Session},
 };
 use js_sys::Array;
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+    rc::Rc,
+};
 use swarm_core::{
     moderator::*,
     recovery::{VoteContext, VoteRecord},
     ModeratorProfile,
 };
-use wasm_bindgen::{closure::Closure, JsCast};
+use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{HtmlAnchorElement, HtmlInputElement};
 #[path = "journey.rs"]
@@ -28,8 +32,364 @@ pub(super) fn install_journey(app: Rc<RefCell<App>>) {
 pub(super) fn show_notice(value: &str) {
     journey::show_notice(value);
 }
-pub(super) fn focus_source(id: &str) {
+pub(super) fn focus_source(app: &Rc<RefCell<App>>, id: &str) {
+    if matches!(
+        app.borrow().controls.journey.support,
+        Some(journey::Support::Stake | journey::Support::Records)
+    ) {
+        journey::render(&app.borrow());
+    } else {
+        journey::open_support(app, journey::Support::Wallet);
+    }
     journey::focus(id);
+}
+pub(super) fn connected(app: &Rc<RefCell<App>>) {
+    journey::connected(app);
+}
+#[derive(Clone)]
+struct KnownCase {
+    profile: Rc<ModeratorProfile>,
+    id: Uint256,
+}
+impl KnownCase {
+    fn key(&self) -> String {
+        format!("{}-{}", self.profile.deployment.moderation.address, self.id)
+    }
+}
+#[derive(Clone)]
+struct Reading {
+    profile: ModeratorProfile,
+    case: evidence::PublicCase,
+    review: Option<evidence::VerifiedReview>,
+}
+pub(super) fn navigation_revision(app: &App) -> u64 {
+    app.controls.journey.revision
+}
+fn backup_is_vote_step(app: &App) -> bool {
+    app.controls.journey.view == journey::View::Case
+        && !app.controls.journey.maintenance
+        && app.controls.journey.support != Some(journey::Support::Recovery)
+        && selected(app).is_ok_and(|e| {
+            case_actions(&e.snapshot, e.eligibility).allowed(Action::Commit)
+                && local_record(app, e).is_ok()
+        })
+}
+
+fn case_submission_request(app: &App) -> Result<Option<crate::moderator::requests::Request>> {
+    if !app.wallet.connected || app.controls.journey.view != journey::View::Case {
+        return Ok(None);
+    }
+    let profile = app.profile.as_ref().ok_or("PROFILE_REQUIRED")?;
+    let id = app
+        .controls
+        .selected
+        .as_ref()
+        .map(|e| e.snapshot.case_id)
+        .or_else(|| {
+            app.controls
+                .reading
+                .as_ref()
+                .filter(|r| {
+                    r.profile.deployment.moderation.address == profile.deployment.moderation.address
+                })
+                .map(|r| r.case.id)
+        });
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    let voter = app
+        .wallet
+        .account
+        .as_deref()
+        .ok_or("WALLET_NOT_CONNECTED")?;
+    Ok(crate::moderator::requests::load(profile, voter)?
+        .into_iter()
+        .rev()
+        .find(|r| {
+            matches!(r.action.as_str(), "commit" | "claim(uint256,address)")
+                && r.case_id.as_deref() == Some(id.to_decimal().as_str())
+        }))
+}
+
+fn render_submission_status(app: &App) {
+    let request = case_submission_request(app).ok().flatten();
+    journey::hidden("commit-status", true);
+    journey::hidden("settlement-status", true);
+    let Some(request) = request else {
+        return;
+    };
+    let claim = request.action == "claim(uint256,address)";
+    if !claim
+        && request.settled
+        && app
+            .controls
+            .selected
+            .as_ref()
+            .is_some_and(|e| [5, 6].contains(&e.snapshot.case.phase))
+    {
+        if app
+            .controls
+            .last_transaction
+            .as_ref()
+            .is_some_and(|tx| request.hash.as_deref() == Some(tx.hash.as_str()))
+        {
+            journey::hidden("case-send-status", true);
+        }
+        return;
+    }
+    let prefix = if claim { "settlement" } else { "commit" };
+    journey::hidden(&format!("{prefix}-status"), false);
+    if claim && app.controls.selected.is_none() {
+        journey::hidden("settlement-controls", false);
+        journey::hidden("claim", true);
+        text("settlement-summary", "This saved settlement request belongs to the displayed case and account. Current vote evidence is unavailable; its obligation and payout have not been verified at this read.");
+    }
+    if claim && !request.settled {
+        text("settlement-note", "");
+    }
+    let progress = app
+        .controls
+        .submission_check
+        .as_ref()
+        .filter(|c| c.request == request);
+    let message = if claim && request.unsent() {
+        "Settlement was declined or stopped before sending. This vote still needs settlement unless another caller has completed it."
+    } else if request.unsent() {
+        "The wallet request was declined or stopped before sending. Your saved decision is retained."
+    } else if request.settled {
+        match request.resolved_outcome() {
+            Some("confirmed") if claim => "Settlement transaction confirmed by its finalized receipt. The case's verified vote state shows the completed obligation.",
+            Some("confirmed") => "Vote submission transaction confirmed by the saved finalized receipt. The case shows your recorded vote and its reveal timing.",
+            Some("cancelled") if claim => "Settlement request cancelled by a verified same-nonce transaction. That cancellation did not settle the vote; follow the current case state.",
+            Some("cancelled") => "Vote request cancelled by a verified same-nonce transaction. No vote was sent by that cancellation.",
+            _ if claim => "Settlement transaction reverted. This transaction did not settle the vote. Refresh case evidence before another attempt.",
+            _ => "Vote transaction reverted. Refresh case evidence before another attempt.",
+        }
+    } else if let Some(progress) = progress {
+        &progress.note
+    } else if claim && request.hash.is_some() {
+        "Settlement sent. Checking the saved transaction automatically. Another send stays blocked until its outcome is verified."
+    } else if request.hash.is_some() {
+        "Vote sent. Checking the saved transaction automatically. Another submission stays blocked until its outcome is verified."
+    } else if claim {
+        "Settlement outcome uncertain: no hash was saved. Another send is blocked because this request may have reached the network. Recover it from wallet activity; do not send again."
+    } else {
+        "Vote submission is uncertain: no transaction hash was saved. A second send is blocked because the first may have reached the network. Recover this request from wallet activity; do not submit again."
+    };
+    text(&format!("{prefix}-status-text"), message);
+    text(
+        &format!("{prefix}-status-identity"),
+        &format!(
+            "Account {} · chain {} · contract {} · case {}",
+            request.voter,
+            request.chain,
+            request.contract,
+            request.case_id.as_deref().unwrap_or("")
+        ),
+    );
+    text(
+        &format!("{prefix}-status-hash"),
+        request
+            .resolved_hash
+            .as_deref()
+            .or(request.hash.as_deref())
+            .unwrap_or("No hash saved."),
+    );
+    journey::hidden(&format!("{prefix}-status-check"), request.settled);
+    if claim && request.resolved_outcome() == Some("confirmed") {
+        journey::hidden("claim", true);
+    }
+    text(
+        &format!("{prefix}-status-check"),
+        if claim && request.hash.is_some() {
+            "Check settlement"
+        } else if request.hash.is_some() {
+            "Check vote submission"
+        } else {
+            "Recover this request"
+        },
+    );
+    disabled(
+        &format!("{prefix}-status-check"),
+        app.busy || progress.is_some_and(|p| p.running),
+    );
+    if !request.settled {
+        journey::hidden("unfinished-request", true);
+    }
+    if app.controls.last_transaction.as_ref().is_some_and(|tx| {
+        tx.case_id.map(|id| id.to_decimal()).as_deref() == request.case_id.as_deref()
+            && request.hash.as_deref() == Some(tx.hash.as_str())
+    }) {
+        journey::hidden("case-send-status", true);
+    }
+}
+
+fn render_reveal_status(app: &App) {
+    let e = app.controls.selected.as_ref();
+    let hold = app.controls.reveal_hold.as_ref().filter(|h| {
+        e.is_some_and(|e| {
+            let s = &e.snapshot;
+            app.controls.case_current
+                && view::can_return_to_reveal(s)
+                && s.case.phase == 3
+                && h.case_id == s.case_id
+                && h.round == s.case.challenges
+                && h.commitment == s.vote.commitment
+                && h.deadline == s.case.phase_deadline
+        })
+    });
+    journey::hidden("reveal-hold", hold.is_none());
+    if let Some(hold) = hold {
+        text("reveal-hold-text", &view::reveal_hold_note(hold.reason));
+        disabled("reveal-vote", true);
+        disabled("retry-reveal-status", app.busy || app.controls.polling);
+        if matches!(hold.reason, "WINDOW_EXPIRED" | "INCLUSION_BUDGET") {
+            journey::hidden("unlock-saved-vote", true);
+        }
+    }
+    if let Some(e) = e.filter(|e| {
+        app.controls.case_current
+            && e.snapshot.vote.revealed == 0
+            && !e.snapshot.vote.settled
+            && [1, 2].contains(&e.snapshot.vote.committee)
+            && Uint256::hex(&e.snapshot.vote.commitment).is_ok_and(|v| v != Uint256::ZERO)
+            && !view::can_return_to_reveal(&e.snapshot)
+    }) {
+        text(
+            "next-step",
+            &format!(
+                "Reveal is no longer available for this vote. {}",
+                view::own_duty(&e.snapshot, e.eligibility)
+            ),
+        );
+        if app.controls.journey.support == Some(journey::Support::Recovery) {
+            text("vault-duty", "Recovered records can still be kept, but cannot reopen this vote's reveal window. Follow the remaining case duty above.");
+            journey::hidden("vault-duty", false);
+        }
+    }
+}
+
+fn check_submission(app: &Rc<RefCell<App>>, manual: bool) {
+    if app.borrow().busy || document().hidden() || app.borrow().controls.pending.is_some() {
+        return;
+    }
+    let request = match case_submission_request(&app.borrow()) {
+        Ok(Some(r)) if !r.settled => r,
+        _ => return,
+    };
+    if request.hash.is_none() {
+        if manual {
+            dispatch(app.clone(), Command::ResumeRequest);
+        }
+        return;
+    }
+    let (profile, epoch, case_epoch, revision, attempts) = {
+        let a = app.borrow();
+        let previous = a
+            .controls
+            .submission_check
+            .as_ref()
+            .filter(|c| c.request == request);
+        if previous.is_some_and(|c| c.running || !manual && c.attempts >= 8) {
+            return;
+        }
+        (
+            a.profile.clone().unwrap(),
+            a.wallet.epoch,
+            a.controls.case_epoch.get(),
+            a.controls.journey.revision,
+            if manual {
+                0
+            } else {
+                previous.map_or(0, |c| c.attempts)
+            },
+        )
+    };
+    let note = app
+        .borrow()
+        .controls
+        .submission_check
+        .as_ref()
+        .filter(|c| c.request == request)
+        .map(|c| c.note.clone())
+        .unwrap_or_else(|| {
+            if request.action == "claim(uint256,address)" {
+                "Settlement sent. Checking its saved hash…"
+            } else {
+                "Vote sent. Checking its saved hash…"
+            }
+            .into()
+        });
+    app.borrow_mut().controls.submission_check = Some(SubmissionCheck {
+        request: request.clone(),
+        note,
+        attempts: attempts + 1,
+        running: true,
+    });
+    render_submission_status(&app.borrow());
+    let app = app.clone();
+    spawn_local(async move {
+        let weak = Rc::downgrade(&app);
+        let current: Rc<dyn Fn() -> bool> = Rc::new(move || {
+            weak.upgrade().is_some_and(|a| {
+                let a = a.borrow();
+                a.wallet.connected
+                    && a.wallet.epoch == epoch
+                    && a.controls.case_epoch.get() == case_epoch
+                    && a.controls.journey.revision == revision
+                    && a.controls.journey.view == journey::View::Case
+            })
+        });
+        let p = profile.clone();
+        let r = request.clone();
+        let live = current.clone();
+        let result = crate::browser::coordination::run_if_available(
+            "swarm-moderator-requests-v1",
+            crate::browser::coordination::Errors {
+                unavailable: "REQUEST_COORDINATION_UNAVAILABLE",
+                busy: "REQUEST_BUSY_IN_ANOTHER_TAB",
+                failed: "REQUEST_COORDINATION_FAILED",
+            },
+            move || {
+                let p = p.clone();
+                let r = r.clone();
+                let live = live.clone();
+                async move { workflow::submission_receipt(&p, &r, live.as_ref()).await }
+            },
+        )
+        .await
+        .and_then(|r| r);
+        if !current() {
+            if app
+                .borrow()
+                .controls
+                .submission_check
+                .as_ref()
+                .is_some_and(|c| c.request == request)
+            {
+                app.borrow_mut().controls.submission_check = None;
+            }
+            return;
+        }
+        let refreshed = case_submission_request(&app.borrow()).ok().flatten();
+        let Some(refreshed) = refreshed.filter(|r| r.same_submission(&request)) else {
+            app.borrow_mut().controls.submission_check = None;
+            return;
+        };
+        let mut note = result.map(str::to_owned).unwrap_or_else(|error|
+            format!("Could not verify this request. Its outcome remains unresolved; a second send stays blocked. {}", view::error(error)));
+        if attempts + 1 >= 8 && !refreshed.settled {
+            note.push_str(" Automatic checking is paused after eight attempts. Use the check button beside this request to retry.");
+        }
+        app.borrow_mut().controls.submission_check = Some(SubmissionCheck {
+            request: refreshed,
+            note,
+            attempts: attempts + 1,
+            running: false,
+        });
+        // Only status text changes here; no case navigation, input, review or focus change.
+        render_submission_status(&app.borrow());
+    });
 }
 
 #[derive(Default)]
@@ -38,18 +398,54 @@ pub(super) struct State {
     case_current: bool,
     moderator: Option<ModeratorEvidence>,
     next: Option<Uint256>,
-    browse: Vec<CaseEvidence>,
+    browse: Vec<evidence::PublicCase>,
+    reading: Option<Reading>,
+    resume: Option<KnownCase>,
+    discovery_epoch: Rc<Cell<u64>>,
+    case_epoch: Rc<Cell<u64>>,
+    case_loading: bool,
+    review_loading: bool,
+    work_epoch: Rc<Cell<u64>>,
+    discovery_loading: bool,
+    work_loading: bool,
+    discovery_error: bool,
+    discovery_checked: bool,
+    work_error: bool,
+    home_dirty: bool,
+    home_paused: bool,
+    unknown_work: usize,
     polling: bool,
     poll_turn: usize,
     case_needs_review: bool,
     review: Option<ReviewBinding>,
     last_transaction: Option<TransactionReturn>,
-    work_ids: Vec<Uint256>,
+    submission_check: Option<SubmissionCheck>,
+    pending_import: Option<PendingImport>,
+    reveal_hold: Option<RevealHold>,
+    work_ids: Vec<KnownCase>,
     work_next: usize,
     pending: Option<PendingReview>,
     changing: Option<VoteRecord>,
     journey: journey::State,
-    work: Vec<(Uint256, Result<CaseEvidence>)>,
+    work: Vec<(KnownCase, Result<CaseEvidence>)>,
+}
+struct SubmissionCheck {
+    request: crate::moderator::requests::Request,
+    note: String,
+    attempts: u8,
+    running: bool,
+}
+struct PendingImport {
+    file: web_sys::File,
+    wallet_epoch: u64,
+    case_epoch: u64,
+}
+struct RevealHold {
+    case_id: Uint256,
+    round: u8,
+    commitment: String,
+    deadline: u64,
+    reason: &'static str,
 }
 struct TransactionReturn {
     hash: String,
@@ -81,17 +477,23 @@ impl State {
         self.journey.operation_case = None;
     }
     pub(super) fn clear_context(&mut self) {
+        self.submission_check = None;
+        self.pending_import = None;
+        self.reveal_hold = None;
+        self.case_epoch.set(self.case_epoch.get().wrapping_add(1));
+        self.case_loading = false;
+        self.review_loading = false;
         self.selected = None;
         self.case_current = false;
         self.case_needs_review = false;
         self.poll_turn = 0;
         self.work.clear();
+        self.work_epoch.set(self.work_epoch.get().wrapping_add(1));
+        self.work_loading = false;
         self.journey.observed_at = None;
         self.journey.follow_case = None;
         self.journey.return_to_vote = None;
         self.moderator = None;
-        self.next = None;
-        self.browse.clear();
         self.review = None;
         self.work_ids.clear();
         self.work_next = 0;
@@ -101,8 +503,6 @@ impl State {
 }
 const IDS: &[&str] = &[
     "my-work",
-    "more-work",
-    "check-reveal",
     "refresh-vote-time",
     "refresh-stale-case",
     "refresh-action-time",
@@ -163,6 +563,725 @@ const ACTIONS: &[(&str, Action)] = &[
     ("refund", Action::WithdrawRefund),
 ];
 
+fn official_sources() -> Result<Vec<Rc<ModeratorProfile>>> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    let current = crate::browser::official::current()?
+        .deployment
+        .moderation
+        .address;
+    for (_, p) in crate::browser::official::profiles()? {
+        let mut addresses = vec![p.deployment.moderation.address.clone()];
+        if let Some(f) = &p.deployment.persistent {
+            addresses.extend(f.versions.iter().map(|v| v.moderation.address.clone()));
+        }
+        for address in addresses {
+            if seen.insert((p.deployment.chain_id, address.to_lowercase())) {
+                // The primary profile has already been validated. Earlier
+                // non-persistent deployments have no version table to search.
+                let mut selected = if address.eq_ignore_ascii_case(&p.deployment.moderation.address)
+                {
+                    p.clone()
+                } else {
+                    swarm_core::versioning::select(&p, &address).map_err(|e| e.0)?
+                };
+                if address != current {
+                    selected.purpose = swarm_core::ProfilePurpose::ExistingWork;
+                }
+                out.push(Rc::new(selected));
+            }
+        }
+    }
+    Ok(out)
+}
+fn known_profile(address: &str) -> Result<ModeratorProfile> {
+    official_sources()?
+        .into_iter()
+        .find(|p| {
+            p.deployment
+                .moderation
+                .address
+                .eq_ignore_ascii_case(address)
+        })
+        .map(|p| (*p).clone())
+        .ok_or("UNKNOWN_CASE_VERSION")
+}
+fn case_link(raw: &str) -> Result<(String, Uint256)> {
+    let (_, identity) = raw.trim().split_once("#case=").ok_or("INVALID_CASE_LINK")?;
+    let (address, number) = identity.split_once('/').ok_or("INVALID_CASE_LINK")?;
+    let profile = known_profile(address)?;
+    let id = Uint256::decimal(number).map_err(|_| "INVALID_CASE_LINK")?;
+    if id == Uint256::ZERO {
+        return Err("INVALID_CASE_LINK");
+    }
+    Ok((profile.deployment.moderation.address, id))
+}
+
+fn lookup_case(app: &Rc<RefCell<App>>) -> Result<()> {
+    let value = input("case-id").value();
+    let (address, id) = if value.contains('#') {
+        case_link(&value)?
+    } else {
+        let id = Uint256::decimal(value.trim()).map_err(|_| "INVALID_CASE_NUMBER")?;
+        if id == Uint256::ZERO {
+            return Err("INVALID_CASE_NUMBER");
+        }
+        let address = app
+            .borrow()
+            .profile
+            .as_ref()
+            .ok_or("PROFILE_REQUIRED")?
+            .deployment
+            .moderation
+            .address
+            .clone();
+        (address, id)
+    };
+    open_known(app, &address, id)
+}
+
+fn lookup_error(code: &str) {
+    text("lookup-note", match code {
+        "REQUEST_BUSY" => "Wait for the current action to finish, then open this case.",
+        "UNKNOWN_CASE_VERSION" | "INVALID_CASE_LINK" => "Use a case link from a supported official deployment. This link could not be authenticated.",
+        _ => "Enter a case number greater than zero, or paste a complete case link.",
+    });
+    journey::focus("lookup-note");
+}
+fn open_known(app: &Rc<RefCell<App>>, address: &str, id: Uint256) -> Result<()> {
+    if app.borrow().busy || app.borrow().controls.pending.is_some() {
+        return Err("REQUEST_BUSY");
+    }
+    let profile = known_profile(address)?;
+    {
+        let mut a = app.borrow_mut();
+        if a.profile.as_ref().is_none_or(|p| {
+            p.deployment.moderation.address != profile.deployment.moderation.address
+        }) {
+            // A new case source invalidates pending evidence, never the encrypted
+            // vault. Every vote lookup and send remains bound to chain/contract/voter.
+            a.wallet.epoch = a.wallet.epoch.wrapping_add(1);
+            a.controls
+                .work_epoch
+                .set(a.controls.work_epoch.get().wrapping_add(1));
+            a.controls.work_loading = false;
+            a.controls.selected = None;
+            a.controls.review = None;
+            a.controls.case_current = false;
+            a.controls.pending = None;
+            a.controls.changing = None;
+            a.controls.reading = None;
+            a.controls.journey.reviewed = false;
+            if a.wallet.chain != Some(profile.deployment.chain_id) {
+                a.wallet.connected = false;
+            }
+            a.profile = Some(profile.clone());
+        }
+    }
+    crate::browser::versions::populate(&profile.deployment);
+    dispatch(app.clone(), Command::Open(id));
+    Ok(())
+}
+async fn open_public(app: &Rc<RefCell<App>>, id: Uint256) -> Result<String> {
+    let profile = app.borrow().profile.clone().ok_or("PROFILE_REQUIRED")?;
+    let token = app.borrow().controls.case_epoch.clone();
+    let generation = token.get();
+    let revision = app.borrow().controls.journey.revision;
+    let case = evidence::read_public_case(&profile, id).await?;
+    if token.get() != generation {
+        return Err("CONTEXT_CHANGED");
+    }
+    {
+        let mut a = app.borrow_mut();
+        a.controls.selected = None;
+        a.controls.case_current = false;
+        a.controls.review = None;
+        a.controls.reading = Some(Reading {
+            profile: profile.clone(),
+            case: case.clone(),
+            review: None,
+        });
+        a.controls.journey.follow_case = Some(id);
+    }
+    if app.borrow().controls.journey.revision == revision {
+        input("case-id").set_value(&id.to_decimal());
+        journey::show(app, journey::View::Case, false);
+    }
+    load_case_material(app, None);
+    Ok(notice(
+        "Case verified. Review material loads separately; no wallet is needed to read it.",
+    ))
+}
+fn begin_case(app: &Rc<RefCell<App>>, id: Uint256) {
+    let token = app.borrow().controls.case_epoch.clone();
+    token.set(token.get().wrapping_add(1));
+    {
+        let mut a = app.borrow_mut();
+        a.controls.submission_check = None;
+        a.controls.pending_import = None;
+        a.controls.reveal_hold = None;
+        a.controls.reading = None;
+        a.controls.selected = None;
+        a.controls.case_current = false;
+        a.controls.review = None;
+        a.controls.case_loading = true;
+        a.controls.review_loading = false;
+        a.controls.journey.reviewed = false;
+        a.controls.journey.follow_case = Some(id);
+    }
+    input("guidelines-read").set_checked(false);
+    input("content-read").set_checked(false);
+    input("case-id").set_value(&id.to_decimal());
+    element("content-link").remove_attribute("href").unwrap();
+    text("metadata", "Loading this case's description…");
+    text("guidelines", "Loading verified guidelines…");
+    text("metadata-summary", "");
+    text("backup-note", "");
+    journey::show(app, journey::View::Case, true);
+    text("case-note", "Checking this case…");
+}
+fn launch_public_case(app: Rc<RefCell<App>>, id: Uint256) {
+    begin_case(&app, id);
+    let token = app.borrow().controls.case_epoch.clone();
+    let generation = token.get();
+    spawn_local(async move {
+        let result = open_public(&app, id).await;
+        if token.get() != generation {
+            return;
+        }
+        app.borrow_mut().controls.case_loading = false;
+        match result {
+            Ok(message) => text("case-note", &message),
+            Err("VERIFIED_CASE_NOT_FOUND") => text(
+                "case-note",
+                &format!(
+                    "Case {id} was not found in the selected deployment at this check. Retry or return to change the case number."
+                ),
+            ),
+            Err(_) => text(
+                "case-note",
+                if app.borrow().controls.reading.is_some() {
+                    "The case is verified, but its review material could not be loaded completely. Retry the lookup."
+                } else {
+                    "Could not verify this case. Retry the lookup; this does not establish that the case is missing."
+                },
+            ),
+        }
+        render(&app.borrow());
+    });
+}
+
+// Review material is independent of opening a verified case. It never supplies
+// signing authority, and an old read cannot attach to a different case opening.
+fn load_case_material(app: &Rc<RefCell<App>>, session: Option<Session>) {
+    {
+        let a = app.borrow();
+        if let Some(url) = a.controls.reading.as_ref().and_then(|reading| {
+            evidence::content_url(&reading.profile, &reading.case.case.content_hash).ok()
+        }) {
+            let _ = element("content-link").set_attribute("href", &url);
+        }
+    }
+    let (reading, token, generation) = {
+        let mut a = app.borrow_mut();
+        let Some(reading) = a.controls.reading.clone() else {
+            return;
+        };
+        if a.controls.review_loading {
+            return;
+        }
+        a.controls.review_loading = true;
+        (
+            reading,
+            a.controls.case_epoch.clone(),
+            a.controls.case_epoch.get(),
+        )
+    };
+    text(
+        "review-note",
+        "Loading description and verified guidelines…",
+    );
+    render(&app.borrow());
+    let app = app.clone();
+    spawn_local(async move {
+        let result = if let Some(session) = session {
+            load_review(&app, &session).await
+        } else {
+            let live = token.clone();
+            let status = token.clone();
+            match evidence::load_review(
+                &reading.profile,
+                &reading.case.case.meta_hash,
+                &reading.case.topics,
+                move || live.get() == generation,
+                move |message| {
+                    if status.get() == generation {
+                        text("metadata-summary", &message);
+                    }
+                },
+            )
+            .await
+            {
+                Ok(review) if token.get() == generation => {
+                    let message = if review.metadata.is_some() && review.guidelines_text.is_some() {
+                        "Description and guidelines verified."
+                    } else {
+                        "Some review material could not be verified. Retry its read before deciding."
+                    };
+                    if let Some(r) = app.borrow_mut().controls.reading.as_mut() {
+                        r.review = Some(review);
+                    }
+                    Ok(message.into())
+                }
+                Ok(_) => Err("CANCELLED"),
+                Err(e) => Err(e),
+            }
+        };
+        if token.get() != generation {
+            return;
+        }
+        app.borrow_mut().controls.review_loading = false;
+        text("review-note", &result.unwrap_or_else(view::error));
+        render(&app.borrow());
+    });
+}
+pub(super) fn start_home(app: &Rc<RefCell<App>>) {
+    if app.borrow().controls.home_paused {
+        return;
+    }
+    if !app.borrow().controls.discovery_error {
+        discover(app, false);
+    }
+    refresh_work(app, false);
+}
+fn remember_case(app: &Rc<RefCell<App>>, id: Uint256) {
+    let profile = app.borrow().profile.clone();
+    if let Some(profile) = profile {
+        let route = format!("#case={}/{}", profile.deployment.moderation.address, id);
+        if web_sys::window()
+            .unwrap()
+            .location()
+            .hash()
+            .unwrap_or_default()
+            != route
+        {
+            if let Ok(history) = web_sys::window().unwrap().history() {
+                let _ = history.push_state_with_url(&JsValue::NULL, "", Some(&route));
+            }
+        }
+        app.borrow_mut().controls.resume = Some(KnownCase {
+            profile: Rc::new(profile),
+            id,
+        });
+    }
+}
+pub(super) fn restore_route(app: &Rc<RefCell<App>>) {
+    if app.borrow().controls.journey.view == journey::View::Home
+        && web_sys::window()
+            .unwrap()
+            .location()
+            .hash()
+            .is_ok_and(|h| h.is_empty())
+    {
+        return;
+    }
+    let hash = web_sys::window()
+        .unwrap()
+        .location()
+        .hash()
+        .unwrap_or_default();
+    if let Some(raw) = hash.strip_prefix("#case=") {
+        if app.borrow().busy {
+            let route = app
+                .borrow()
+                .controls
+                .resume
+                .as_ref()
+                .map(|r| format!("#case={}/{}", r.profile.deployment.moderation.address, r.id))
+                .unwrap_or_else(|| "#home".into());
+            if let Ok(history) = web_sys::window().unwrap().history() {
+                let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&route));
+            }
+            text(
+                "activity",
+                "The current request is still running. Its case remains selected.",
+            );
+            return;
+        }
+        {
+            let mut a = app.borrow_mut();
+            a.controls.pending = None;
+            a.controls.journey.operation = None;
+            journey::hidden("action-review", true);
+        }
+        let result = case_link(&format!("#case={raw}"))
+            .and_then(|(contract, id)| open_known(app, &contract, id));
+        if let Err(code) = result {
+            journey::show(app, journey::View::Home, false);
+            lookup_error(code);
+        }
+        return;
+    }
+    journey::show(app, journey::View::Home, false);
+}
+pub(super) fn source_changed(app: &Rc<RefCell<App>>) {
+    let mut a = app.borrow_mut();
+    a.controls.reading = None;
+    a.controls
+        .case_epoch
+        .set(a.controls.case_epoch.get().wrapping_add(1));
+    a.controls.journey.reviewed = false;
+}
+fn flush_home(app: &Rc<RefCell<App>>) {
+    let (revision, interaction, dirty) = {
+        let a = app.borrow();
+        (
+            a.controls.journey.revision,
+            a.controls.journey.interaction.get(),
+            a.controls.home_dirty,
+        )
+    };
+    let card_focused = document().active_element().is_some_and(|e| {
+        e.closest("#work-list, #browse-list")
+            .ok()
+            .flatten()
+            .is_some()
+    });
+    if dirty && !card_focused && poll_owns_ui(app, revision, interaction) {
+        let _ = journey::work_rows(&app.borrow());
+        journey::browse_rows(&app.borrow().controls.browse);
+        app.borrow_mut().controls.home_dirty = false;
+        render(&app.borrow());
+    }
+}
+fn discover(app: &Rc<RefCell<App>>, more: bool) {
+    if app.borrow().controls.discovery_loading {
+        return;
+    }
+    let profile = match crate::browser::official::current() {
+        Ok(p) => p,
+        Err(_) => {
+            app.borrow_mut().controls.discovery_error = true;
+            text("discovery-note", "Could not load cases. Retry discovery.");
+            render(&app.borrow());
+            return;
+        }
+    };
+    let (epoch, generation, mut cursor, initial) = {
+        let mut a = app.borrow_mut();
+        if !more
+            && (a.controls.browse.len() >= 10
+                || (a.controls.discovery_checked && a.controls.next.is_none()))
+        {
+            return;
+        }
+        a.controls.discovery_loading = true;
+        a.controls.discovery_error = false;
+        let token = a.controls.discovery_epoch.clone();
+        (
+            token.clone(),
+            token.get(),
+            a.controls.next,
+            if more {
+                Vec::new()
+            } else {
+                a.controls.browse.clone()
+            },
+        )
+    };
+    let include_closed = input("include-closed-cases").checked();
+    let from_start = cursor.is_none();
+    if !app.borrow().controls.discovery_checked {
+        text("discovery-note", "Finding cases…");
+    }
+    let app = app.clone();
+    spawn_local(async move {
+        let mut found = initial;
+        let mut scanned = 0u64;
+        loop {
+            let result =
+                evidence::list_cases(&profile, cursor, (10 - found.len()) as u8, include_closed)
+                    .await;
+            if epoch.get() != generation {
+                return;
+            }
+            match result {
+                Ok(page) => {
+                    app.borrow_mut().controls.discovery_checked = true;
+                    scanned += u64::from(page.scanned);
+                    cursor = page.next_cursor;
+                    found.extend(page.cases);
+                    app.borrow_mut().controls.next = cursor;
+                    {
+                        let mut a = app.borrow_mut();
+                        a.controls.browse = found.clone();
+                        a.controls.home_dirty = true;
+                    }
+                    flush_home(&app);
+                    text(
+                        "discovery-note",
+                        if cursor.is_some() {
+                            "Checking recent cases; older cases remain unchecked."
+                        } else if found.is_empty() && scanned == 0 && from_start {
+                            "No cases to review on this testnet yet"
+                        } else if found.is_empty() {
+                            "No open cases found in this search."
+                        } else {
+                            ""
+                        },
+                    );
+                }
+                Err(_) => {
+                    app.borrow_mut().controls.discovery_error = true;
+                    text(
+                        "discovery-note",
+                        "Case discovery is incomplete. Retry to check the remaining cases.",
+                    );
+                    break;
+                }
+            }
+            if found.len() >= 10
+                || cursor.is_none()
+                || app.borrow().controls.journey.view != journey::View::Home
+            {
+                break;
+            }
+        }
+        {
+            let mut a = app.borrow_mut();
+            a.controls.browse = found;
+            a.controls.discovery_loading = false;
+            a.controls.home_dirty = true;
+        }
+        flush_home(&app);
+    });
+}
+fn refresh_work(app: &Rc<RefCell<App>>, reset: bool) {
+    if reset {
+        let mut a = app.borrow_mut();
+        a.controls
+            .work_epoch
+            .set(a.controls.work_epoch.get().wrapping_add(1));
+        a.controls.work_loading = false;
+    }
+    if !app.borrow().wallet.connected || app.borrow().controls.work_loading {
+        return;
+    }
+    let (who, wallet_epoch, vault, token) = {
+        let a = app.borrow();
+        (
+            a.wallet.account.clone().unwrap(),
+            a.wallet.epoch,
+            a.vault.clone(),
+            a.controls.work_epoch.clone(),
+        )
+    };
+    let generation = token.get();
+    let vault_generation = vault.generation();
+    let prepare = || -> Result<(Vec<KnownCase>, usize)> {
+        let votes = if vault.is_unlocked() {
+            vault.list_votes()?
+        } else {
+            Vec::new()
+        };
+        let mut known = Vec::new();
+        let sources = official_sources()?;
+        let unknown = votes
+            .iter()
+            .filter(|v| {
+                v.voter.eq_ignore_ascii_case(&who)
+                    && !sources.iter().any(|p| {
+                        v.chain_id == p.deployment.chain_id.to_string()
+                            && v.contract
+                                .eq_ignore_ascii_case(&p.deployment.moderation.address)
+                    })
+            })
+            .count();
+        for profile in sources {
+            let mut ids = BTreeSet::new();
+            for v in &votes {
+                if v.voter.eq_ignore_ascii_case(&who)
+                    && v.chain_id == profile.deployment.chain_id.to_string()
+                    && v.contract
+                        .eq_ignore_ascii_case(&profile.deployment.moderation.address)
+                {
+                    ids.insert(Uint256::decimal(&v.case_id).map_err(|e| e.0)?);
+                }
+            }
+            ids.extend(workflow::public_case_ids(&profile, &who)?);
+            known.extend(ids.into_iter().map(|id| KnownCase {
+                profile: profile.clone(),
+                id,
+            }));
+        }
+        Ok((known, unknown))
+    };
+    if reset || app.borrow().controls.work_ids.is_empty() {
+        match prepare() {
+            Ok((known, unknown)) => {
+                let mut a = app.borrow_mut();
+                a.controls.work_ids = known;
+                a.controls.work_next = 0;
+                a.controls.work.clear();
+                a.controls.unknown_work = unknown;
+                a.controls.work_error = false;
+            }
+            Err(_) => {
+                app.borrow_mut().controls.work_error = true;
+                text(
+                    "work-note",
+                    "Saved votes could not be checked. Retry the work check; keep your recovery files.",
+                );
+                render(&app.borrow());
+                return;
+            }
+        }
+    }
+    let total = app.borrow().controls.work_ids.len();
+    if total == 0 {
+        text(
+            "work-note",
+            if !vault.is_unlocked() {
+                "Private votes are locked. Unlock or restore them to check what is due."
+            } else if app.borrow().controls.unknown_work != 0 {
+                "Some saved votes use a contract version unavailable here. This check is incomplete."
+            } else {
+                "No saved votes found. Restore a backup if a vote is missing."
+            },
+        );
+        app.borrow_mut().controls.home_dirty = true;
+        flush_home(app);
+        return;
+    }
+    if app.borrow().controls.journey.view != journey::View::Home {
+        app.borrow_mut().controls.home_dirty = true;
+        return;
+    }
+    app.borrow_mut().controls.work_loading = true;
+    app.borrow_mut().controls.work_error = false;
+    text("work-note", "Checking saved votes…");
+    let app = app.clone();
+    spawn_local(async move {
+        loop {
+            let next = app.borrow().controls.work_next;
+            if next >= total {
+                break;
+            }
+            let known = app.borrow().controls.work_ids[next].clone();
+            let result = evidence::read_case(&known.profile, &who, known.id, "latest").await;
+            if token.get() != generation
+                || app.borrow().wallet.epoch != wallet_epoch
+                || vault.generation() != vault_generation
+            {
+                if token.get() == generation {
+                    app.borrow_mut().controls.work_loading = false;
+                }
+                return;
+            }
+            {
+                let mut a = app.borrow_mut();
+                a.controls.work.push((known, result));
+                a.controls.work_next = next + 1;
+                a.controls.home_dirty = true;
+            }
+            let failures = app
+                .borrow()
+                .controls
+                .work
+                .iter()
+                .filter(|(_, e)| e.is_err())
+                .count();
+            app.borrow_mut().controls.work_error = failures != 0;
+            let a = app.borrow();
+            text(
+                "work-note",
+                if failures != 0 {
+                    "Some votes could not be checked. Retry the work check."
+                } else if !vault.is_unlocked() {
+                    "Private votes are locked. Unlock or restore them to check what is due."
+                } else if a.controls.unknown_work != 0 {
+                    "Some saved votes use a contract version unavailable here. This check is incomplete."
+                } else if next + 1 < total {
+                    "Checking saved votes…"
+                } else if a.controls.work.iter().any(|(_, result)| {
+                    result.as_ref().is_ok_and(|e| {
+                        matches!(
+                            view::work_kind(&e.snapshot, e.eligibility),
+                            view::WorkKind::Required | view::WorkKind::Blocked
+                        )
+                    })
+                }) {
+                    ""
+                } else {
+                    "Nothing due among checked votes"
+                },
+            );
+            drop(a);
+            flush_home(&app);
+            if app.borrow().controls.journey.view != journey::View::Home {
+                break;
+            }
+        }
+        app.borrow_mut().controls.work_loading = false;
+        flush_home(&app);
+    });
+}
+fn bind_home(app: Rc<RefCell<App>>) {
+    for (id, work, more) in [
+        ("my-work", true, false),
+        ("load-cases", false, false),
+        ("next-cases", false, true),
+    ] {
+        let a = app.clone();
+        let handler = Closure::<dyn FnMut()>::new(move || {
+            a.borrow_mut().controls.home_paused = false;
+            if work {
+                refresh_work(&a, true);
+            } else {
+                if !more && a.borrow().controls.discovery_error {
+                    a.borrow_mut().controls.discovery_checked = false;
+                }
+                discover(&a, more);
+            }
+        });
+        element(id)
+            .add_event_listener_with_callback("click", handler.as_ref().unchecked_ref())
+            .unwrap();
+        handler.forget();
+    }
+    let a = app.clone();
+    let cancel = Closure::<dyn FnMut()>::new(move || {
+        let mut state = a.borrow_mut();
+        state
+            .controls
+            .discovery_epoch
+            .set(state.controls.discovery_epoch.get().wrapping_add(1));
+        state
+            .controls
+            .work_epoch
+            .set(state.controls.work_epoch.get().wrapping_add(1));
+        state.controls.discovery_loading = false;
+        state.controls.work_loading = false;
+        state.controls.discovery_error = true;
+        state.controls.work_error = true;
+        state.controls.home_paused = true;
+        drop(state);
+        text(
+            "discovery-note",
+            "Discovery paused. Retry to continue checking cases.",
+        );
+        text(
+            "work-note",
+            "Vote checks paused. Retry to check what is due.",
+        );
+        render(&a.borrow());
+    });
+    element("cancel-home-read")
+        .add_event_listener_with_callback("click", cancel.as_ref().unchecked_ref())
+        .unwrap();
+    cancel.forget();
+}
+
 pub(super) fn mount(app: Rc<RefCell<App>>) {
     let confirm_app = app.clone();
     let confirm = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
@@ -192,7 +1311,9 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
         if valid {
             perform(confirm_app.clone(), pending.command);
         } else {
-            notice("The account, private storage or case changed. Review the current evidence and choose the action again. No wallet request was made by this confirmation.");
+            notice(
+                "The account, private storage or case changed. Review the current evidence and choose the action again. No wallet request was made by this confirmation.",
+            );
         }
     });
     element("confirm-action")
@@ -233,13 +1354,13 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
         .add_event_listener_with_callback("click", cancel.as_ref().unchecked_ref())
         .unwrap();
     cancel.forget();
-    bind(app.clone(), "my-work", Command::Work(false));
-    bind(app.clone(), "more-work", Command::Work(true));
-    bind(app.clone(), "load-cases", Command::Page(false));
-    bind(app.clone(), "next-cases", Command::Page(true));
+    bind_home(app.clone());
     let filtered = app.clone();
-    let filter =
-        Closure::<dyn FnMut()>::new(move || dispatch(filtered.clone(), Command::Page(false)));
+    let filter = Closure::<dyn FnMut()>::new(move || {
+        filtered.borrow_mut().controls.browse.clear();
+        filtered.borrow_mut().controls.next = None;
+        discover(&filtered, false);
+    });
     element("include-closed-cases")
         .add_event_listener_with_callback("change", filter.as_ref().unchecked_ref())
         .unwrap();
@@ -256,8 +1377,47 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
         Command::RemovalStatus,
     );
     bind(app.clone(), "unlock-vault", Command::Unlock);
+    let reveal_check = app.clone();
+    let check_reveal = Closure::<dyn FnMut()>::new(move || poll_visible(&reveal_check));
+    element("retry-reveal-status")
+        .add_event_listener_with_callback("click", check_reveal.as_ref().unchecked_ref())
+        .unwrap();
+    check_reveal.forget();
     bind(app.clone(), "export-vault", Command::Export);
     bind(app.clone(), "verify-backup", Command::Verify);
+    for id in ["backup-file", "backup-password"] {
+        let checking = app.clone();
+        let selected_backup = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            if id == "backup-file"
+                && checking
+                    .borrow_mut()
+                    .controls
+                    .pending_import
+                    .take()
+                    .is_some()
+            {
+                text(
+                    "vault-note",
+                    "Selected recovery file changed. Choose Restore backup to start this import.",
+                );
+            }
+            let eligible = {
+                let a = checking.borrow();
+                !a.busy && a.vault.is_unlocked() && backup_is_vote_step(&a)
+            };
+            if eligible
+                && input("backup-file")
+                    .files()
+                    .is_some_and(|files| files.length() > 0)
+            {
+                dispatch(checking.clone(), Command::Verify);
+            }
+        });
+        element(id)
+            .add_event_listener_with_callback("change", selected_backup.as_ref().unchecked_ref())
+            .unwrap();
+        selected_backup.forget();
+    }
     bind(app.clone(), "import-backup", Command::Import);
     bind(app.clone(), "draft-approve", Command::Draft(1));
     bind(app.clone(), "draft-reject", Command::Draft(2));
@@ -329,8 +1489,17 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
         handler.forget();
     }
     bind(app.clone(), "commit-vote", Command::Commit);
+    let checking_commit = app.clone();
+    let check_commit =
+        Closure::<dyn FnMut()>::new(move || check_submission(&checking_commit, true));
+    element("commit-status-check")
+        .add_event_listener_with_callback("click", check_commit.as_ref().unchecked_ref())
+        .unwrap();
+    element("settlement-status-check")
+        .add_event_listener_with_callback("click", check_commit.as_ref().unchecked_ref())
+        .unwrap();
+    check_commit.forget();
     bind(app.clone(), "reveal-vote", Command::Reveal);
-    bind(app.clone(), "check-reveal", Command::CheckReveal);
     let work_app = app.clone();
     let open_work = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
         let Some(target) = event
@@ -339,11 +1508,38 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
         else {
             return;
         };
+        let Ok(Some(target)) = target.closest("[data-work-case]") else {
+            return;
+        };
         let Some(id) = target.get_attribute("data-work-case") else {
             return;
         };
         if let Ok(id) = Uint256::decimal(&id) {
-            dispatch(work_app.clone(), Command::Open(id));
+            let contract = target
+                .get_attribute("data-case-contract")
+                .unwrap_or_else(|| {
+                    crate::browser::official::current()
+                        .unwrap()
+                        .deployment
+                        .moderation
+                        .address
+                });
+            let in_browse = target.closest("#browse-list").ok().flatten().is_some();
+            if let Err(e) = open_known(&work_app, &contract, id) {
+                let message = if e == "REQUEST_BUSY" {
+                    "Another request is still running. Wait for it to finish, then open the case again.".to_owned()
+                } else {
+                    view::error(e)
+                };
+                text(
+                    if in_browse {
+                        "browse-open-note"
+                    } else {
+                        "work-note"
+                    },
+                    &message,
+                );
+            }
         }
     });
     for id in ["work-list", "browse-list"] {
@@ -390,6 +1586,7 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
     bind(app.clone(), "resume-request", Command::ResumeRequest);
     let copy = app.clone();
     let lock = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+        copy.borrow_mut().controls.pending_import = None;
         copy.borrow().vault.lock();
         copy.borrow_mut().controls.pending = None;
         if !copy.borrow().busy {
@@ -404,7 +1601,7 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
         element("work-list").set_text_content(None);
         text(
             "work-note",
-            "Private storage locked. Refresh My work after unlocking to include saved votes.",
+            "Private votes are locked. Unlock or restore them to check what is due.",
         );
         text("vault-password", "");
         input("vault-password").set_value("");
@@ -428,35 +1625,9 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
             .unwrap();
         handler.forget();
     }
-    let selection_app = app.clone();
     let changed = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-        selection_app.borrow_mut().controls.selected = None;
-        selection_app.borrow_mut().controls.journey.follow_case = None;
-        selection_app.borrow_mut().controls.case_current = false;
-        selection_app.borrow_mut().controls.review = None;
-        for (id, message) in [
-            (
-                "case-facts",
-                "Case selection changed. Read the case to load its verified evidence.",
-            ),
-            ("metadata", "Not loaded for this case."),
-            ("guidelines", "Not loaded for this case."),
-            ("case-note", "Read the entered case to verify its evidence."),
-            (
-                "reveal-status",
-                "Case selection changed. Readiness has not been checked for the new case.",
-            ),
-            (
-                "saved-vote",
-                "Read a case to see its matching saved choice.",
-            ),
-        ] {
-            text(id, message);
-        }
-        input("guidelines-read").set_checked(false);
-        input("content-read").set_checked(false);
-        element("content-link").remove_attribute("href").unwrap();
-        render(&selection_app.borrow());
+        // Editing a lookup is not selecting a different case.
+        text("lookup-note", "");
     });
     element("case-id")
         .add_event_listener_with_callback("input", changed.as_ref().unchecked_ref())
@@ -481,8 +1652,6 @@ pub(super) fn clear_dom() {
         .set_attribute("hidden", "")
         .unwrap();
     for (id, message) in [
-        ("cases", "Evidence cleared after context changed."),
-        ("case-facts", "No selected case."),
         ("metadata", "Not loaded."),
         ("metadata-summary", "No review metadata loaded."),
         ("guidelines", "Not loaded."),
@@ -491,8 +1660,6 @@ pub(super) fn clear_dom() {
             "Open a case to see its matching private choice.",
         ),
         ("stake-status", "Not checked for this wallet."),
-        ("action-status", "No current evidence."),
-        ("phase-timing", "Read a case for its timing and next step."),
         ("public-history", "Connect to load public history."),
         (
             "next-step",
@@ -501,10 +1668,6 @@ pub(super) fn clear_dom() {
         (
             "work-note",
             "Refresh My work after reconnecting. Unlock storage to include private saved votes.",
-        ),
-        (
-            "reveal-status",
-            "Readiness has not been checked. Revealing always repeats the full guard.",
         ),
     ] {
         text(id, message);
@@ -516,6 +1679,7 @@ pub(super) fn clear_dom() {
         "review-note",
         "removal-note",
         "vault-note",
+        "backup-note",
         "vote-note",
         "stake-note",
         "actions-note",
@@ -632,16 +1796,60 @@ pub(super) fn wallet_selection_locked(app: &App) -> bool {
 pub(super) fn render(app: &App) {
     render_controls(app);
     presentation_state(app);
+    render_submission_status(app);
+    render_reveal_status(app);
+    if app.controls.selected.as_ref().is_some_and(|e| {
+        app.controls.case_current
+            && e.snapshot.case.phase == 4
+            && Uint256::hex(&e.snapshot.vote.commitment).is_ok_and(|h| h == Uint256::ZERO)
+    }) {
+        text("next-step", "You have no vote to reveal or settle in this case. Challenging the preliminary decision is optional; review its risk and deadline below.");
+    }
+    if let Some(e) = app
+        .controls
+        .selected
+        .as_ref()
+        .filter(|e| app.controls.case_current && [5, 6].contains(&e.snapshot.case.phase))
+    {
+        if e.snapshot.vote.settled {
+            text("settlement-note", "");
+            if let (Some(profile), Some(voter), Some(tx)) = (
+                &app.profile,
+                &app.wallet.account,
+                &app.controls.last_transaction,
+            ) {
+                if crate::moderator::requests::load(profile, voter).is_ok_and(|rows| {
+                    rows.iter().any(|r| {
+                        r.settled
+                            && matches!(
+                                r.action.as_str(),
+                                "commit" | "reveal" | "claim(uint256,address)"
+                            )
+                            && (r.hash.as_deref() == Some(tx.hash.as_str())
+                                || r.resolved_hash.as_deref() == Some(tx.hash.as_str()))
+                    })
+                }) {
+                    journey::hidden("case-send-status", true);
+                }
+            }
+        }
+        text(
+            "next-step",
+            if e.snapshot.vote.settled {
+                "Your vote is settled. Other votes or freezes can still prevent stake withdrawal."
+            } else if Uint256::hex(&e.snapshot.vote.commitment).is_ok_and(|h| h != Uint256::ZERO) {
+                "Your vote still needs settlement. Its consequence and action are shown here."
+            } else {
+                "No vote is recorded for this account in this case. No personal vote settlement is owed here."
+            },
+        );
+    }
 }
 fn render_controls(app: &App) {
     crate::browser::wallet::render_picker("wallet-picker", wallet_selection_locked(app));
     journey::render(app);
     disabled("resume-case", app.busy);
-    let purpose = app
-        .profile
-        .as_ref()
-        .or(app.candidate.as_ref())
-        .map(|p| p.purpose);
+    let purpose = app.profile.as_ref().map(|p| p.purpose);
     crate::browser::versions::purpose(purpose);
     let existing_only = app
         .profile
@@ -657,9 +1865,8 @@ fn render_controls(app: &App) {
         },
     );
     crate::browser::versions::locked(app.busy || wallet_selection_locked(app));
-    disabled("use-profile", app.busy || app.candidate.is_none());
     disabled("connect", app.busy || app.profile.is_none());
-    disabled("refresh", app.busy || !app.wallet.connected);
+
     text(
         "vault-status",
         if app.vault.is_unlocked() {
@@ -678,35 +1885,22 @@ fn render_controls(app: &App) {
         return;
     }
     let current = app.wallet.connected;
-    if app.controls.selected.is_none() {
-        text(
-            "next-step",
-            if current && app.vault.is_unlocked() {
-                "Refresh my work to find saved votes, or choose a case from the review queue. New moderators can check Stake first."
-            } else if current {
-                "To resume, unlock private storage and Refresh my work. To start reviewing, choose a case from the review queue. New moderators can check Stake first."
-            } else if app.profile.is_some() {
-                "Connect your intended account. Then unlock private storage to resume saved work, or choose a case to review."
-            } else {
-                "Load the deployment profile supplied by your operator, then connect your intended account."
-            },
-        );
-    }
-    for id in [
-        "load-cases",
-        "include-closed-cases",
-        "read-case",
-        "load-review",
-        "refresh-stake",
-    ] {
+    for id in ["refresh-stake"] {
         disabled(id, !current);
     }
-    disabled("next-cases", !current || app.controls.next.is_none());
-    disabled("my-work", !current);
+    disabled("load-cases", app.controls.discovery_loading);
+    disabled("include-closed-cases", app.controls.discovery_loading);
     disabled(
-        "more-work",
-        !current || app.controls.work_next >= app.controls.work_ids.len(),
+        "next-cases",
+        app.controls.discovery_loading || app.controls.next.is_none(),
     );
+    disabled("read-case", false);
+    disabled(
+        "load-review",
+        app.controls.review_loading
+            || app.controls.selected.is_none() && app.controls.reading.is_none(),
+    );
+    disabled("my-work", !current);
     disabled("receipt", app.profile.is_none());
     let pending = match (&app.profile, &app.wallet.account) {
         (Some(p), Some(v)) => crate::moderator::requests::summary(p, v).unwrap_or_else(|_| {
@@ -747,7 +1941,6 @@ fn render_controls(app: &App) {
         "draft-reject",
         "commit-vote",
         "reveal-vote",
-        "check-reveal",
         "approve-stake",
         "stake",
         "withdraw-stake",
@@ -780,7 +1973,23 @@ fn render_controls(app: &App) {
     if let Some(e) = &app.controls.moderator {
         let m = &e.moderator;
         let display = app.profile.as_ref().and_then(|p| p.display.as_ref());
-        text("stake-status", &format!("Checked at block {}\nStaked: {} · open votes: {}\nFrozen until: {}\nStake: {}\nBalance: {}\nAllowance to the pinned stake registry: {}", e.source.number, m.staked, m.open_votes, if m.frozen_until == 0 { "No frozen time recorded".into() } else { moment(m.frozen_until) }, crate::browser::token_amounts::describe(e.funds.stake_amount, display), crate::browser::token_amounts::describe(e.funds.balance, display), crate::browser::token_amounts::describe(e.funds.allowance, display)));
+        text(
+            "stake-status",
+            &format!(
+                "Checked at block {}\nStaked: {} · open votes: {}\nFrozen until: {}\nStake: {}\nBalance: {}\nAllowance to the pinned stake registry: {}",
+                e.source.number,
+                m.staked,
+                m.open_votes,
+                if m.frozen_until == 0 {
+                    "No frozen time recorded".into()
+                } else {
+                    moment(m.frozen_until)
+                },
+                crate::browser::token_amounts::describe(e.funds.stake_amount, display),
+                crate::browser::token_amounts::describe(e.funds.balance, display),
+                crate::browser::token_amounts::describe(e.funds.allowance, display)
+            ),
+        );
         let a = staking_actions(
             m,
             e.source.timestamp,
@@ -792,6 +2001,18 @@ fn render_controls(app: &App) {
             .profile
             .as_ref()
             .is_some_and(|p| !p.purpose.is_standard());
+        journey::hidden(
+            "approve-stake",
+            existing_only || m.staked || e.funds.allowance >= e.funds.stake_amount,
+        );
+        journey::hidden(
+            "stake",
+            existing_only || m.staked || e.funds.allowance < e.funds.stake_amount,
+        );
+        journey::hidden(
+            "withdraw-stake",
+            !app.controls.journey.maintenance || !m.staked,
+        );
         disabled(
             "approve-stake",
             existing_only || pending.is_some() || !a.approve_stake,
@@ -801,7 +2022,9 @@ fn render_controls(app: &App) {
     }
     disabled(
         "load-review",
-        !app.controls.case_current || app.controls.selected.is_none(),
+        app.controls.review_loading
+            || !app.controls.case_current
+            || app.controls.selected.is_none(),
     );
     disabled("guidelines-read", !app.controls.case_current);
     disabled("content-read", !app.controls.case_current);
@@ -816,38 +2039,7 @@ fn render_controls(app: &App) {
     let c = &e.snapshot.case;
     text("draft-approve", view::choice(c.action_type, 1));
     text("draft-reject", view::choice(c.action_type, 2));
-    text("case-facts", &case_summary(e));
-    text(
-        "phase-timing",
-        &format!(
-            "{}\n{}",
-            case_time(e),
-            view::next_step(&e.snapshot, e.eligibility)
-        ),
-    );
-    text(
-        "action-status",
-        &actions
-            .actions
-            .iter()
-            .map(|a| {
-                format!(
-                    "{}: {}",
-                    a.action.signature(),
-                    if a.action == Action::Challenge && !e.challenge_bound {
-                        "Bound challenge support has not been verified for this deployment"
-                    } else if a.action == Action::Draw {
-                        view::draw_action_label(&e.snapshot)
-                    } else if a.allowed {
-                        "Available at this read"
-                    } else {
-                        a.reason
-                    }
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
+
     for (id, action) in ACTIONS {
         disabled(
             id,
@@ -923,14 +2115,7 @@ fn render_controls(app: &App) {
     );
     journey::hidden("change-choice", !correctable || editing);
     journey::hidden("change-editor", !editing);
-    journey::hidden(
-        "prepare-controls",
-        saved.is_ok() || !actions.allowed(Action::Commit),
-    );
-    journey::hidden(
-        "commit-controls",
-        editing || !actions.allowed(Action::Commit),
-    );
+
     disabled("change-choice", !correctable);
     disabled(
         "save-change",
@@ -958,10 +2143,6 @@ fn render_controls(app: &App) {
         "reveal-vote",
         pending.is_some() || !unlocked || saved.is_err() || !actions.allowed(Action::Reveal),
     );
-    disabled(
-        "check-reveal",
-        !unlocked || saved.is_err() || !actions.allowed(Action::Reveal),
-    );
     if e.snapshot.vote.settled {
         text(
             "saved-vote",
@@ -970,7 +2151,10 @@ fn render_controls(app: &App) {
         return;
     }
     if !unlocked {
-        text("saved-vote", "Private storage is locked. Unlock the existing vault to find this vote. For a recovery file, read the safe restoration instructions in Private vote storage and recovery.");
+        text(
+            "saved-vote",
+            "Private storage is locked. Unlock the existing vault to find this vote. For a recovery file, read the safe restoration instructions in Private vote storage and recovery.",
+        );
         return;
     }
     if let Ok(v) = &saved {
@@ -1090,9 +2274,7 @@ fn presentation_state(app: &App) {
 
 #[derive(Clone, Copy)]
 enum Command {
-    Work(bool),
     Open(Uint256),
-    Page(bool),
     Read,
     RefreshSelected,
     ReadStake,
@@ -1106,7 +2288,6 @@ enum Command {
     Change(u8),
     Commit,
     Reveal,
-    CheckReveal,
     Action(Action),
     Stake(&'static str),
     Receipt,
@@ -1154,11 +2335,39 @@ fn confirmation(app: &App, command: Command) -> Option<String> {
                 )).unwrap_or_else(|| "Refresh the selected case first.".into()),
             }
         }
-        Command::Action(Action::Claim) => "Settle this vote? Depending on the verified final result, settlement may pay a reward, pay nothing, or add frozen time. It closes the vote obligation.".into(),
+        Command::Action(Action::Claim) => context.map(|e| view::settlement_summary(&e.snapshot)).unwrap_or_else(|| "Refresh this case before settlement.".into()),
+        Command::Action(Action::CloseCommitA) => "Complete the first committee's elapsed commit period under this deployment's rules. This may open the next stage or resolve an initial shortfall. It is not a vote.".into(),
+        Command::Action(Action::CloseCommitB) => "Complete the second committee's elapsed commit period. This is phase completion, not a vote.".into(),
+        Command::Action(Action::CloseReveal) => "Complete the elapsed reveal period. The rules either schedule an outcome draw or handle the reveal shortfall. This is not a vote.".into(),
+        Command::Action(Action::Draw) => "Draw the outcome using the scheduled original randomness and recorded votes. The result may open a challenge period or finalize the case. This does not cast another vote.".into(),
+        Command::Action(Action::CloseChallenge) => "Finalize the preliminary decision after the challenge deadline. The contract applies its index outcome; this challenge window cannot be reopened.".into(),
+        Command::Action(Action::WithdrawRefund) => context.map(|e| format!("Release the verified submission refund to original submitter {}. The caller does not receive it unless that is the same address.", e.snapshot.case.submitter)).unwrap_or_default(),
         Command::Action(_) | Command::Stake(_) => "Prepare this contract transaction for explicit confirmation in wallet? Read its destination and amounts in the wallet.".into(),
         _ => return None,
     };
-    Some(format!("{case}\n{message}\n\n{identity}"))
+    let timing = if matches!(command, Command::Action(_)) {
+        context
+            .and_then(|e| {
+                view::draw_phase_note(&e.snapshot).or_else(|| {
+                    view::deadline(&e.snapshot)
+                        .map(|(label, at)| format!("{label}: {}", moment(at)))
+                })
+            })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let consent = if matches!(
+        command,
+        Command::Commit | Command::Reveal | Command::Action(_)
+    ) {
+        "A network fee applies; the wallet requires your explicit approval."
+    } else {
+        ""
+    };
+    Some(format!(
+        "{case}\n{message}\n{timing}\n{consent}\n\n{identity}"
+    ))
 }
 fn bind(app: Rc<RefCell<App>>, id: &str, command: Command) {
     let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
@@ -1171,44 +2380,109 @@ fn bind(app: Rc<RefCell<App>>, id: &str, command: Command) {
 }
 fn feedback_id(command: Command) -> &'static str {
     match command {
-        Command::Work(_) => "work-note",
-        Command::Page(_) | Command::Read | Command::RefreshSelected | Command::Open(_) => {
-            "case-note"
-        }
+        Command::Read | Command::RefreshSelected | Command::Open(_) => "case-note",
         Command::Review => "review-note",
         Command::RemovalStatus => "removal-note",
-        Command::Unlock | Command::Export | Command::Import | Command::Verify => "vault-note",
-        Command::Draft(_)
-        | Command::Change(_)
-        | Command::Commit
-        | Command::Reveal
-        | Command::CheckReveal => "vote-note",
+        Command::Unlock | Command::Import => "vault-note",
+        Command::Export | Command::Verify => "backup-note",
+        Command::Reveal => "reveal-result",
+        Command::Draft(_) | Command::Change(_) | Command::Commit => "vote-note",
         Command::ReadStake | Command::Stake(_) => "stake-note",
         Command::Action(Action::Challenge) => "challenge-note",
+        Command::Action(Action::Claim) => "settlement-note",
         Command::Action(_) => "actions-note",
         Command::Receipt | Command::ResumeRequest => "transaction-note",
     }
+}
+fn backup_verification_error(code: &str) -> String {
+    let explanation = match code {
+        "SELECT_RECOVERY_FILE" => "Choose the recovery file you saved, then check it here.",
+        "BACKUP_READ_FAILED" => "The browser could not read this file. Select it again, or choose another saved copy, then retry.",
+        "BACKUP_TOO_LARGE" => "This file exceeds the recovery size limit. Choose a supported Swarm Review recovery file.",
+        "INVALID_BACKUP" => "This is not a supported vote recovery file, or its format is damaged. Choose another saved recovery file.",
+        "BACKUP_PASSWORD_REQUIRED" => "This file uses a different storage key. Enter the password used for this recovery file, then retry. It has not been checked yet.",
+        "INVALID_PASSWORD" => "Enter a valid recovery-file password, then retry.",
+        "BACKUP_AUTHENTICATION_FAILED" => "This file could not be authenticated. Its password may be incorrect, or the file may be damaged. Check the password or choose another saved copy. We could not check which votes it contains.",
+        "BACKUP_VOTE_MISSING" => "This file opened, but does not contain your exact current vote. Choose the recovery file downloaded for this saved decision, or download a fresh copy and select it. Any earlier verified backup remains valid.",
+        _ => return view::error(code),
+    };
+    format!("{explanation} Your saved decision has not been replaced or removed.")
 }
 fn focus_note(id: &str) {
     journey::focus(id);
 }
 
 fn dispatch(app: Rc<RefCell<App>>, command: Command) {
+    if matches!(command, Command::Read) {
+        if let Err(code) = lookup_case(&app) {
+            lookup_error(code);
+        }
+        return;
+    }
     if matches!(command, Command::Action(Action::Challenge))
         && !selected(&app.borrow()).is_ok_and(|e| e.challenge_bound)
     {
-        notice("Bound challenges are unavailable for this deployment. Refresh the case to check support.");
+        notice(
+            "Bound challenges are unavailable for this deployment. Refresh the case to check support.",
+        );
         return;
     }
     if app.borrow().busy || app.borrow().controls.pending.is_some() {
+        return;
+    }
+    if matches!(command, Command::Review) {
+        let participant =
+            if app.borrow().wallet.connected && app.borrow().controls.selected.is_some() {
+                match session(&app) {
+                    Ok(s) => Some(s),
+                    Err(code) => {
+                        text("review-note", &view::error(code));
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+        load_case_material(&app, participant);
+        return;
+    }
+    if let Command::Open(id) = command {
+        text("lookup-note", "");
+        remember_case(&app, id);
+    }
+    if !app.borrow().wallet.connected
+        && matches!(
+            command,
+            Command::Open(_) | Command::Read | Command::RefreshSelected | Command::Review
+        )
+    {
+        let id = match command {
+            Command::Open(id) => Ok(id),
+            _ => Uint256::decimal(&input("case-id").value()).map_err(|e| e.0),
+        };
+        match id {
+            Ok(id) if id != Uint256::ZERO => launch_public_case(app, id),
+            _ => text("case-note", "Enter a valid case number."),
+        };
         return;
     }
     {
         let mut a = app.borrow_mut();
         a.controls.journey.revision = a.controls.journey.revision.wrapping_add(1);
     }
+    if let Command::Open(id) = command {
+        begin_case(&app, id);
+    }
     let message = confirmation(&app.borrow(), command);
     if let Some(message) = message {
+        let host = element(if app.borrow().controls.journey.maintenance {
+            "maintenance-body"
+        } else if app.borrow().controls.journey.view == journey::View::Case {
+            "case-confirmation-slot"
+        } else {
+            "work-support"
+        });
+        let _ = host.append_child(&element("action-review"));
         text("action-review-text", &message);
         element("action-review").remove_attribute("hidden").unwrap();
         let mut a = app.borrow_mut();
@@ -1259,7 +2533,7 @@ fn command_name(command: Command) -> &'static str {
 fn action_context(app: &App, command: Command) -> String {
     if let Command::Stake(action) = command {
         let Some(p) = &app.profile else {
-            return "Choose a deployment profile first.".into();
+            return "The official configuration is unavailable. Reload the application.".into();
         };
         let d = &p.deployment;
         let amount = app
@@ -1319,9 +2593,37 @@ fn action_context(app: &App, command: Command) -> String {
     } else {
         command_name(command).into()
     };
-    format!("{} · {}\nAccount: {}\nChain: {} · Moderation: {}\nNavigation does not cancel a wallet request.",name, app.controls.selected.as_ref().map(|e|format!("Case {} · round {}", e.snapshot.case_id,e.snapshot.case.challenges)).unwrap_or_else(||"Stake / account action".into()), app.wallet.account.as_deref().unwrap_or("not connected"), app.profile.as_ref().map(|p|p.deployment.chain_id.to_string()).unwrap_or_default(),app.profile.as_ref().map(|p|p.deployment.moderation.address.as_str()).unwrap_or("not configured"))
+    format!(
+        "{} · {}\nAccount: {}\nChain: {} · Moderation: {}\nNavigation does not cancel a wallet request.",
+        name,
+        app.controls
+            .selected
+            .as_ref()
+            .map(|e| format!(
+                "Case {} · round {}",
+                e.snapshot.case_id, e.snapshot.case.challenges
+            ))
+            .unwrap_or_else(|| "Stake / account action".into()),
+        app.wallet.account.as_deref().unwrap_or("not connected"),
+        app.profile
+            .as_ref()
+            .map(|p| p.deployment.chain_id.to_string())
+            .unwrap_or_default(),
+        app.profile
+            .as_ref()
+            .map(|p| p.deployment.moderation.address.as_str())
+            .unwrap_or("not configured")
+    )
 }
 fn perform(app: Rc<RefCell<App>>, command: Command) {
+    let commit_context = {
+        let a = app.borrow();
+        (
+            a.wallet.epoch,
+            a.controls.case_epoch.get(),
+            a.controls.journey.revision,
+        )
+    };
     let (revision, owner) = {
         let a = app.borrow();
         (a.controls.journey.revision, a.controls.journey.view)
@@ -1349,21 +2651,95 @@ fn perform(app: Rc<RefCell<App>>, command: Command) {
         feedback_id(command),
         if is_send {
             "Checking current evidence, then waiting for your wallet. No automatic retries."
+        } else if matches!(command, Command::Verify) {
+            "Opening the selected recovery file and checking its vote…"
         } else {
             "Working…"
         },
     );
     text("notice", "Action finished. Read its result below.");
     text(&format!("notice-{}", owner.name()), "");
+    let home_open = matches!(command, Command::Open(_)) && owner == journey::View::Home;
+    if home_open {
+        text(
+            "browse-open-note",
+            "Opening case. Checking the current case data…",
+        );
+    }
     busy(&app, true);
     spawn_local(async move {
         let result = coordinated(&app, command).await;
+        if matches!(command, Command::Commit | Command::Action(Action::Claim)) {
+            let changed = {
+                let a = app.borrow();
+                commit_context
+                    != (
+                        a.wallet.epoch,
+                        a.controls.case_epoch.get(),
+                        a.controls.journey.revision,
+                    )
+            };
+            app.borrow_mut().controls.submission_check = None;
+            if changed {
+                app.borrow_mut().controls.journey.operation = None;
+                app.borrow_mut().controls.journey.operation_case = None;
+                busy(&app, false);
+                return;
+            }
+        }
+        if matches!(command, Command::Open(_)) {
+            app.borrow_mut().controls.case_loading = false;
+        }
+        if let Command::Open(id) = command {
+            if result.is_err() && app.borrow().controls.journey.revision == revision {
+                // A wallet-specific read must not block public inspection.
+                // The public path clears selected voting evidence and never sends.
+                busy(&app, false);
+                if home_open {
+                    text("browse-open-note", "");
+                }
+                launch_public_case(app, id);
+                return;
+            }
+        }
         let succeeded = result.is_ok();
         let message = match result {
             Ok(message) => message,
             Err(code) => {
-                let message = notice(&view::error(code));
+                let message = notice(&if matches!(command, Command::Verify) {
+                    backup_verification_error(code)
+                } else if matches!(command, Command::Import) && code == "VAULT_LOCKED" {
+                    "This browser already holds encrypted votes. Unlock those existing votes before merging this backup. Do not clear them; recovery instructions below cover a missing local password.".into()
+                } else {
+                    view::error(code)
+                });
+                if matches!(command, Command::Import) && code == "VAULT_LOCKED" {
+                    app.borrow_mut().controls.journey.recovery_needs_unlock = true;
+                }
                 if matches!(command, Command::Reveal) {
+                    if matches!(
+                        code,
+                        "FINALIZED_REVEAL_REQUIRED"
+                            | "LATEST_REVEAL_REQUIRED"
+                            | "WINDOW_EXPIRED"
+                            | "INCLUSION_BUDGET"
+                            | "HEAD_STALE"
+                            | "EVIDENCE_STALE"
+                            | "HEAD_CLOCK_AHEAD"
+                            | "CLOCK_INVALID"
+                            | "DEADLINE_CHANGED"
+                            | "ROUND_CHANGED"
+                    ) && app.borrow().controls.journey.revision == revision
+                    {
+                        let hold = app.borrow().controls.selected.as_ref().map(|e| RevealHold {
+                            case_id: e.snapshot.case_id,
+                            round: e.snapshot.case.challenges,
+                            commitment: e.snapshot.vote.commitment.clone(),
+                            deadline: e.snapshot.case.phase_deadline,
+                            reason: code,
+                        });
+                        app.borrow_mut().controls.reveal_hold = hold;
+                    }
                     text(
                         "reveal-result",
                         if code == "REQUEST_UNRESOLVED" {
@@ -1377,6 +2753,9 @@ fn perform(app: Rc<RefCell<App>>, command: Command) {
             }
         };
         text(feedback_id(command), &message);
+        if home_open {
+            text("browse-open-note", if succeeded { "" } else { &message });
+        }
         let feedback_owner = element(feedback_id(command))
             .closest("[data-view]")
             .ok()
@@ -1401,17 +2780,63 @@ fn perform(app: Rc<RefCell<App>>, command: Command) {
             app.borrow_mut().controls.journey.operation_case = None;
         }
         busy(&app, false);
+        if succeeded
+            && matches!(command, Command::Unlock)
+            && app.borrow().controls.journey.revision == revision
+        {
+            let pending = app.borrow_mut().controls.pending_import.take();
+            if let Some(pending) = pending {
+                let valid = {
+                    let a = app.borrow();
+                    a.wallet.epoch == pending.wallet_epoch
+                        && a.controls.case_epoch.get() == pending.case_epoch
+                        && a.controls.journey.support == Some(journey::Support::Recovery)
+                        && a.controls.journey.restore_backup
+                        && input("backup-file").files().and_then(|f| f.get(0)).as_ref()
+                            == Some(&pending.file)
+                };
+                if valid {
+                    app.borrow_mut().controls.journey.recovery_needs_unlock = false;
+                    dispatch(app.clone(), Command::Import);
+                    return;
+                }
+                text("vault-note", "Existing votes unlocked. The pending import's context changed; choose Restore backup again for the intended file. Nothing was imported automatically.");
+                render(&app.borrow());
+                return;
+            }
+            if app.borrow().controls.journey.restore_backup
+                && app.borrow().controls.journey.support == Some(journey::Support::Recovery)
+            {
+                text(
+                    "vault-note",
+                    "Existing votes unlocked. Choose Restore backup to import the selected file.",
+                );
+                render(&app.borrow());
+                journey::focus("import-backup");
+                return;
+            }
+        }
+        if succeeded
+            && matches!(command, Command::Unlock | Command::Import)
+            && app.borrow().wallet.connected
+        {
+            refresh_work(&app, true);
+        }
         let unchanged = app.borrow().controls.journey.revision == revision;
         if unchanged {
             if succeeded && matches!(command, Command::Open(_) | Command::Read) {
-                journey::show(&app, journey::View::Case, false);
+                if app.borrow().controls.journey.view != journey::View::Case {
+                    journey::show(&app, journey::View::Case, false);
+                }
             } else if succeeded && matches!(command, Command::Draft(_) | Command::Change(_)) {
-                journey::focus("choice-heading");
+                text("backup-note", "");
+                journey::show(&app, journey::View::Case, false);
+                journey::focus("export-vault");
             } else if succeeded
                 && matches!(command, Command::Unlock | Command::Import)
                 && app.borrow().controls.journey.return_to_vote.is_some()
             {
-                let target = app.borrow_mut().controls.journey.return_to_vote.take();
+                let target = app.borrow().controls.journey.return_to_vote;
                 if app
                     .borrow()
                     .controls
@@ -1419,6 +2844,27 @@ fn perform(app: Rc<RefCell<App>>, command: Command) {
                     .as_ref()
                     .is_some_and(|e| Some(e.snapshot.case_id) == target)
                 {
+                    let e = app.borrow().controls.selected.clone().unwrap();
+                    let recorded = Uint256::hex(&e.snapshot.vote.commitment)
+                        .is_ok_and(|v| v != Uint256::ZERO)
+                        && [1, 2].contains(&e.snapshot.vote.committee);
+                    if recorded && !app.borrow().controls.case_current {
+                        text("vault-note", "Saved votes are available, but current case evidence must be refreshed before matching this vote or revealing.");
+                        journey::focus("refresh-stale-case");
+                        return;
+                    }
+                    if recorded
+                        && view::can_return_to_reveal(&e.snapshot)
+                        && local_record(&app.borrow(), &e).is_err()
+                    {
+                        app.borrow_mut().controls.journey.restore_backup = true;
+                        app.borrow_mut().controls.journey.recovery_needs_unlock = false;
+                        text("vault-note", "No saved vote matches this account, case and on-chain commitment. Choose its matching recovery file. Existing and imported records are kept; no reveal is enabled.");
+                        render(&app.borrow());
+                        journey::focus("backup-file");
+                        return;
+                    }
+                    app.borrow_mut().controls.journey.return_to_vote = None;
                     journey::show(&app, journey::View::Case, false);
                     if !element("reveal-vote").has_attribute("disabled") {
                         journey::focus("reveal-vote");
@@ -1426,18 +2872,27 @@ fn perform(app: Rc<RefCell<App>>, command: Command) {
                         journey::focus("next-heading");
                     }
                 }
+            } else if succeeded
+                && matches!(command, Command::Unlock | Command::Import)
+                && app.borrow().wallet.connected
+                && app.borrow().controls.journey.view == journey::View::Home
+                && !app.borrow().controls.journey.maintenance
+            {
+                journey::show(&app, journey::View::Home, false);
+            } else if succeeded && matches!(command, Command::Export) {
+                journey::focus("backup-file");
+            } else if succeeded
+                && matches!(command, Command::Verify)
+                && app.borrow().controls.journey.view == journey::View::Case
+                && !element("commit-vote").has_attribute("disabled")
+            {
+                journey::focus("commit-vote");
             } else if succeeded && is_send {
-                journey::show(
-                    &app,
-                    if matches!(command, Command::Stake(_)) {
-                        journey::View::Records
-                    } else {
-                        journey::View::Case
-                    },
-                    false,
-                );
-            } else if matches!(command, Command::CheckReveal) && succeeded {
-                focus_note("reveal-result");
+                if matches!(command, Command::Stake(_)) {
+                    journey::focus("stake-note");
+                } else {
+                    journey::show(&app, journey::View::Case, false);
+                }
             } else if feedback_owner.as_deref() == Some(owner.name())
                 && element(feedback_id(command))
                     .closest("[hidden]")
@@ -1452,50 +2907,12 @@ fn perform(app: Rc<RefCell<App>>, command: Command) {
         }
         // This explicit return action targets an enabled input, after generic
         // result focus has run, including when already in Transactions.
-        if matches!(command, Command::ResumeRequest)
-            && app.borrow().controls.journey.view == journey::View::Records
-        {
+        if matches!(command, Command::ResumeRequest) && unchanged {
             journey::focus("receipt-hash");
         }
     });
 }
 
-fn case_time(e: &CaseEvidence) -> String {
-    let s = &e.snapshot;
-    let mut time = view::deadline(s)
-        .map(|(label, deadline)| {
-            format!(
-                "{label}: {}\n{} (as of this read)",
-                moment(deadline),
-                if deadline > s.source.timestamp {
-                    format!(
-                        "Time remaining: {}",
-                        view::duration(deadline - s.source.timestamp)
-                    )
-                } else {
-                    "Deadline reached".into()
-                }
-            )
-        })
-        .unwrap_or_default();
-    if let Some(draw) = view::draw_guidance(s) {
-        time = draw;
-    }
-    time
-}
-fn case_summary(e: &CaseEvidence) -> String {
-    let s = &e.snapshot;
-    let c = &s.case;
-    let time = case_time(e);
-    let target = e
-        .target_moderation
-        .as_ref()
-        .map(|m| format!("\nTarget case contract: {m}"))
-        .unwrap_or_default();
-    format!("Case {} · {}\n{}{}\nContent: {}\nMetadata: {}\nSource: block {}, {}\n{}\n{} verdict: {}\nReveals A / B: {} / {} · round {}\nYour vote settled: {}\nRefresh this case for current time and action availability.",
-        s.case_id,case_actions(s,e.eligibility).state,view::question(c),target,c.content_hash,c.meta_hash,s.source.number,moment(s.source.timestamp),time,
-        if c.phase == 5 {"Final"} else {"Preliminary"}, if c.preliminary == 0 {"Not drawn"} else {view::choice(c.action_type,c.preliminary)},c.reveals_a,c.reveals_b,c.challenges,if s.vote.settled {"Yes"} else {"No"})
-}
 async fn backup_text() -> Result<String> {
     let f = input("backup-file")
         .files()
@@ -1545,6 +2962,31 @@ fn download(text: &str) -> Result<()> {
     Ok(())
 }
 fn choose(app: &Rc<RefCell<App>>, e: CaseEvidence) {
+    {
+        let mut a = app.borrow_mut();
+        let review = a
+            .controls
+            .reading
+            .as_ref()
+            .filter(|r| {
+                r.case.id == e.snapshot.case_id
+                    && r.case.case.meta_hash == e.snapshot.case.meta_hash
+                    && r.profile.deployment.moderation.address
+                        == a.profile.as_ref().unwrap().deployment.moderation.address
+            })
+            .and_then(|r| r.review.clone());
+        a.controls.reading = Some(Reading {
+            profile: a.profile.clone().unwrap(),
+            case: evidence::PublicCase {
+                id: e.snapshot.case_id,
+                case: e.snapshot.case.clone(),
+                topics: e.topics.clone(),
+                source: e.snapshot.source.clone(),
+                target_moderation: e.target_moderation.clone(),
+            },
+            review,
+        });
+    }
     let keep = app.borrow().controls.review.as_ref().is_some_and(|r| {
         r.case_id == e.snapshot.case_id
             && r.meta_hash == e.snapshot.case.meta_hash
@@ -1577,6 +3019,7 @@ fn choose(app: &Rc<RefCell<App>>, e: CaseEvidence) {
         a.controls.case_current = true;
         a.controls.case_needs_review = false;
         if !keep {
+            a.controls.journey.reviewed = false;
             a.controls.review = None;
             a.controls.changing = None;
         }
@@ -1611,11 +3054,7 @@ fn choose(app: &Rc<RefCell<App>>, e: CaseEvidence) {
     }
     text(
         "reveal-result",
-        "Readiness has not been checked for this evidence.",
-    );
-    text(
-        "reveal-status",
-        "Reveal repeats both finalized-state and time guards before disclosure.",
+        "Current evidence will be checked again when you reveal.",
     );
 }
 
@@ -1637,18 +3076,62 @@ async fn removal_case(s: &Session, id: Uint256) -> Result<CaseEvidence> {
 }
 
 async fn load_review(app: &Rc<RefCell<App>>, s: &Session) -> Result<String> {
+    let token = app.borrow().controls.case_epoch.clone();
+    let generation = token.get();
     let mut e = selected(&app.borrow())?.clone();
     if e.snapshot.case.action_type == 1 {
         app.borrow_mut().controls.case_current = false;
         e = removal_case(&s, e.snapshot.case_id).await?;
+        if token.get() != generation {
+            return Err("CANCELLED");
+        }
         choose(app, e.clone());
     }
     app.borrow_mut().controls.review = None;
     input("guidelines-read").set_checked(false);
     input("content-read").set_checked(false);
-    let r = evidence::load_review(&s.profile, &e.snapshot.case.meta_hash, &e.topics).await?;
+    let weak = Rc::downgrade(app);
+    let active = s.active.clone();
+    let case_id = e.snapshot.case_id;
+    let round = e.snapshot.case.challenges;
+    let meta_hash = e.snapshot.case.meta_hash.clone();
+    let current = Rc::new(move || {
+        token.get() == generation
+            && active()
+            && weak.upgrade().is_some_and(|app| {
+                app.borrow()
+                    .controls
+                    .selected
+                    .as_ref()
+                    .is_some_and(|selected| {
+                        selected.snapshot.case_id == case_id
+                            && selected.snapshot.case.challenges == round
+                            && selected.snapshot.case.meta_hash == meta_hash
+                    })
+            })
+    });
+    let live = current.clone();
+    let status = current.clone();
+    let r = evidence::load_review(
+        &s.profile,
+        &e.snapshot.case.meta_hash,
+        &e.topics,
+        move || live(),
+        move |message| {
+            if status() {
+                text("metadata-summary", &message);
+            }
+        },
+    )
+    .await?;
+    if !current() {
+        return Err("CANCELLED");
+    }
     s.current()?;
     let valid = r.metadata.is_some();
+    if let Some(reading) = app.borrow_mut().controls.reading.as_mut() {
+        reading.review = Some(r.clone());
+    }
     text(
         "metadata-summary",
         &r.metadata
@@ -1705,25 +3188,6 @@ async fn show_case(app: &Rc<RefCell<App>>, s: &Session, id: Uint256) -> Result<(
     let e = s.read(id, "latest").await?;
     s.current()?;
     choose(app, e);
-    let need_review = app.borrow().controls.review.is_none()
-        && app
-            .borrow()
-            .controls
-            .selected
-            .as_ref()
-            .is_some_and(|e| [1, 2, 4].contains(&e.snapshot.case.phase));
-    if need_review {
-        if let Err(code) = load_review(app, s).await {
-            s.current()?;
-            text(
-                "review-note",
-                &format!(
-                    "Review documents could not be loaded. Retry below. {}",
-                    view::error(code)
-                ),
-            );
-        }
-    }
     render(&app.borrow());
     Ok(())
 }
@@ -1748,14 +3212,7 @@ fn broadcast_result(app: &Rc<RefCell<App>>, s: &Session, result: Broadcast, stak
     }
     app.borrow_mut().controls.journey.follow_case = follow;
     clear_dom();
-    text(
-        "verification",
-        if stake {
-            "Transaction broadcast. Check its receipt, then return to Stake and refresh."
-        } else {
-            "Transaction broadcast. Refresh verified case state after checking its receipt."
-        },
-    );
+
     text(
         "transaction-note",
         if result.warning.is_some() {
@@ -1824,7 +3281,9 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
         Command::Unlock => {
             let p = take_password("vault-password");
             let n = vault.unlock(&p).await?;
-            return Ok(notice(&format!("Private storage unlocked: {n} saved votes. Connect the intended account, then Refresh my work to find this deployment's cases.")));
+            return Ok(notice(&format!(
+                "Private storage unlocked: {n} saved votes. Connect the intended account, then Refresh my work to find this deployment's cases."
+            )));
         }
         Command::Export => {
             let raw = vault.export_backup().await?;
@@ -1834,8 +3293,39 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
             ));
         }
         Command::Import | Command::Verify => {
+            if matches!(command, Command::Import)
+                && !vault.is_unlocked()
+                && vault.has_saved_data()?
+            {
+                let file = input("backup-file")
+                    .files()
+                    .and_then(|f| f.get(0))
+                    .ok_or("SELECT_RECOVERY_FILE")?;
+                let mut a = app.borrow_mut();
+                a.controls.pending_import = Some(PendingImport {
+                    file,
+                    wallet_epoch: a.wallet.epoch,
+                    case_epoch: a.controls.case_epoch.get(),
+                });
+                // Keep the selected file and its password in the existing form.
+                // Only an explicit successful local unlock resumes this import.
+                return Err("VAULT_LOCKED");
+            }
             let epoch = app.borrow().wallet.epoch;
             let vault_generation = vault.generation();
+            let expected = if matches!(command, Command::Verify) {
+                let a = app.borrow();
+                if a.controls.journey.view == journey::View::Case
+                    && !a.controls.journey.maintenance
+                    && a.controls.journey.support != Some(journey::Support::Recovery)
+                {
+                    Some(local_record(&a, selected(&a)?)?)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let p = take_password("backup-password");
             let raw = backup_text().await?;
             if app.borrow().wallet.epoch != epoch || vault.generation() != vault_generation {
@@ -1845,8 +3335,11 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
             let n = if matches!(command, Command::Import) {
                 vault.import_backup(&raw, p).await?
             } else {
-                vault.verify_backup(&raw, p).await?
+                vault.verify_backup(&raw, p, expected.as_ref()).await?
             };
+            if let Some(vote) = expected {
+                return Ok(format!("Selected file verified for your exact saved decision in Case {}. Keep this file and its password until settlement. Submission still requires your wallet confirmation.", vote.case_id));
+            }
             let current_covered = {
                 let a = app.borrow();
                 selected(&a)
@@ -1902,8 +3395,10 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
                     .as_deref()
                     .and_then(|id| Uint256::decimal(id).ok()),
             });
-            journey::show(app, journey::View::Records, false);
-            let message = notice("Check this saved request. If its hash is missing, copy it from your wallet activity. Nothing will be resent.");
+            journey::open_support(app, journey::Support::Records);
+            let message = notice(
+                "Check this saved request. If its hash is missing, copy it from your wallet activity. Nothing will be resent.",
+            );
             journey::focus("receipt-hash");
             return Ok(message);
         }
@@ -1946,6 +3441,18 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
         }
         _ => {}
     }
+    if !app.borrow().wallet.connected
+        && matches!(
+            command,
+            Command::Open(_) | Command::Read | Command::RefreshSelected | Command::Review
+        )
+    {
+        let id = match command {
+            Command::Open(id) => id,
+            _ => Uint256::decimal(&input("case-id").value()).map_err(|e| e.0)?,
+        };
+        return open_public(app, id).await;
+    }
     let mut s = session(app)?;
     if let Command::Stake(action) = command {
         s.profile.purpose.check_staking(action).map_err(|e| e.0)?;
@@ -1965,118 +3472,8 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
             app.borrow_mut().controls.moderator = Some(evidence);
             notice("Stake and balance refreshed at a verified source block.")
         }
-        Command::Work(next) => {
-            let vault_generation = vault.generation();
-            if !next {
-                let mut ids = BTreeSet::new();
-                if vault.is_unlocked() {
-                    for vote in vault.list_votes()? {
-                        if vote.chain_id == s.profile.deployment.chain_id.to_string()
-                            && vote
-                                .contract
-                                .eq_ignore_ascii_case(&s.profile.deployment.moderation.address)
-                            && vote.voter.eq_ignore_ascii_case(&s.voter)
-                        {
-                            ids.insert(Uint256::decimal(&vote.case_id).map_err(|e| e.0)?);
-                        }
-                    }
-                }
-                // History is public, but does not contain vote choices or salts.
-                for id in workflow::public_case_ids(&s.profile, &s.voter)? {
-                    ids.insert(id);
-                }
-                let mut app = app.borrow_mut();
-                app.controls.work_ids = ids.into_iter().collect();
-                app.controls.work_next = 0;
-                app.controls.work.clear();
-                element("work-list").set_text_content(None);
-            }
-            let (ids, end, total) = {
-                let a = app.borrow();
-                let start = a.controls.work_next.min(a.controls.work_ids.len());
-                let end = (start + 10).min(a.controls.work_ids.len());
-                (
-                    a.controls.work_ids[start..end].to_vec(),
-                    end,
-                    a.controls.work_ids.len(),
-                )
-            };
-            let mut checked = Vec::new();
-            for id in ids {
-                text("work-note", &format!("Checking Case {id}…"));
-                let result = s.read(id, "latest").await;
-                s.current()?;
-                if vault.generation() != vault_generation {
-                    return Err("VAULT_LOCKED");
-                }
-                checked.push((id, result));
-            }
-            app.borrow_mut().controls.work.extend(checked);
-            journey::work_rows(&app.borrow())?;
-            app.borrow_mut().controls.work_next = end;
-            notice(&if total == 0 {
-                "No case IDs were found in this account's available saved votes or public history. This does not prove there are no on-chain obligations. Unlock or import recovery, or inspect wallet activity if a vote is missing.".into()
-            } else {
-                format!(
-                    "Checked {end} of {total} known cases; {} unchecked, {} failed reads. Priority covers checked rows only. {}",
-                    total-end, app.borrow().controls.work.iter().filter(|(_,e)|e.is_err()).count(),
-                    if vault.is_unlocked() {
-                        "Open a case to read current evidence and continue."
-                    } else {
-                        "Unlock private storage and refresh again to include encrypted saved votes."
-                    }
-                )
-            })
-        }
-        Command::Page(next) => {
-            let cursor = if next {
-                Some(app.borrow().controls.next.ok_or("NO_NEXT_PAGE")?)
-            } else {
-                app.borrow_mut().controls.next = None;
-                element("browse-list").set_text_content(None);
-                None
-            };
-            let include_closed = input("include-closed-cases").checked();
-            let page =
-                evidence::list_cases(&s.profile, &s.voter, cursor, 10, include_closed).await?;
-            s.current()?;
-            text(
-                "cases",
-                &format!(
-                    "Checked at block {}\n{}",
-                    page.source.number,
-                    page.cases
-                        .iter()
-                        .map(|e| format!(
-                            "Case {} · {}",
-                            e.snapshot.case_id,
-                            case_actions(&e.snapshot, e.eligibility).state
-                        ))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                ),
-            );
-            journey::browse_rows(&page.cases);
-            app.borrow_mut().controls.browse = page.cases.clone();
-            app.borrow_mut().controls.next = page.next_cursor;
-            notice(&format!(
-                "Scanned {} case IDs, showing {} {}. {} Checked at block {}.",
-                page.scanned,
-                page.cases.len(),
-                if include_closed {
-                    "cases (open first)"
-                } else {
-                    "cases accepting commitments"
-                },
-                if page.next_cursor.is_some() {
-                    "Older cases remain unchecked; scan older cases to continue."
-                } else {
-                    "Reached the oldest case in this deployment."
-                },
-                page.source.number
-            ))
-        }
         Command::Read | Command::RefreshSelected | Command::Open(_) => {
+            let revision = app.borrow().controls.journey.revision;
             let id = match command {
                 Command::Open(id) => id,
                 Command::RefreshSelected => {
@@ -2092,6 +3489,31 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
             };
             input("case-id").set_value(&id.to_decimal());
             show_case(app, &s, id).await?;
+            let may_show = {
+                let a = app.borrow();
+                a.controls.journey.revision == revision
+                    && a.controls.journey.view != journey::View::Case
+            };
+            if may_show {
+                journey::show(app, journey::View::Case, false);
+            }
+            let prepare_review = {
+                let a = app.borrow();
+                a.controls.journey.revision == revision
+                    && a.controls.selected.as_ref().is_some_and(|e| {
+                        Uint256::hex(&e.snapshot.vote.commitment) == Ok(Uint256::ZERO)
+                            && (1..=4).contains(&e.snapshot.case.phase)
+                    })
+                    && a.controls
+                        .review
+                        .as_ref()
+                        .is_none_or(|r| !r.metadata_valid || !r.guidelines_valid)
+            };
+            if prepare_review {
+                // Return the verified case immediately. Document retrieval must
+                // not hold the foreground operation or delay a returning duty.
+                load_case_material(app, Some(s));
+            }
             notice("Selected case refreshed from verified evidence.")
         }
         Command::RemovalStatus => {
@@ -2120,7 +3542,9 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
                 return Err("REVIEW_REQUIRED");
             }
             s.draft(e.snapshot.case_id, vote).await?;
-            notice("Vote saved in encrypted local storage. Export and verify the recovery file before commit.")
+            notice(
+                "Vote saved in encrypted local storage. Export and verify the recovery file before commit.",
+            )
         }
         Command::Change(vote) => {
             let e = selected(&app.borrow())?.clone();
@@ -2145,7 +3569,29 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
             if !review_allowed(&app.borrow(), &e, v.vote) {
                 return Err("REVIEW_REQUIRED");
             }
-            let result = s.commit(&v).await?;
+            let context = (
+                app.borrow().wallet.epoch,
+                app.borrow().controls.case_epoch.get(),
+                app.borrow().controls.journey.revision,
+            );
+            let result = s.commit(&v, || {
+                let request = case_submission_request(&app.borrow()).ok().flatten();
+                if let Some(request) = request {
+                    app.borrow_mut().controls.submission_check = Some(SubmissionCheck {
+                        request, note: "Waiting for your wallet to approve the vote submission. Do not send a second request.".into(), attempts: 0, running: false,
+                    });
+                    render_submission_status(&app.borrow());
+                }
+            }).await?;
+            if context
+                != (
+                    app.borrow().wallet.epoch,
+                    app.borrow().controls.case_epoch.get(),
+                    app.borrow().controls.journey.revision,
+                )
+            {
+                return Err("CONTEXT_CHANGED_AFTER_SEND");
+            }
             broadcast_result(app, &s, result, false)
         }
         Command::Reveal => {
@@ -2153,37 +3599,35 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
             let result = s.reveal(id).await?;
             broadcast_result(app, &s, result, false)
         }
-        Command::CheckReveal => {
-            let id = selected(&app.borrow())?.snapshot.case_id;
-            text("reveal-status", "Checking latest and finalized evidence and remaining inclusion time. No transaction is requested.");
-            let report = match s.check_reveal(id).await {
-                Ok(report) => report,
-                Err(code) => {
-                    text(
-                        "reveal-result",
-                        "Readiness unavailable. An earlier pass must not be reused.",
-                    );
-                    text("reveal-status",&format!("No fresh readiness result is available. An earlier pass must not be reused. {}",view::error(code)));
-                    return Err(code);
-                }
-            };
-            text("reveal-status",&format!("Last read-only check: {}.\nLatest source: block {}, {}.\nFinalized source: block {}, {}.\nReveal deadline: {}. Measured read duration: {} ms.\n{}",moment(report.checked_wall_ms/1000),report.latest.number,moment(report.latest.timestamp),report.finalized.number,moment(report.finalized.timestamp),moment(report.deadline),report.elapsed_ms,view::reveal_decision_text(report.ready,report.reason,report.remaining_seconds,report.budget,report.clock_error)));
-            text(
-                "reveal-result",
-                &format!(
-                    "{}\nChecked {}.",
-                    view::reveal_summary(report.ready, report.reason),
-                    moment(report.checked_wall_ms / 1000)
-                ),
-            );
-            notice("")
-        }
         Command::Action(action) => {
             let e = selected(&app.borrow())?.clone();
             let c = &e.snapshot.case;
+            let context = (
+                app.borrow().wallet.epoch,
+                app.borrow().controls.case_epoch.get(),
+                app.borrow().controls.journey.revision,
+            );
             let result = s
-                .action(e.snapshot.case_id, action, c.challenges, c.preliminary)
+                .action(e.snapshot.case_id, action, c.challenges, c.preliminary, || {
+                    let request = case_submission_request(&app.borrow()).ok().flatten();
+                    if let Some(request) = request {
+                        app.borrow_mut().controls.submission_check = Some(SubmissionCheck {
+                            request, note: "Waiting for your wallet to approve settlement. Do not send a second request.".into(), attempts: 0, running: false,
+                        });
+                        render_submission_status(&app.borrow());
+                    }
+                })
                 .await?;
+            if action == Action::Claim
+                && context
+                    != (
+                        app.borrow().wallet.epoch,
+                        app.borrow().controls.case_epoch.get(),
+                        app.borrow().controls.journey.revision,
+                    )
+            {
+                return Err("CONTEXT_CHANGED_AFTER_SEND");
+            }
             broadcast_result(app, &s, result, false)
         }
         Command::Stake(action) => {
@@ -2254,140 +3698,89 @@ fn poll_owns_ui(app: &Rc<RefCell<App>>, revision: u64, interaction: u64) -> bool
 }
 
 pub(super) fn poll_visible(app: &Rc<RefCell<App>>) {
-    if editing_control() {
-        return;
-    }
-    {
-        let a = app.borrow();
+    flush_home(app);
+    check_submission(app, false);
+    let (revision, interaction, turn, home) = {
+        let mut a = app.borrow_mut();
         if document().hidden()
             || a.busy
             || a.controls.polling
             || a.controls.pending.is_some()
             || a.controls.changing.is_some()
-            || !a.wallet.connected
         {
             return;
         }
-    }
-    let receipt = {
-        let a = app.borrow();
-        a.controls
-            .last_transaction
-            .as_ref()
-            .filter(|tx| {
-                a.wallet
-                    .account
-                    .as_ref()
-                    .is_some_and(|v| v.eq_ignore_ascii_case(&tx.voter))
-                    && a.profile.as_ref().is_some_and(|p| {
-                        p.deployment.chain_id == tx.profile.deployment.chain_id
-                            && p.deployment
-                                .moderation
-                                .address
-                                .eq_ignore_ascii_case(&tx.profile.deployment.moderation.address)
-                    })
-            })
-            .and_then(|tx| {
-                crate::moderator::requests::load(&tx.profile, &tx.voter)
-                    .ok()
-                    .and_then(|rows| {
-                        rows.into_iter()
-                            .find(|r| !r.settled && r.hash.as_deref() == Some(tx.hash.as_str()))
-                    })
-                    .map(|_| (tx.profile.clone(), tx.hash.clone()))
-            })
-    };
-    let turn = {
-        let mut a = app.borrow_mut();
         let turn = a.controls.poll_turn;
         a.controls.poll_turn = turn.wrapping_add(1);
-        turn
-    };
-    let (revision, interaction, view, ids) = {
-        let a = app.borrow();
-        if document().hidden()
-            || a.busy
-            || a.controls.polling
-            || a.controls.pending.is_some()
-            || a.controls.changing.is_some()
-            || !a.wallet.connected
-        {
-            return;
-        }
-        let ids = match a.controls.journey.view {
-            journey::View::Case | journey::View::Operator if !a.controls.case_needs_review => a
-                .controls
-                .selected
-                .as_ref()
-                .map(|e| vec![e.snapshot.case_id])
-                .unwrap_or_default(),
-            journey::View::Work => {
-                let mut rows = a
-                    .controls
-                    .work
-                    .iter()
-                    .filter(|(_, e)| e.as_ref().map_or(true, |e| !e.snapshot.vote.settled))
-                    .collect::<Vec<_>>();
-                rows.sort_by_key(|(id, e)| {
-                    e.as_ref()
-                        .map(|e| (view::work_order(&e.snapshot, e.eligibility), *id))
-                        .unwrap_or(((1, 0), *id))
-                });
-                // Local time schedules reads only; it never authorizes an action.
-                let now = (js_sys::Date::now() / 1000.0) as u64;
-                let urgent = rows
-                    .iter()
-                    .filter(|(_, e)| {
-                        e.as_ref().is_ok_and(|e| {
-                            case_actions(&e.snapshot, e.eligibility).allowed(Action::Reveal)
-                                || view::deadline(&e.snapshot)
-                                    .is_some_and(|(_, at)| at <= now.saturating_add(300))
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                let mut ids = Vec::new();
-                if let Some((id, _)) = urgent.first() {
-                    ids.push(*id);
-                }
-                if urgent.len() > 1 {
-                    ids.push(urgent[1 + turn % (urgent.len() - 1)].0);
-                }
-                if turn % 4 == 0 && ids.len() < 2 {
-                    let rest = rows
-                        .iter()
-                        .filter(|(id, _)| !ids.contains(id))
-                        .collect::<Vec<_>>();
-                    if !rest.is_empty() {
-                        ids.push(rest[(turn / 4) % rest.len()].0);
-                    }
-                }
-                ids
-            }
-            journey::View::Browse if turn % 4 == 0 && !a.controls.browse.is_empty() => {
-                let rows = &a.controls.browse;
-                (0..rows.len().min(2))
-                    .map(|n| rows[((turn / 4) * 2 + n) % rows.len()].snapshot.case_id)
-                    .collect()
-            }
-            _ => Vec::new(),
-        };
         (
             a.controls.journey.revision,
             a.controls.journey.interaction.get(),
-            a.controls.journey.view,
-            ids,
+            turn,
+            a.controls.journey.view == journey::View::Home,
         )
     };
-    if ids.is_empty() && receipt.is_none() {
-        return;
+    if home {
+        start_home(app);
+        let refresh_empty = {
+            let a = app.borrow();
+            turn % 4 == 0
+                && !a.controls.home_paused
+                && !a.controls.discovery_error
+                && !a.controls.discovery_loading
+                && a.controls.discovery_checked
+                && a.controls.browse.is_empty()
+        };
+        if refresh_empty && poll_owns_ui(app, revision, interaction) {
+            discover(app, true);
+        }
+        if turn % 4 == 0
+            && !app.borrow().controls.home_paused
+            && !app.borrow().controls.work_loading
+            && poll_owns_ui(app, revision, interaction)
+        {
+            refresh_work(app, true);
+        }
     }
     let Ok(session) = session(app) else {
         return;
     };
+    let (receipt, previous, stake) = {
+        let a = app.borrow();
+        let receipt = a
+            .controls
+            .last_transaction
+            .as_ref()
+            .filter(|tx| {
+                tx.voter.eq_ignore_ascii_case(&session.voter)
+                    && tx.profile.deployment.moderation.address
+                        == session.profile.deployment.moderation.address
+            })
+            .filter(|tx| {
+                crate::moderator::requests::load(&tx.profile, &tx.voter).is_ok_and(|rows| {
+                    rows.iter().any(|r| {
+                        !matches!(r.action.as_str(), "commit" | "claim(uint256,address)")
+                            && !r.settled
+                            && r.hash.as_deref() == Some(tx.hash.as_str())
+                    })
+                })
+            })
+            .map(|tx| (tx.profile.clone(), tx.hash.clone()));
+        let previous =
+            if a.controls.journey.view == journey::View::Case && !a.controls.case_needs_review {
+                a.controls.selected.clone()
+            } else {
+                None
+            };
+        let stake = a.controls.journey.support == Some(journey::Support::Stake)
+            && (receipt.is_some() || turn % 4 == 0);
+        (receipt, previous, stake)
+    };
+    if receipt.is_none() && previous.is_none() && !stake {
+        return;
+    }
     app.borrow_mut().controls.polling = true;
     let app = app.clone();
     spawn_local(async move {
-        let had_receipt = receipt.is_some();
         if let Some((profile, hash)) = receipt {
             let current = session.active.clone();
             let _ = crate::browser::coordination::run_if_available(
@@ -2398,148 +3791,114 @@ pub(super) fn poll_visible(app: &Rc<RefCell<App>>) {
                     failed: "REQUEST_COORDINATION_FAILED",
                 },
                 move || {
-                    let profile = profile.clone();
-                    let hash = hash.clone();
-                    let current = current.clone();
+                    let p = profile.clone();
+                    let h = hash.clone();
+                    let live = current.clone();
                     async move {
-                        if !current() {
+                        if !live() {
                             return Err("CONTEXT_CHANGED");
                         }
-                        workflow::receipt(&profile, &hash).await
+                        workflow::receipt(&p, &h).await
                     }
                 },
             )
             .await;
         }
-        for id in ids {
-            if !poll_owns_ui(&app, revision, interaction) || session.current().is_err() {
-                break;
-            }
-            let previous = {
-                let a = app.borrow();
-                match view {
-                    journey::View::Case | journey::View::Operator if a.controls.case_current => {
-                        a.controls.selected.clone()
-                    }
-                    journey::View::Work => a
-                        .controls
-                        .work
-                        .iter()
-                        .find(|(known, _)| *known == id)
-                        .and_then(|(_, e)| e.as_ref().ok())
-                        .cloned(),
-                    journey::View::Browse => a
-                        .controls
-                        .browse
-                        .iter()
-                        .find(|e| e.snapshot.case_id == id)
-                        .cloned(),
-                    _ => None,
+        if stake && poll_owns_ui(&app, revision, interaction) && session.current().is_ok() {
+            if let Ok(e) = evidence::read_moderator(&session.profile, &session.voter).await {
+                if poll_owns_ui(&app, revision, interaction) && session.current().is_ok() {
+                    app.borrow_mut().controls.moderator = Some(e);
                 }
-            };
-            if let Some(previous) = previous {
-                match evidence::case_changed(&session.profile, &session.voter, &previous).await {
-                    Ok(false) => continue,
-                    Ok(true) => {}
-                    Err(_) => {
-                        if poll_owns_ui(&app, revision, interaction) && session.current().is_ok() {
-                            if matches!(view, journey::View::Case | journey::View::Operator) {
-                                app.borrow_mut().controls.case_current = false;
-                                render(&app.borrow());
-                            } else {
-                                journey::card_unavailable(id, view);
+            }
+        }
+        if let Some(old) = previous {
+            if poll_owns_ui(&app, revision, interaction) && session.current().is_ok() {
+                let changed = evidence::case_changed(&session.profile, &session.voter, &old).await;
+                if changed != Ok(false)
+                    && poll_owns_ui(&app, revision, interaction)
+                    && session.current().is_ok()
+                {
+                    let updated = removal_case(&session, old.snapshot.case_id).await;
+                    if poll_owns_ui(&app, revision, interaction) && session.current().is_ok() {
+                        let mut a = app.borrow_mut();
+                        match updated {
+                            Ok(e)
+                                if e.snapshot.case_id == old.snapshot.case_id
+                                    && (e.snapshot.case.challenges
+                                        == old.snapshot.case.challenges
+                                        || Uint256::hex(&old.snapshot.vote.commitment)
+                                            .is_ok_and(|v| v != Uint256::ZERO)
+                                            && e.snapshot.vote.commitment
+                                                == old.snapshot.vote.commitment)
+                                    && e.snapshot.case.content_hash
+                                        == old.snapshot.case.content_hash
+                                    && e.snapshot.case.meta_hash == old.snapshot.case.meta_hash =>
+                            {
+                                a.controls.selected = Some(e);
+                                a.controls.case_current = true;
+                                a.controls.case_needs_review = false;
+                                a.controls.journey.observed_at = journey::now();
+                            }
+                            Ok(_) => {
+                                a.controls.case_current = false;
+                                a.controls.case_needs_review = true;
+                            }
+                            Err(_) => {
+                                a.controls.case_current = false;
                             }
                         }
-                        continue;
                     }
                 }
-                if !poll_owns_ui(&app, revision, interaction) || session.current().is_err() {
-                    break;
-                }
             }
-            let result = if matches!(view, journey::View::Case | journey::View::Operator)
-                && app
-                    .borrow()
-                    .controls
-                    .selected
-                    .as_ref()
-                    .is_some_and(|e| e.snapshot.case.action_type == 1)
-            {
-                removal_case(&session, id).await
-            } else {
-                session.read(id, "latest").await
-            };
-            if session.current().is_err() || !poll_owns_ui(&app, revision, interaction) {
-                break;
-            }
-            match result {
-                Ok(e) => {
-                    if matches!(view, journey::View::Case | journey::View::Operator) {
-                        if app
-                            .borrow()
-                            .controls
-                            .selected
-                            .as_ref()
-                            .is_none_or(|current| current.snapshot.case_id != id)
+        }
+        let due = app
+            .borrow()
+            .controls
+            .selected
+            .as_ref()
+            .filter(|e| view::can_return_to_reveal(&e.snapshot) && e.snapshot.case.phase == 3)
+            .cloned();
+        if let Some(due) = due {
+            if poll_owns_ui(&app, revision, interaction) && session.current().is_ok() {
+                let checked = session.reveal_status(due.snapshot.case_id).await;
+                if poll_owns_ui(&app, revision, interaction) && session.current().is_ok() {
+                    let mut a = app.borrow_mut();
+                    match checked {
+                        Ok((latest, reason))
+                            if latest.snapshot.case_id == due.snapshot.case_id
+                                && latest.snapshot.case.content_hash
+                                    == due.snapshot.case.content_hash
+                                && latest.snapshot.case.meta_hash
+                                    == due.snapshot.case.meta_hash
+                                && latest.snapshot.vote.commitment
+                                    == due.snapshot.vote.commitment =>
                         {
-                            break;
-                        }
-                        let changed = app.borrow().controls.selected.as_ref().is_none_or(|old| {
-                            old.snapshot.case.challenges != e.snapshot.case.challenges
-                                || old.snapshot.case.meta_hash != e.snapshot.case.meta_hash
-                                || old.snapshot.case.content_hash != e.snapshot.case.content_hash
-                                || old.snapshot.case.action_type != e.snapshot.case.action_type
-                                || old.snapshot.case.target_case_id
-                                    != e.snapshot.case.target_case_id
-                                || old.target_moderation != e.target_moderation
-                                || old.topics != e.topics
-                        });
-                        if changed {
-                            app.borrow_mut().controls.case_needs_review = true;
-                            app.borrow_mut().controls.case_current = false;
-                            render(&app.borrow());
-                            text("stale-case-note", "The round or review material changed. Your current review is retained; open the current case evidence before taking another action.");
-                            continue;
-                        } else {
-                            let mut a = app.borrow_mut();
-                            a.controls.selected = Some(e);
+                            a.controls.reveal_hold = reason.map(|reason| RevealHold {
+                                case_id: latest.snapshot.case_id,
+                                round: latest.snapshot.case.challenges,
+                                commitment: latest.snapshot.vote.commitment.clone(),
+                                deadline: latest.snapshot.case.phase_deadline,
+                                reason,
+                            });
+                            a.controls.selected = Some(latest);
                             a.controls.case_current = true;
                             a.controls.journey.observed_at = journey::now();
-                            a.controls.journey.returned = false;
                         }
-                        render(&app.borrow());
-                    } else {
-                        journey::update_card(&e, view);
-                        let mut a = app.borrow_mut();
-                        if view == journey::View::Work {
-                            if let Some((_, old)) =
-                                a.controls.work.iter_mut().find(|(known, _)| *known == id)
-                            {
-                                *old = Ok(e);
-                            }
-                        } else if let Some(old) = a
-                            .controls
-                            .browse
-                            .iter_mut()
-                            .find(|old| old.snapshot.case_id == id)
-                        {
-                            *old = e;
+                        result => {
+                            a.controls.reveal_hold = Some(RevealHold {
+                                case_id: due.snapshot.case_id,
+                                round: due.snapshot.case.challenges,
+                                commitment: due.snapshot.vote.commitment.clone(),
+                                deadline: due.snapshot.case.phase_deadline,
+                                reason: result.err().unwrap_or("CONTEXT_CHANGED"),
+                            });
                         }
-                    }
-                }
-                Err(_) => {
-                    if matches!(view, journey::View::Case | journey::View::Operator) {
-                        app.borrow_mut().controls.case_current = false;
-                        render(&app.borrow());
-                        text("stale-case-note", "Could not update this case. Retrying while this page is open; previous evidence is not current.");
-                    } else {
-                        journey::card_unavailable(id, view);
                     }
                 }
             }
         }
         app.borrow_mut().controls.polling = false;
-        if had_receipt && session.current().is_ok() && poll_owns_ui(&app, revision, interaction) {
+        if session.current().is_ok() && poll_owns_ui(&app, revision, interaction) {
             render(&app.borrow());
         }
     });

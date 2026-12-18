@@ -289,12 +289,6 @@ pub(crate) fn picker_choice(id: &str) -> Result<u32> {
             .ok_or("WALLET_SELECTION_REQUIRED")
     })
 }
-pub(crate) fn needs_selection() -> bool {
-    REGISTRY.with(|cell| {
-        let r = cell.borrow();
-        r.selected.is_none() && r.entries.iter().filter(|e| e.uuid.is_some()).count() > 1
-    })
-}
 pub(crate) fn selected_id() -> Option<u32> {
     REGISTRY.with(|r| r.borrow().selected)
 }

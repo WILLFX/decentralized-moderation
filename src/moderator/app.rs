@@ -1,10 +1,10 @@
-use super::{evidence::verify_deployment, state::WalletState};
+use super::state::WalletState;
 use crate::browser::transport::quantity;
 use std::{cell::RefCell, rc::Rc};
-use swarm_core::{parse_profile, ModeratorProfile};
+use swarm_core::ModeratorProfile;
 use wasm_bindgen::{closure::Closure, prelude::*, JsCast};
-use wasm_bindgen_futures::{spawn_local, JsFuture};
-use web_sys::{Element, HtmlInputElement};
+use wasm_bindgen_futures::spawn_local;
+use web_sys::Element;
 
 use crate::browser::wallet::{account, read as wallet_request, Subscriptions};
 #[path = "controls.rs"]
@@ -14,7 +14,6 @@ type Result<T> = std::result::Result<T, &'static str>;
 #[derive(Default)]
 struct App {
     profile: Option<ModeratorProfile>,
-    candidate: Option<ModeratorProfile>,
     wallet: WalletState,
     busy: bool,
     wallet_subscriptions: Subscriptions,
@@ -37,6 +36,7 @@ fn notice(value: &str) {
 }
 
 pub fn start() -> std::result::Result<(), JsValue> {
+    crate::browser::application_origin().map_err(JsValue::from_str)?;
     element("app").set_inner_html(include_str!("view.html"));
     let app = Rc::new(RefCell::new(App::default()));
     let discovery_app = app.clone();
@@ -44,11 +44,21 @@ pub fn start() -> std::result::Result<(), JsValue> {
         controls::render(&discovery_app.borrow())
     }));
     controls::mount(app.clone());
-    bind_profile(app.clone());
+    bind_official_version(app.clone());
     controls::install_journey(app.clone());
     bind_wallet_picker(app.clone());
     bind_connect(app.clone());
-    bind_refresh(app.clone());
+    {
+        let profile = crate::browser::official::current().map_err(JsValue::from_str)?;
+        crate::browser::versions::populate(&profile.deployment);
+        app.borrow_mut().profile = Some(profile);
+
+        text("notice-source", "");
+        controls::render(&app.borrow());
+        controls::start_home(&app);
+        controls::restore_route(&app);
+    }
+
     // Discovery never requests accounts. Subscribe to a chosen provider only
     // when the person explicitly connects it.
     Ok(())
@@ -84,13 +94,7 @@ fn update_wallet(app: &App) {
 
 fn busy(app: &Rc<RefCell<App>>, value: bool) {
     app.borrow_mut().busy = value;
-    for id in [
-        "connect",
-        "refresh",
-        "profile",
-        "use-profile",
-        "profile-version",
-    ] {
+    for id in ["connect", "profile-version"] {
         if value {
             element(id).set_attribute("disabled", "").unwrap();
         } else {
@@ -101,159 +105,45 @@ fn busy(app: &Rc<RefCell<App>>, value: bool) {
     controls::render(&app.borrow());
 }
 
-fn bind_profile(app: Rc<RefCell<App>>) {
-    let accepted = app.clone();
+fn bind_official_version(app: Rc<RefCell<App>>) {
     let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-        if app.borrow().busy {
-            return;
-        }
-        let input = element("profile").dyn_into::<HtmlInputElement>().unwrap();
-        let Some(file) = input.files().and_then(|files| files.get(0)) else {
+        let Some(base) = app.borrow().profile.clone() else {
             return;
         };
-        clear_wallet_guidance();
-        crate::browser::versions::clear();
-        // Clear old evidence before reading or validating a replacement file.
-        {
-            let mut s = app.borrow_mut();
-            s.profile = None;
-            s.candidate = None;
-            s.wallet.invalidate();
-            s.vault.lock();
-            s.controls.clear_context();
-            s.controls.journey_cancelled();
-            update_wallet(&s);
-        }
-        controls::clear_dom();
-        text("configuration", "No profile accepted.");
-        text("profile-review", "Reading the selected file…");
-        text("verification", "Not checked for this profile.");
-        if file.size() > 65536.0 {
-            notice("Profile rejected: file exceeds 64 KiB.");
-            return;
-        }
-        let app = app.clone();
-        busy(&app, true);
-        spawn_local(async move {
-            let result = match JsFuture::from(file.text()).await {
-                Ok(value) => value
-                    .as_string()
-                    .ok_or("PROFILE_READ_FAILED")
-                    .and_then(|s| parse_profile(&s).map_err(|_| "INVALID_PROFILE")),
-                Err(_) => Err("PROFILE_READ_FAILED"),
-            };
-            match result {
-                Ok(profile) => {
-                    crate::browser::versions::populate(&profile.deployment);
-                    text(
-                        "profile-review",
-                        &format!(
-                            "Chain: {}\nModeration: {}\nRPC: {}\nBee gateway: {}\nToken: {}\nStake registry: {}\nIndex: {}\nGuidelines hash: {}",
-                            profile.deployment.chain_id,
-                            profile.deployment.moderation.address,
-                            redact_url(&profile.rpc_url),
-                            redact_url(&profile.gateway_url),
-                            profile.deployment.token.address,
-                            profile.deployment.stakes.address,
-                            profile.deployment.index.address,
-                            profile.deployment.guidelines.hash
-                        ),
-                    );
-                    app.borrow_mut().candidate = Some(profile);
-                    notice("Profile checked. Compare its deployment with your intended operator, then use it explicitly.");
-                }
-                Err(code) => notice(code),
-            }
-            busy(&app, false);
-        });
-    });
-    element("profile")
-        .add_event_listener_with_callback("change", handler.as_ref().unchecked_ref())
-        .unwrap();
-    handler.forget();
-    let changed = accepted.clone();
-    let version_handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-        let base = {
-            let s = changed.borrow();
-            s.candidate.clone().or_else(|| s.profile.clone())
-        };
-        let Some(base) = base else { return };
-        if changed.borrow().busy || controls::wallet_selection_locked(&changed.borrow()) {
+        if app.borrow().busy || controls::wallet_selection_locked(&app.borrow()) {
             crate::browser::versions::populate(&base.deployment);
             return;
         }
-        let selected =
-            match swarm_core::versioning::select(&base, &crate::browser::versions::choice()) {
-                Ok(p) => p,
-                Err(e) => {
-                    notice(e.0);
-                    return;
-                }
-            };
+        let selected = match crate::browser::official::select(&crate::browser::versions::choice()) {
+            Ok(profile) => profile,
+            Err(error) => {
+                notice(error);
+                return;
+            }
+        };
         {
-            let mut s = changed.borrow_mut();
-            s.profile = None;
-            s.wallet.invalidate();
-            s.vault.lock();
-            s.controls.clear_context();
-            s.controls.journey_cancelled();
-            s.candidate = Some(selected.clone());
+            let mut state = app.borrow_mut();
+            state.wallet.invalidate();
+            state.vault.lock();
+            state.controls.clear_context();
+            state.controls.journey_cancelled();
+            state.profile = Some(selected.clone());
         }
         controls::clear_dom();
         crate::browser::versions::populate(&selected.deployment);
-        text(
-            "profile-review",
-            &format!(
-                "Chain {}\nCase contract {}\nGuidelines v{} · {}\nShared index {}",
-                selected.deployment.chain_id,
-                selected.deployment.moderation.address,
-                selected.deployment.guidelines.version,
-                selected.deployment.guidelines.hash,
-                selected.deployment.index.address
-            ),
-        );
-        text(
-            "configuration",
-            "Review the selected case contract, then use the profile and reconnect.",
-        );
-        update_wallet(&changed.borrow());
+        controls::source_changed(&app);
+        // A case number is scoped to its contract, not portable across versions.
+        element("case-id")
+            .unchecked_into::<web_sys::HtmlInputElement>()
+            .set_value("");
+
+        update_wallet(&app.borrow());
+        notice("Official case version selected. Reconnect to continue this deployment's work. Your saved votes are retained.");
     });
     element("profile-version")
-        .add_event_listener_with_callback("change", version_handler.as_ref().unchecked_ref())
-        .unwrap();
-    version_handler.forget();
-    let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-        if accepted.borrow().busy {
-            return;
-        }
-        let Some(profile) = accepted.borrow_mut().candidate.take() else {
-            return;
-        };
-        let report = element("profile-review").text_content().unwrap_or_default();
-        accepted.borrow_mut().profile = Some(profile);
-        text("configuration", &report);
-        notice("Profile accepted. Connect your intended account.");
-        controls::render(&accepted.borrow());
-        controls::focus_source(if crate::browser::wallet::needs_selection() {
-            "wallet-picker"
-        } else {
-            "connect"
-        });
-    });
-    element("use-profile")
-        .add_event_listener_with_callback("click", handler.as_ref().unchecked_ref())
+        .add_event_listener_with_callback("change", handler.as_ref().unchecked_ref())
         .unwrap();
     handler.forget();
-}
-
-// Endpoint queries can contain access tokens. Never render them or provider text.
-fn redact_url(url: &str) -> String {
-    // Some providers put credentials in URL paths as well as query strings.
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return "configured endpoint".into();
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    format!("{scheme}://{authority} (endpoint path hidden)")
 }
 
 fn clear_wallet_guidance() {
@@ -289,7 +179,7 @@ fn choose_wallet(app: &Rc<RefCell<App>>) -> Result<bool> {
         s.controls.journey_cancelled();
     }
     controls::clear_dom();
-    text("verification", "Not checked for this wallet selection.");
+
     cleanup_wallet_events(app)?;
     crate::browser::wallet::select(id)?;
     update_wallet(&app.borrow());
@@ -325,21 +215,25 @@ fn bind_connect(app: Rc<RefCell<App>>) {
             return;
         }
         let Some(profile) = app.borrow().profile.clone() else {
-            notice("Load a moderator profile first.");
+            notice("Official configuration unavailable. Reload the application.");
             return;
         };
         let app = app.clone();
         clear_wallet_guidance();
+        let revision = controls::navigation_revision(&app.borrow());
         if let Err(code) = choose_wallet(&app) {
             if !show_wallet_guidance(code) {
                 notice(code);
             }
             update_wallet(&app.borrow());
-            controls::focus_source(if code == "WALLET_SELECTION_REQUIRED" {
-                "wallet-picker"
-            } else {
-                "wallet-guidance"
-            });
+            controls::focus_source(
+                &app,
+                if code == "WALLET_SELECTION_REQUIRED" {
+                    "wallet-picker"
+                } else {
+                    "wallet-guidance"
+                },
+            );
             return;
         }
         busy(&app, true);
@@ -347,18 +241,15 @@ fn bind_connect(app: Rc<RefCell<App>>) {
         if let Err(code) = bind_wallet_events(&app) {
             app.borrow_mut().wallet.invalidate();
             update_wallet(&app.borrow());
-            text(
-                "verification",
-                "Not checked: wallet events are not safely registered.",
-            );
+
             if !show_wallet_guidance(code) {
                 notice(code);
             }
             busy(&app, false);
-            controls::focus_source("wallet-guidance");
+            controls::focus_source(&app, "wallet-guidance");
             return;
         }
-        text("verification", "Not checked for this wallet connection.");
+
         notice("Waiting for wallet account access…");
         spawn_local(async move {
             let result: Result<()> = async {
@@ -397,8 +288,11 @@ fn bind_connect(app: Rc<RefCell<App>>) {
                 Ok(())
             }
             .await;
+            let connected = result.is_ok();
             match result {
-                Ok(()) => notice("Wallet connected. Verify deployment to read contract state."),
+                Ok(()) => {
+                    notice("Wallet connected. Case reads verify the deployment automatically.")
+                }
                 Err(code) => {
                     {
                         let mut s = app.borrow_mut();
@@ -417,12 +311,15 @@ fn bind_connect(app: Rc<RefCell<App>>) {
                 }
             }
             busy(&app, false);
-            if !element("wallet-guidance")
-                .text_content()
-                .unwrap_or_default()
-                .is_empty()
+            if controls::navigation_revision(&app.borrow()) == revision
+                && !element("wallet-guidance")
+                    .text_content()
+                    .unwrap_or_default()
+                    .is_empty()
             {
-                controls::focus_source("wallet-guidance");
+                controls::focus_source(&app, "wallet-guidance");
+            } else if connected && controls::navigation_revision(&app.borrow()) == revision {
+                controls::connected(&app);
             }
         });
     });
@@ -483,67 +380,10 @@ fn bind_wallet_events(app: &Rc<RefCell<App>>) -> Result<()> {
             }
             controls::clear_dom();
             update_wallet(&app.borrow());
-            text(
-                "verification",
-                "Previous evidence cleared after wallet context changed.",
-            );
+
             notice("Wallet context changed. Reconnect the intended account before checking again.");
         }
     });
     app.borrow_mut().wallet_subscriptions = subscriptions;
     result.map_err(wallet_event_error)
-}
-fn bind_refresh(app: Rc<RefCell<App>>) {
-    let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-        if app.borrow().busy {
-            return;
-        }
-        let (profile, epoch) = {
-            let s = app.borrow();
-            if !s.wallet.connected {
-                notice("Connect the intended wallet account first.");
-                return;
-            }
-            (s.profile.clone().unwrap(), s.wallet.epoch)
-        };
-        let app = app.clone();
-        busy(&app, true);
-        text("verification", "Checking pinned contract state…");
-        notice("Reading the configured RPC. No transaction is sent.");
-        spawn_local(async move {
-            let result = verify_deployment(&profile).await;
-            if app.borrow().wallet.epoch != epoch || !app.borrow().wallet.connected {
-                text(
-                    "verification",
-                    "Evidence discarded because wallet context changed.",
-                );
-            } else {
-                match result {
-                    Ok(source) => {
-                        let d = &profile.deployment;
-                        let checks = if d.persistent.is_some() {
-                            "Runtime, shared authority and selected version pins match."
-                        } else {
-                            "Four runtime hashes and six contract links match."
-                        };
-                        let report = format!("Deployment verified at block {}.\n{checks}\nPinned guidelines version {} and hash match the contract.\nNext: open My work or select a case from the review queue. Load its review documents to read the pinned guidelines.", source.number, d.guidelines.version);
-                        text("verification", &report);
-                        notice("Deployment verified. Open My work or choose a case from the review queue.");
-                    }
-                    Err(code) => {
-                        text(
-                            "verification",
-                            "Not verified. No stale result is displayed.",
-                        );
-                        notice(code);
-                    }
-                }
-            }
-            busy(&app, false);
-        });
-    });
-    element("refresh")
-        .add_event_listener_with_callback("click", handler.as_ref().unchecked_ref())
-        .unwrap();
-    handler.forget();
 }

@@ -1,7 +1,31 @@
 # Swarm Review
 
-The moderator website provides My work, Browse cases, Selected case, Recovery,
-Stake, Source & wallet, and Transactions workspaces.
+Home combines personal obligations and public case discovery. Reading cases needs
+no wallet. Public evidence has its own type and never supplies a fictitious voter,
+stake or eligibility result to the signing path. Connecting adds the real account's
+verified participation state.
+
+A case is one continuous task. New voters review the content, resolve the relevant
+prerequisites, choose a decision, save verified recovery, then submit explicitly.
+Returning voters see the applicable reveal, waiting, challenge or settlement step.
+Irrelevant preparation controls stay out of that task. Account opens focused
+maintenance dialogs, not another workspace or a shared toolbox.
+
+Home checks saved public requests and unlocked vote records across bundled pinned
+versions. Case identity includes the contract address. Opening saved work selects
+that known version automatically and invalidates the previous signing context.
+Unknown versions, failed reads and locked private records are reported as incomplete
+coverage; local records are not a chain-wide obligation index. Checks are bounded,
+cancellable and do not block wallet actions or rearrange a list during interaction.
+
+Case URLs contain only the pinned contract address and public case number. Reload
+and Back reopen verified evidence; no secret, acknowledgement or signing authority
+is restored from the URL. Downloading a backup alone never proves coverage: the
+selected saved file is checked by the existing vault implementation.
+
+Normal evidence reads authenticate deployments. Reveal still runs both disclosure
+guards. Operator completion calls remain explicit, attached to their case. No
+navigation, background read or prerequisite sends a wallet transaction.
 
 Use the [participant guide](../../docs/PARTICIPANTS.md#moderate-content) for
 staking, private choices, reveals and follow-up. The [release entry](../../docs/releases/TESTNET_MVP.md)

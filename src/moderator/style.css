@@ -2,9 +2,6 @@
 /* @shared components */
 .work-list { display: grid; gap: .8rem; margin: 1rem 0; }
 .work-card { margin: 0; }
-.work-group { margin: 1rem 0; }
-.work-group .work-card + .work-card { margin-top: .75rem; }
-.case-lookup { border-top: 1px solid var(--line); padding-top: .5rem; margin-top: 1.5rem; }
 .inline-field, .timing-line { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .inline-field input { width: 12rem; flex: 0 1 12rem; }
 .eyebrow { color: var(--muted); font-size: .85rem; font-weight: 600; }
@@ -17,4 +14,22 @@
 #unfinished-request, #action-review { white-space: pre-wrap; overflow-wrap: anywhere; }
 #work-setup .button { margin: .5rem 0; }
 #change-editor .check span { min-width: 0; }
-@media (min-width: 960px) { .work-list { grid-template-columns: repeat(2, minmax(0,1fr)); } .work-group { grid-column: 1 / -1; } }
+@media (min-width: 960px) { .work-list { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+
+.review-metadata { white-space: pre-line; overflow-wrap: anywhere; }
+.task-support > [data-support-panel] { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.25rem; margin-block: 1rem; }
+#case-support { margin-bottom: 1rem; }
+#review-documents { margin-block: 1rem; }
+#home-discovery { margin-top: 2rem; }
+#home-attention { margin-top: 1.5rem; }
+#maintenance-dialog { width: min(38rem, calc(100% - 2rem)); max-height: 86dvh; overflow-y: auto; box-sizing: border-box; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.4rem; }
+#maintenance-dialog::backdrop { background: #171020aa; }
+#dismiss-maintenance { float: right; margin-left: 1rem; }
+#maintenance-body > [data-support-panel] { margin: 0; }
+#maintenance-body .recovery-layout, .task-support .recovery-layout { display: block; }
+.action-review-copy { white-space: pre-line; overflow-wrap: anywhere; }
+#case-continue { margin-bottom: 1rem; }
+
+.case-lookup { margin-block: 1.5rem; }
+.case-lookup .inline-field input { flex: 1 1 18rem; }
+#home-attention .empty-state { padding: 1rem; }

@@ -29,6 +29,66 @@ pub(crate) fn phase_label(s: &CaseSnapshot) -> &'static str {
     }
 }
 
+pub(crate) fn verdict(c: &CaseInfo) -> Option<String> {
+    let stage = match c.phase {
+        4 => "Preliminary decision",
+        5 => "Final decision",
+        6 => {
+            return Some(if c.finalized_at == 0 {
+                "Unresolved · case completion is still pending".into()
+            } else {
+                "Unresolved · no decision was completed".into()
+            })
+        }
+        _ => return None,
+    };
+    let decision = match (c.action_type, c.preliminary) {
+        (0, 1) => "approve this publication",
+        (0, 2) => "reject this publication",
+        (1, 1) => "remove the targeted listing",
+        (1, 2) => "reject the removal request",
+        _ => "decision value unavailable",
+    };
+    Some(format!("{stage}: {decision}"))
+}
+
+pub(crate) fn settlement_summary(s: &CaseSnapshot) -> String {
+    if !recorded_vote(s) {
+        return "No vote is recorded for this account in this case. No personal vote settlement is owed here.".into();
+    }
+    let vote = if s.vote.revealed == 0 {
+        "No reveal is recorded for your vote.".to_owned()
+    } else {
+        format!(
+            "Your {}: {}.",
+            if s.vote.committee == 0 {
+                "public challenge vote"
+            } else {
+                "revealed vote"
+            },
+            choice(s.case.action_type, s.vote.revealed)
+        )
+    };
+    if s.vote.settled {
+        return format!("{vote} This vote is settled. It no longer holds an outstanding stake obligation. Other votes and freezes may still prevent withdrawal; this does not mean all stake is withdrawable.");
+    }
+    if ![5, 6].contains(&s.case.phase) {
+        return format!("{vote} This vote remains unsettled. The decision is preliminary and may change; wait for the final outcome before claiming or settling.");
+    }
+    let consequence = if s.vote.revealed == 0 {
+        "No reveal is recorded. Settlement pays no reward and applies the existing non-reveal freeze."
+    } else if s.case.phase == 6 {
+        "Your vote was disclosed, but the case is unresolved. Settlement pays no reward and applies no outcome-based freeze."
+    } else if [1, 2].contains(&s.case.preliminary) && s.vote.revealed == s.case.preliminary {
+        "Your disclosed vote agrees with the final decision. Settlement collects its reward share, which may round to zero, without a losing-vote freeze."
+    } else if [1, 2].contains(&s.case.preliminary) {
+        "Your disclosed vote differs from the final decision. Settlement pays no reward and applies the existing losing-vote freeze."
+    } else {
+        "The decision value is unavailable; the reward or freeze consequence cannot be described from this evidence."
+    };
+    format!("{vote} {consequence} This vote still needs settlement to release its outstanding obligation. A network fee applies.")
+}
+
 pub(crate) fn deadline(s: &CaseSnapshot) -> Option<(&'static str, u64)> {
     if !s.initial_committee_floor.known() {
         return None;
@@ -61,6 +121,28 @@ pub(crate) enum WorkKind {
 
 fn recorded_vote(s: &CaseSnapshot) -> bool {
     Uint256::hex(&s.vote.commitment).is_ok_and(|v| v != Uint256::ZERO)
+}
+
+/// Whether recovering a secret can still help this vote. This is presentation
+/// only; both disclosure guards remain mandatory at the actual reveal.
+pub(crate) fn can_return_to_reveal(s: &CaseSnapshot) -> bool {
+    recorded_vote(s)
+        && [1, 2].contains(&s.vote.committee)
+        && !s.vote.settled
+        && s.vote.revealed == 0
+        && s.vote.round == s.case.challenges
+        && (matches!(s.case.phase, 1 | 2)
+            || s.case.phase == 3
+                && s.case.outcome_seed_block == 0
+                && s.source.timestamp < s.case.phase_deadline)
+}
+
+pub(crate) fn reveal_hold_note(reason: &str) -> String {
+    match reason {
+        "FINALIZED_REVEAL_REQUIRED" => "Reveal is open in the latest evidence, but finalized evidence has not caught up. Nothing has been disclosed. This page checks again while open.".into(),
+        "WINDOW_EXPIRED" | "INCLUSION_BUDGET" => "No safe disclosure window remains at this check. Nothing has been disclosed; unlocking or restoring cannot extend the window. Keep recovery while the case completes. This page checks its remaining duty.".into(),
+        _ => format!("Reveal is on hold; nothing has been disclosed. {}", error(reason)),
+    }
 }
 
 pub(crate) fn work_kind(s: &CaseSnapshot, eligibility: Eligibility) -> WorkKind {
@@ -232,24 +314,6 @@ pub(crate) fn draw_request_hold(s: &CaseSnapshot) -> Option<&'static str> {
         _ => None,
     }
 }
-pub(crate) fn draw_action_label(s: &CaseSnapshot) -> &'static str {
-    match draw_window(s) {
-        DrawWindow::Unarmed => "No current outcome draw is scheduled",
-        DrawWindow::Waiting => "Wait for a block after the target, then refresh",
-        DrawWindow::Open => {
-            "Available at this read; timely transaction inclusion is still required"
-        }
-        DrawWindow::LastObserved => {
-            "No new request: the final valid execution block is already observed"
-        }
-        DrawWindow::Expired if s.outcome_recovery.is_some() => {
-            "Recovery boundary passed; complete the expired draw"
-        }
-        DrawWindow::Expired => "Blocked: recovery support could not be verified",
-    }
-}
-/// Compact case-level public progress. This does not replace a personal duty
-/// or authorize a transaction; the original draw and reveal checks still apply.
 pub(crate) fn draw_phase_note(s: &CaseSnapshot) -> Option<String> {
     if let Some(r) = &s.outcome_recovery {
         if r.expired {
@@ -292,95 +356,6 @@ pub(crate) fn draw_phase_note(s: &CaseSnapshot) -> Option<String> {
             "Recovery support was not verified at this read. Keep transaction history and refresh; no expiry action is enabled.".into(),
     })
 }
-pub(crate) fn draw_guidance(s: &CaseSnapshot) -> Option<String> {
-    if let Some(r) = &s.outcome_recovery {
-        let note = draw_phase_note(s)?;
-        return Some(format!(
-            "{note}\nOriginal target: {}. Recovery through block {} inclusive. Observed block: {}.",
-            s.case.outcome_seed_block, r.recover_until, s.source.number
-        ));
-    }
-    let target = s.case.outcome_seed_block;
-    let last = target.saturating_add(250);
-    let message=match draw_window(s) {
-        DrawWindow::Unarmed=>return None,
-        DrawWindow::Waiting=>"Wait for a block after the target, then refresh case evidence. Passing a time or block limit does not advance the case automatically.".into(),
-        DrawWindow::Open=>format!("Draw now through an explicit transaction. {} later valid execution heights remain after this observed block. Wallet confirmation and inclusion can still be delayed; another caller is not guaranteed to act.",last-s.source.number),
-        DrawWindow::LastObserved=>"The final valid execution block has already been observed. A new transaction first included in the next block would be too late, so this application will not prepare a new draw. Refresh to check current evidence; no later draw window is promised.".into(),
-        DrawWindow::Expired=>"Recovery support was not verified at this read. This may be a legacy deployment or an unavailable capability read. Keep recovery and transaction history, and refresh evidence. No replacement hash or early expiry is permitted.".into(),
-    };
-    Some(format!("Outcome target block: {target}. Observed block: {}.\nValid execution heights: {} through {last}, inclusive.\n{message}\nThese are block limits as of this read, not a countdown in minutes.",s.source.number,target.saturating_add(1)))
-}
-/// Brief guidance only. The full report and repeated disclosure guards remain
-/// authoritative; this text does not authorize a reveal.
-pub(crate) fn reveal_summary(ready: bool, reason: &str) -> &'static str {
-    if ready {
-        return "Passed for this check only. Reveal repeats the guards before sending.";
-    }
-    match reason {
-        "FINALIZED_REVEAL_REQUIRED" => {
-            "Finalized evidence is outside reveal. Refresh the case and keep recovery."
-        }
-        "LATEST_REVEAL_REQUIRED" => {
-            "Current evidence is outside reveal. Refresh the case for its next action."
-        }
-        "INCLUSION_BUDGET" => {
-            "Too little time remains for a safe reveal. Keep recovery and refresh the case."
-        }
-        "WINDOW_EXPIRED" => {
-            "The reveal time budget has expired. Keep recovery and refresh the case."
-        }
-        "HEAD_STALE" | "EVIDENCE_STALE" => {
-            "Evidence is too old for a safe reveal. Refresh and check again."
-        }
-        "CLOCK_INVALID" | "HEAD_CLOCK_AHEAD" => {
-            "Device and chain time could not be checked safely. Check your device clock."
-        }
-        "SOURCE_CHAIN_CHANGED"
-        | "SOURCE_BLOCK_CHANGED"
-        | "FINALIZED_TAG_CHANGED"
-        | "NODE_ORDER_INVALID"
-        | "SNAPSHOT_INVALID"
-        | "INVALID_RPC_RESULT" => {
-            "Source evidence could not be verified. Refresh and check the RPC connection."
-        }
-        "CASE_CHANGED"
-        | "ROUND_CHANGED"
-        | "COMMITMENT_CHANGED"
-        | "DEADLINE_CHANGED"
-        | "CONTEXT_CHANGED"
-        | "WALLET_CONTEXT_CHANGED" => {
-            "The case or vote context changed. Refresh this case and check again."
-        }
-        "VAULT_LOCKED" | "SECRET_NOT_FOUND" | "SECRET_MISMATCH" => {
-            "Unlock or restore the matching saved vote before checking reveal readiness."
-        }
-        "TIMING_PROFILE_REQUIRED" => {
-            "The timing profile is invalid. Use the intended deployment profile."
-        }
-        "VOTE_REVEALED" => "This vote is already revealed. Refresh the case for follow-up.",
-        "VOTE_SETTLED" => "This vote is already settled. No reveal is due.",
-        "OUTCOME_ARMED" => "Reveal has closed and an outcome draw is scheduled. Refresh the case.",
-        _ => "Readiness could not be established. Inspect the check details.",
-    }
-}
-
-pub(crate) fn reveal_decision_text(
-    ready: bool,
-    reason: &str,
-    remaining: Option<i128>,
-    budget: u64,
-    clock_error: u64,
-) -> String {
-    let time=remaining.map(|v|format!("Conservative time remaining at this check: {v} seconds (includes the configured {clock_error}-second clock allowance).")).unwrap_or_else(||"Conservative remaining time was not accepted because an earlier evidence check refused.".into());
-    let missed_budget = if matches!(reason, "INCLUSION_BUDGET" | "WINDOW_EXPIRED") {
-        " Waiting does not restore a missed time budget; do not weaken timing settings to force a reveal."
-    } else {
-        ""
-    };
-    format!("{}\n{time}\nConfigured inclusion budget: {budget} seconds. Remaining time must be strictly greater than this budget.{missed_budget}\n{}\nThis is a past read-only observation. It does not reserve time or authorize disclosure. Reveal always repeats the full guards and can refuse after an earlier pass.",if ready{"Passed at this check only."}else{"Not ready at this check."},if ready{"Current evidence passed the unchanged reveal guard.".into()}else{error(reason)})
-}
-
 pub(crate) fn preparation_step(
     reviewed: bool,
     unlocked: bool,
@@ -388,59 +363,15 @@ pub(crate) fn preparation_step(
     covered: bool,
 ) -> &'static str {
     if !reviewed {
-        "Load the verified documents, inspect all metadata and the content, and complete both review acknowledgements."
+        "Read the content and guidelines, then confirm your review."
     } else if !unlocked {
-        "Unlock private storage before saving or using your private choice."
+        "Protect your private vote with a password before choosing your decision."
     } else if !saved {
-        "Save your private choice. Review its practical effect before accepting the confirmation."
+        "Choose your decision below. It stays private until you reveal it."
     } else if !covered {
-        "Export encrypted recovery, save the file, select it and verify coverage for this exact vote."
+        "Save the encrypted backup, then select the saved file. The app checks it before you can submit."
     } else {
-        "Your saved choice and recovery are ready. Commit is a separate wallet transaction; check the practical choice before confirming."
-    }
-}
-
-pub(crate) fn next_step(s: &CaseSnapshot, eligibility: Eligibility) -> &'static str {
-    let a = case_actions(s, eligibility);
-    let used = Uint256::hex(&s.vote.commitment).is_ok_and(|v| v != Uint256::ZERO);
-    if a.allowed(Action::ExpireOutcome) {
-        if s.case.challenges == 0 {
-            "Complete the expired draw as unresolved, then withdraw the submission refund and settle recorded votes."
-        } else {
-            "Complete the expired draw using the last completed outcome, then settle recorded votes against that fallback."
-        }
-    } else if draw_window(s) == DrawWindow::Open
-        && s.outcome_recovery.as_ref().is_some_and(|r| r.cached())
-    {
-        "Draw using the saved original hash. This hash has no draw expiry."
-    } else if draw_window(s) == DrawWindow::Expired {
-        "Draw target expired at the verified legacy limit. Recovery support is unverified; refresh evidence and keep recovery/history. No expiry request is enabled."
-    } else if draw_window(s) == DrawWindow::LastObserved {
-        "The final valid draw block has already been observed. A new draw cannot be prepared for a later block. Refresh evidence and keep recovery/history; do not expect a new target."
-    } else if draw_window(s) == DrawWindow::Open {
-        "Draw the outcome now through Case progress. The window is bounded in blocks; a transaction still needs timely inclusion. Nobody is guaranteed to advance it for you."
-    } else if draw_window(s) == DrawWindow::Waiting {
-        "The outcome target is not yet past. Wait for a block after it, then refresh case evidence. The target will not be replaced if its draw window expires."
-    } else if s.vote.settled {
-        "This vote is settled. No further vote transaction is required."
-    } else if a.allowed(Action::Claim) {
-        "Settle your vote. Settlement can pay a reward, pay nothing, or apply frozen time according to the result."
-    } else if a.allowed(Action::Reveal) {
-        "Unlock the matching saved vote, then check reveal readiness. The finalized-state guard must pass again when revealing."
-    } else if a.allowed(Action::CloseReveal) {
-        "The reveal deadline has passed. Use Close reveal and advance case, then refresh. This explicit call applies the contract's turnout rule; a deadline alone does not open a draw or settle votes."
-    } else if a.allowed(Action::CloseCommitB) {
-        "Both commitment deadlines have passed. Use Close second committee to advance the case, then refresh its state. No automatic caller is guaranteed."
-    } else if a.allowed(Action::CloseCommitA) {
-        "The first committee deadline has passed. Close first committee can advance or synchronize the stored phase. Refresh to see the effective next deadline."
-    } else if a.allowed(Action::CloseChallenge) {
-        "The challenge deadline has passed. Finalize outcome is an explicit transaction; then refresh the case before settling."
-    } else if used {
-        "Your vote is recorded. Follow the observed phase and deadline, refresh when returning, and retain recovery until settlement. Phase changes can require an explicit caller."
-    } else if a.allowed(Action::Commit) {
-        "Review the case and all metadata, unlock private storage, save your choice, then export and verify recovery before committing."
-    } else {
-        "No vote can be committed now. Read the phase and action explanations below, or choose another case."
+        "Your saved choice and backup are ready. Submit your vote when you are ready to accept the reveal obligation."
     }
 }
 
@@ -464,7 +395,7 @@ pub(crate) fn wallet_guidance(code: &str) -> Option<&'static str> {
 
 pub(crate) fn error(code: &str) -> String {
     let explanation = match code {
-        "OTHER_VERSION_REQUEST_UNRESOLVED" => "An unfinished request belongs to another case contract. Select its original contract in Source & wallet, then open Transactions before sending again.",
+        "OTHER_VERSION_REQUEST_UNRESOLVED" => "An unfinished request belongs to another case contract. Select its original contract in Account, then open Transactions before sending again.",
         "UNKNOWN_CASE_VERSION" | "CASE_VERSION_MISMATCH" | "DEPLOYMENT_VERSION_MISMATCH" => "The case contract or authority does not match this profile. Refresh the intended profile; keep private recovery and saved requests.",
         "EXISTING_WORK_ONLY" => "This profile is for existing work. New staking is disabled; case completion, receipt checks and eligible withdrawals remain available.",
         "REQUEST_UNRESOLVED" => "A previous request is unfinished. Open Transactions and check its hash from your wallet activity before sending again. Keep your private recovery and site data.",
@@ -490,10 +421,10 @@ pub(crate) fn error(code: &str) -> String {
         "CHOICE_PROTECTED" => "This choice cannot be changed safely. Keep its recovery file and check any earlier transaction.",
           "SELECT_CASE_FIRST" => "Open a case from My work or the review queue first.",
         "VAULT_CHANGED" => "Private storage changed in another tab. Lock and unlock again before continuing; keep your recovery files.",
-        "FINALIZED_REVEAL_REQUIRED" => "Finalized evidence does not show this case in REVEAL. Keep your recovery file. If the latest case is in REVEAL, wait for finalized evidence to catch up, then refresh the case and check readiness again.",
+        "FINALIZED_REVEAL_REQUIRED" => "Finalized evidence does not show this case in REVEAL. Keep your recovery file. If the latest case is in REVEAL, wait for finalized evidence to catch up, then refresh the case before trying Reveal again.",
         "LATEST_REVEAL_REQUIRED" => "The latest verified case is outside REVEAL. Refresh the case to see its current phase and next available action. Keep your recovery file until settlement.",
         "HEAD_STALE" | "EVIDENCE_STALE" => "The chain evidence is too old for a safe reveal. Refresh the case and check readiness again. If this continues, check the configured RPC connection.",
-        "HEAD_CLOCK_AHEAD" | "CLOCK_INVALID" => "The device clock and chain time could not be checked safely. Check your device time, then refresh the case and check readiness again.",
+        "HEAD_CLOCK_AHEAD" | "CLOCK_INVALID" => "The device clock and chain time could not be checked safely. Check your device time, then refresh the case before trying Reveal again.",
         "INCLUSION_BUDGET" => "Too little time remains under the configured inclusion budget. This application will not reveal. Keep your recovery file and refresh the case for its next available action.",
         "WINDOW_EXPIRED" => "No conservative reveal time remains after the configured clock allowance. This application will not disclose your vote. Refresh the case and retain recovery; settlement requires a terminal case.",
         "OUTCOME_ARMED" => "Reveal has closed and an outcome target is already scheduled. Refresh the case and follow its bounded draw window. An earlier reveal readiness pass cannot be reused.",
@@ -537,12 +468,13 @@ pub(crate) fn eligibility_guidance(
         "Selection is fixed for the rest of this voting window.".to_string()
     } else if e.next_widen_at != 0 {
         format!(
-            "Widens in {} at this read · {}. Refresh to check selection.",
+            "More moderators may qualify in {} · {}. This page checks for changes while open.",
             duration(e.next_widen_at.saturating_sub(s.source.timestamp)),
             moment(e.next_widen_at)
         )
     } else {
-        "Selection is open to all moderators who meet this case’s stake and participation rules.".to_string()
+        "Selection is open to all moderators who meet this case’s stake and participation rules."
+            .to_string()
     };
     Some(status)
 }

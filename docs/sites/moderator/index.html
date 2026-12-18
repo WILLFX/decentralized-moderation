@@ -3,56 +3,61 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-9uVcS0bAu1aH2tBmn8IdNTfsBIRhKgHn0OarVv8DKFY='; style-src 'self' 'sha256-3HN8q1Of8mpDYm3SfPZSScBYNyH/YMPKVhF/uE+K7kM='; connect-src 'self' https: http://127.0.0.1:* http://localhost:* http://[::1]:*; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-YNmo4SMKGLswhjJsHv5LjSbtPaAJ5P5X5TALOlrOTuQ='; style-src 'self' 'sha256-zXy/tH/6tsQrp0EEdD0rCk0ABpWY3VPDhe3K7Pbp1kA='; worker-src 'self'; connect-src 'self' https: wss://*.libp2p.direct:* http://127.0.0.1:* http://localhost:* http://[::1]:*; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <meta name="referrer" content="no-referrer">
   <title>Swarm Review</title>
   <style id="app-style">:root {
   color-scheme: light;
-  --page: #f8f7fa; --surface: #ffffff; --surface-raised: #f0edf4;
-  --field: #ffffff; --soft: #eee8f6; --hover-surface: #e7e0ef;
-  --ink: #251a2e; --muted: #655b70; --line: #ded8e5; --field-line: #897d95;
-  --purple: #7134a2; --link: #673095; --focus: #7134a2;
-  --orange: #f49a37; --orange-hover: #e68a27;
+  --page: #dcd0e3; --surface: #fcf8f2; --surface-raised: #e5d6ef;
+  --field: #fffcf8; --soft: #e8d7f3; --hover-surface: #dfc9ed;
+  --ink: #291c34; --muted: #4e3b58; --line: #c9b5d3; --field-line: #927b9d;
+  --purple: #692b92; --link: #622688; --focus: #6c269e;
+  --orange: #ffad50; --orange-hover: #ffbd73;
   --accent: var(--orange); --accent-hover: var(--orange-hover); --on-accent: #251a2e; --accent-edge: #b46b1b;
   --disabled-bg: #eeeaf1; --disabled-ink: #736a7c; --disabled-line: #d3ccd9;
   --success-bg: #edf6ef; --success-ink: #245d39; --success-line: #418359;
   --warning-bg: #fff5d8; --warning-ink: #644b05; --warning-line: #927017;
   --error-bg: #fcedf0; --error-ink: #922340; --error-line: #bd4e6a;
-  --radius: .75rem; --shadow: 0 2px 12px #251a2e08;
-  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --radius: 1.25rem; --shadow: 0 8px 28px #4421540d;
+  --header: #39204e; --header-ink: #fff7ec; --header-muted: #e4cdef;
+  --wash: #bba0d1; --warm-wash: #e1cdbf;
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
   font-size: 16px; line-height: 1.5; color: var(--ink); background: var(--page);
 }
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --page: #18131f; --surface: #25202e; --surface-raised: #302938;
-    --field: #201a28; --soft: #332740; --hover-surface: #3e324c;
-    --ink: #f6f0fa; --muted: #bfb4ca; --line: #494050; --field-line: #887b96;
+    --page: #1e1628; --surface: #2b2036; --surface-raised: #3b2b48;
+    --field: #241b2e; --soft: #433053; --hover-surface: #4b365c;
+    --ink: #f6f0fa; --muted: #d1c2db; --line: #494050; --field-line: #887b96;
     --purple: #cba3ed; --link: #d2acf2; --focus: #deb9ff;
     --orange: #ff9f41; --orange-hover: #ffb467; --accent-edge: #ff9f41;
     --disabled-bg: #302a36; --disabled-ink: #a79bac; --disabled-line: #554b5e;
     --success-bg: #1d3228; --success-ink: #adddc0; --success-line: #70ae8a;
     --warning-bg: #352e1b; --warning-ink: #eed793; --warning-line: #b49c57;
     --error-bg: #3b2330; --error-ink: #f4b3c4; --error-line: #cf7d94;
-    --shadow: none;
+    --shadow: 0 10px 30px #100b1826;
+    --header: #352044; --header-ink: #fff4e9; --header-muted: #ddc8e9;
+    --wash: #432851; --warm-wash: #3a2830;
   }
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--page); }
+body { margin: 0; min-height: 100vh; background: radial-gradient(ellipse 50rem 24rem at 0 0, var(--wash), transparent), radial-gradient(ellipse 40rem 20rem at 100% 0, var(--warm-wash), transparent), var(--page); }
 [hidden] { display: none !important; }
 html { scroll-padding-block: 1rem; }
 main, .header-inner { width: 100%; max-width: 72rem; margin-inline: auto; padding-inline: clamp(1rem, 3vw, 2rem); }
 main { padding-bottom: 3rem; }
 section, article, aside, div { min-width: 0; }
 h1, h2, h3, p, label, summary { overflow-wrap: anywhere; }
-h1 { font-size: clamp(1.65rem, 3vw, 2.2rem); line-height: 1.2; letter-spacing: -.035em; margin: 0 0 .65rem; font-weight: 700; }
+h1 { font-size: clamp(1.85rem, 3.5vw, 2.65rem); line-height: 1.15; letter-spacing: -.045em; margin: 0 0 .75rem; font-weight: 650; }
 h2 { font-size: 1.15rem; line-height: 1.35; margin: 0 0 .65rem; letter-spacing: -.015em; }
 h3 { font-size: 1rem; margin: .5rem 0; }
 p { margin: .6rem 0; }
 p:empty, .callout:empty, .notice:empty, .field-error:empty { display: none; }
 a { color: var(--link); text-underline-offset: .2em; overflow-wrap: anywhere; }
 :is(button,a,input,select,textarea,summary,[tabindex]) { scroll-margin-block: 1rem; touch-action: manipulation; }
-:is(button,a,input,select,textarea,summary,[tabindex]):focus-visible, [tabindex="-1"]:focus { outline: 3px solid var(--focus); outline-offset: 3px; }
+:is(button,a,input,select,textarea,summary,[tabindex]):focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus, h3[tabindex="-1"]:focus { outline: none; }
 .skip { position: absolute; top: -8rem; left: 1rem; z-index: 10; padding: .75rem; background: var(--surface); }
 .skip:focus { top: .5rem; }
 .hint, .muted, .meta, .attributes, .context, .cta-help, footer { color: var(--muted); font-size: .875rem; }
@@ -62,25 +67,30 @@ pre { font: .85rem/1.6 ui-monospace, Consolas, monospace; white-space: pre-wrap;
 ::selection { background: var(--soft); color: var(--ink); }
 footer { border-top: 1px solid var(--line); margin-top: 2rem; padding-top: 1rem; }
 .site-header, .header-inner { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem 1.25rem; }
-.site-header { min-height: 4.75rem; padding-block: .85rem; border-bottom: 1px solid var(--line); }
+.site-header { min-height: 4.5rem; margin-block: 1.1rem .6rem; padding: .9rem 1.25rem; background: var(--header); color: var(--header-ink); border-radius: var(--radius); box-shadow: var(--shadow); }
 .site-header a { min-height: 2.75rem; display: inline-flex; align-items: center; }
-.brand { margin-right: auto; text-decoration: none; color: var(--ink); font-size: 1.25rem; font-weight: 750; letter-spacing: -.04em; white-space: nowrap; gap: .3em; }
-.brand::before { content: ""; width: .65rem; height: .65rem; border-radius: .15rem; background: var(--orange); transform: rotate(30deg); margin-right: .35rem; }
-.brand span { color: var(--purple); }
-.site-header p, #source-summary { margin: 0; font-size: .8rem; color: var(--muted); }
-.task-nav { display: flex; align-items: start; flex-wrap: wrap; gap: .25rem; margin: .6rem 0 1.6rem; }
-.task-nav a, .account-menu a, .account-menu > summary { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding: .55rem .8rem; border-radius: .5rem; text-decoration: none; color: var(--muted); font-size: .9rem; }
+.brand { margin-right: auto; text-decoration: none; color: var(--header-ink); font-size: 1.4rem; font-weight: 700; letter-spacing: -.04em; white-space: nowrap; gap: .3em; }
+.brand::before { content: ""; width: .65rem; height: .65rem; border-radius: 50%; background: var(--orange); box-shadow: .22rem -.18rem 0 #c995f0; margin-right: .35rem; }
+.brand span { color: #e3befa; }
+.site-header p, #source-summary { margin: 0; font-size: .8rem; color: var(--header-muted); }
+.site-header > a:not(.brand), .header-inner > a:not(.brand), .site-header .account-menu > summary { color: var(--header-ink); }
+.task-nav { display: flex; align-items: start; flex-wrap: wrap; gap: .35rem; margin: .8rem 0 1.8rem; }
+.task-nav a, .account-menu a, .account-menu > summary { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding: .6rem 1rem; border-radius: 999px; text-decoration: none; color: var(--muted); font-size: .9rem; }
 .task-nav a:hover, .account-menu a:hover { background: var(--surface-raised); color: var(--ink); }
-.task-nav a[aria-current="page"], .account-menu a[aria-current="page"], .account-menu:has([aria-current="page"]) > summary { background: var(--soft); color: var(--link); font-weight: 650; }
+.task-nav a[aria-current="page"] { color: var(--ink); font-weight: 700; box-shadow: inset 0 -3px var(--purple); border-radius: 0; }
+.account-menu a[aria-current="page"], .account-menu:has([aria-current="page"]) > summary { background: var(--soft); color: var(--link); font-weight: 650; }
 .account-menu { position: relative; margin: 0 0 0 auto; }
 .account-menu > summary { display: list-item; list-style-position: inside; }
+.site-header .account-menu:has([aria-current="page"]) > summary { background: #58376d; color: var(--header-ink); }
 .account-menu .menu-items { position: absolute; right: 0; top: 100%; z-index: 5; width: min(18rem, 85vw); padding: .5rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: 0 8px 24px #0002; }
 .account-menu .menu-items a { display: flex; justify-content: start; }
 .heading-line, .card-heading, .field-heading, .result-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: .4rem 1rem; }
+.heading-line { margin: 1.4rem 0 .85rem; }
+.heading-line h1 { margin: 0; }
 .field-heading { margin-top: 1rem; }
 .field-heading label, .card-heading h3 { margin: 0; }
 .inline-tools { display: inline-flex; gap: .25rem; flex-wrap: wrap; }
-button, .button, .open-content { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 2.75rem; max-width: 100%; padding: .6rem 1rem; border: 1px solid var(--field-line); border-radius: .5rem; font: 600 .9rem/1.4 "Segoe UI", system-ui, sans-serif; background: var(--surface); color: var(--link); cursor: pointer; text-decoration: none; overflow-wrap: anywhere; }
+button, .button, .open-content { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 2.75rem; max-width: 100%; padding: .6rem 1rem; border: 1px solid var(--line); border-radius: .85rem; font: 600 .9rem/1.4 "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; background: var(--surface-raised); color: var(--link); cursor: pointer; text-decoration: none; overflow-wrap: anywhere; }
 button:hover:enabled, .button:hover { background: var(--hover-surface); }
 button.primary, button[data-primary="true"], .button.primary, .open-content { background: var(--accent); border-color: var(--accent-edge); color: var(--on-accent); }
 button.primary:hover:enabled, button[data-primary="true"]:hover:enabled, .button.primary:hover, .open-content:hover { background: var(--accent-hover); color: var(--on-accent); }
@@ -89,34 +99,35 @@ button.utility:hover:enabled { background: var(--soft); }
 button:disabled, button[aria-disabled="true"], button.primary:disabled, button[data-primary="true"]:disabled { background: var(--disabled-bg); color: var(--disabled-ink); border-color: var(--disabled-line); cursor: not-allowed; }
 button.utility:disabled { background: transparent; border-color: transparent; }
 .actions, .row-actions, .navigation, .route-choice { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: .8rem 0; }
-.route-choice { border-bottom: 1px solid var(--line); padding-bottom: .75rem; }
-.route-choice button { flex: 1 1 0; border-color: transparent; background: transparent; }
-.route-choice button[aria-pressed="true"] { color: var(--link); background: var(--soft); border-color: var(--line); }
+.route-choice { margin: .5rem 0; }
+.route-choice button { border-color: transparent; background: transparent; justify-content: start; padding-inline: 0; }
+.route-choice button[aria-pressed="true"] { display: none; }
 label { display: block; font-size: .9rem; font-weight: 600; margin: 1rem 0 .35rem; }
-input:not([type="checkbox"]):not([type="radio"]), textarea, select { display: block; width: 100%; min-width: 0; max-width: 100%; min-height: 2.75rem; padding: .65rem .75rem; border: 1px solid var(--field-line); border-radius: .45rem; background: var(--field); color: var(--ink); font: inherit; }
+input:not([type="checkbox"]):not([type="radio"]), textarea, select { display: block; width: 100%; min-width: 0; max-width: 100%; min-height: 2.75rem; padding: .65rem .75rem; border: 1px solid var(--field-line); border-radius: .8rem; background: var(--field); color: var(--ink); font: inherit; }
 textarea { resize: vertical; }
 input[type="file"] { padding: .5rem; font-size: .875rem; }
-::file-selector-button { font: inherit; background: var(--surface-raised); color: var(--ink); border: 1px solid var(--field-line); border-radius: .3rem; padding: .35rem .6rem; margin-right: .6rem; }
+::file-selector-button { font: inherit; background: var(--surface-raised); color: var(--ink); border: 1px solid var(--field-line); border-radius: .55rem; padding: .4rem .65rem; margin-right: .6rem; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 input, textarea, select { caret-color: var(--link); }
 input[type="checkbox"], input[type="radio"] { width: 1.15rem; height: 1.15rem; flex: 0 0 auto; margin: .15rem 0 0; accent-color: var(--purple); }
 .check, label:has(input[type="checkbox"]) { display: flex; align-items: flex-start; gap: .65rem; font-weight: 400; min-height: 2.75rem; }
-fieldset { min-width: 0; margin: 1rem 0; padding: .85rem; border: 1px solid var(--line); border-radius: .5rem; }
+fieldset { min-width: 0; margin: 1rem 0; padding: 1rem; border: 1px solid var(--line); border-radius: 1rem; }
 legend { max-width: 100%; overflow-wrap: anywhere; padding-inline: .3rem; }
 summary { cursor: pointer; min-height: 2.75rem; padding: .65rem 0; font-size: .9rem; font-weight: 600; color: var(--link); }
 details { margin: .6rem 0; }
 .step-card, .task-panel, .work-card, .request-card, .listing-card, .verification-panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: clamp(1rem, 2.5vw, 1.5rem); box-shadow: var(--shadow); min-width: 0; margin: 1rem 0; }
 .step-card[data-ready="false"] { background: var(--page); }
 .step-card > :first-child, .task-panel > :first-child, .work-card > :first-child { margin-top: 0; }
+.step-card > h2 { color: var(--link); font-size: 1.05rem; }
 .task-panel > summary { font-size: 1rem; }
 .editor-layout, .review-layout, .case-layout, .source-layout, .recovery-layout, .source-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1.25rem; align-items: start; }
-.current-duty { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--purple); border-radius: var(--radius); padding: 1.25rem; margin: 1rem 0; }
+.current-duty { background: var(--soft); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.25rem; margin: 1rem 0; }
 .current-duty > h2 { font-size: .8rem; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
 .current-duty #next-step { font-size: 1.05rem; font-weight: 600; }
 .duty-layout { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 1.25rem; }
 .current-duty .vote-stage, .current-duty .follow-up-panel, .current-duty .optional-panel { margin: 0; padding: 0; border: 0; }
 .badge { display: inline-block; background: var(--surface-raised); color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: .2rem .6rem; font-size: .75rem; font-weight: 600; }
-.callout, .notice:not(:empty), .pending-context, .action-review, .wallet-banner { background: var(--soft); border: 1px solid var(--line); border-left: 3px solid var(--purple); border-radius: .5rem; padding: .8rem 1rem; margin: .8rem 0; }
+.callout, .notice:not(:empty), .pending-context, .action-review, .wallet-banner { background: var(--soft); border: 1px solid var(--line); border-radius: .9rem; padding: .8rem 1rem; margin: .8rem 0; }
 .callout.info { background: var(--soft); }
 .callout.success { background: var(--success-bg); color: var(--success-ink); border-color: var(--success-line); }
 .callout.warning, .return-note:not(:empty) { background: var(--warning-bg); color: var(--warning-ink); border: 1px solid var(--warning-line); border-left-width: 3px; border-radius: .5rem; padding: .8rem 1rem; }
@@ -125,10 +136,10 @@ details { margin: .6rem 0; }
 .callout.warning[role="alert"] { color: var(--warning-ink); }
 [aria-invalid="true"] { border-color: var(--error-line) !important; }
 .field-error { border-left: 3px solid var(--error-line); padding-left: .65rem; font-size: .875rem; }
-.receipt-drawer, .evidence-details, .optional-panel { border-top: 1px solid var(--line); padding-top: .35rem; margin-top: 1rem; }
+.receipt-drawer, .optional-panel { border-top: 1px solid var(--line); padding-top: .35rem; margin-top: 1rem; }
 [aria-busy="true"], [aria-busy="true"] button:disabled { cursor: progress; }
 #boot:not(:empty) { padding: .7rem 1rem; background: var(--surface); color: var(--muted); font-size: .875rem; }
-.empty-state { max-width: 48rem; padding: 1.5rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.empty-state { max-width: 48rem; padding: clamp(1.4rem, 4vw, 2.4rem); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
 .empty-state p { max-width: 48ch; }
 .version-settings { flex-basis: 100%; min-width: 0; }
 @media (max-width: 760px) {
@@ -141,6 +152,10 @@ details { margin: .6rem 0; }
 @media (max-width: 400px) { .actions > button, .row-actions > *, .navigation > * { flex: 1 1 auto; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; } }
 @media (forced-colors: active) {
+  body { background: Canvas; }
+  .site-header, .brand, .brand span, .site-header p, #source-summary,
+  .site-header .account-menu > summary { background: Canvas; color: CanvasText; }
+  .site-header { border: 1px solid CanvasText; }
   .brand::before { background: Highlight; }
   button, .button, .open-content, .badge, .callout, .current-duty { border: 1px solid ButtonText; }
   .task-nav a[aria-current="page"] { outline: 2px solid Highlight; }
@@ -149,9 +164,6 @@ details { margin: .6rem 0; }
 }
 .work-list { display: grid; gap: .8rem; margin: 1rem 0; }
 .work-card { margin: 0; }
-.work-group { margin: 1rem 0; }
-.work-group .work-card + .work-card { margin-top: .75rem; }
-.case-lookup { border-top: 1px solid var(--line); padding-top: .5rem; margin-top: 1.5rem; }
 .inline-field, .timing-line { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .inline-field input { width: 12rem; flex: 0 1 12rem; }
 .eyebrow { color: var(--muted); font-size: .85rem; font-weight: 600; }
@@ -164,45 +176,52 @@ details { margin: .6rem 0; }
 #unfinished-request, #action-review { white-space: pre-wrap; overflow-wrap: anywhere; }
 #work-setup .button { margin: .5rem 0; }
 #change-editor .check span { min-width: 0; }
-@media (min-width: 960px) { .work-list { grid-template-columns: repeat(2, minmax(0,1fr)); } .work-group { grid-column: 1 / -1; } }
+@media (min-width: 960px) { .work-list { grid-template-columns: repeat(2, minmax(0,1fr)); } }
+
+.review-metadata { white-space: pre-line; overflow-wrap: anywhere; }
+.task-support > [data-support-panel] { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.25rem; margin-block: 1rem; }
+#case-support { margin-bottom: 1rem; }
+#review-documents { margin-block: 1rem; }
+#home-discovery { margin-top: 2rem; }
+#home-attention { margin-top: 1.5rem; }
+#maintenance-dialog { width: min(38rem, calc(100% - 2rem)); max-height: 86dvh; overflow-y: auto; box-sizing: border-box; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.4rem; }
+#maintenance-dialog::backdrop { background: #171020aa; }
+#dismiss-maintenance { float: right; margin-left: 1rem; }
+#maintenance-body > [data-support-panel] { margin: 0; }
+#maintenance-body .recovery-layout, .task-support .recovery-layout { display: block; }
+.action-review-copy { white-space: pre-line; overflow-wrap: anywhere; }
+#case-continue { margin-bottom: 1rem; }
+
+.case-lookup { margin-block: 1.5rem; }
+.case-lookup .inline-field input { flex: 1 1 18rem; }
+#home-attention .empty-state { padding: 1rem; }
 </style>
 </head>
 <body>
-  <p id="boot" role="status">Starting Swarm Review…</p><button id="boot-retry" type="button" hidden>Reload</button><main id="app" inert aria-busy="true"><a id="moderator-skip" class="skip" href="#work-heading">Skip to current task</a>
-<header class="site-header"><a class="brand" href="#my-work-section" data-view-link="work">Swarm <span>Review</span></a><details id="account-menu" class="account-menu"><summary>Account</summary><div class="menu-items"><a href="#source-section" data-view-link="source">Wallet &amp; source</a><a href="#stake-section" data-view-link="stake">Stake</a><a href="#vote-storage" data-view-link="recovery">Recovery</a><a href="#records-section" data-view-link="records">Transaction history</a><a href="#operator-section" data-view-link="operator">Advanced case operations</a></div></details><p id="moderator-context" class="context">Account not connected</p></header>
-<nav class="task-nav" aria-label="Review tasks"><a href="#my-work-section" data-view-link="work">My work</a><a href="#browse-section" data-view-link="browse">Browse cases</a><a href="#case-review" data-view-link="case">Selected case</a></nav>
-<p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
-<p id="activity" class="hint" role="status" aria-live="polite"></p>
-<aside id="unfinished-request" class="pending-context" hidden><p id="unfinished-request-text" class="status"></p><button id="resume-request" type="button">Check transaction</button></aside>
-<section id="pending-context" class="pending-context" role="status" aria-live="polite" hidden tabindex="-1"></section>
-<section id="action-review" class="action-review" hidden tabindex="-1" aria-labelledby="action-review-heading"><h2 id="action-review-heading">Review this action</h2><pre id="action-review-text"></pre><div class="actions"><button id="confirm-action" type="button" data-primary="true">Continue with this action</button><button id="cancel-action" class="secondary" type="button">Cancel this action</button></div></section>
+  <p id="boot" role="status">Starting Swarm Review…</p><button id="boot-retry" type="button" hidden>Reload</button><main id="app" inert aria-busy="true"><a id="moderator-skip" class="skip" href="#home-heading">Skip to task</a>
+<header class="site-header"><a class="brand" href="#home-heading" data-view-link="home">Swarm <span>Review</span></a><details id="account-menu" class="account-menu"><summary id="account-menu-summary">Account</summary><div class="menu-items"><a id="menu-wallet" href="#source-section" data-support-link="source" data-maintenance>Wallet</a><a id="menu-stake" href="#stake-section" data-support-link="stake" data-maintenance>Stake and withdrawals</a><a id="menu-recovery" href="#vote-storage" data-support-link="recovery" data-maintenance data-recovery-mode="restore">Restore saved votes</a><a id="menu-backup" href="#vote-storage" data-support-link="recovery" data-maintenance data-recovery-mode="backup">Back up my votes</a><button id="lock-vault" class="secondary" type="button">Lock private storage</button><a id="menu-transactions" href="#records-section" data-support-link="records" data-maintenance>Transaction history</a></div></details><p id="moderator-context" class="context"></p></header>
+<a id="resume-selected-case" href="#case-review" data-view-link="case" class="return-note" hidden>Resume case</a>
+<p id="notice" hidden></p><p id="activity" class="hint" role="status"></p>
+<aside id="unfinished-request" class="pending-context" hidden><p id="unfinished-request-text" class="status"></p><button id="resume-request" type="button">Check transaction</button></aside><section id="pending-context" class="pending-context" role="status" aria-live="polite" hidden tabindex="-1"></section>
+<section id="home" data-view="home" aria-labelledby="home-heading">
+<h1 id="home-heading" tabindex="-1">Review content for Swarm</h1>
+<section id="home-attention" aria-labelledby="work-heading"><h2 id="work-heading">Your work</h2><p id="notice-home" class="notice" role="status"></p>
+<div id="work-setup" class="empty-state"><p>Connect to check your saved votes and deadlines. You can read cases without a wallet.</p><div class="actions"><button id="home-connect" type="button" data-support-link="source" class="secondary">Connect wallet</button><a id="home-restore" href="#vote-storage" data-support-link="recovery" data-recovery-mode="restore">Restore saved votes</a></div></div>
+<div id="work-support" class="task-support"></div>
+<div id="work-connected"><p id="work-note" class="status" role="status" aria-live="polite"></p><button id="my-work" type="button" class="secondary" hidden>Retry work check</button><div id="work-list" class="work-list"></div><a href="#vote-storage" data-support-link="recovery" data-recovery-mode="restore">Unlock or restore saved votes</a><details id="completed-work" hidden><summary>Completed votes</summary><div id="completed-list" class="work-list"></div></details></div>
+<div id="home-stake" class="task-panel" hidden><h3>Activate your stake</h3><p id="home-stake-note"></p><button type="button" data-support-link="stake">Prepare stake</button></div></section>
 
-<section id="my-work-section" data-view="work" aria-labelledby="work-heading">
-  <div class="heading-line"><h1 id="work-heading" tabindex="-1">My work</h1><a href="#browse-section" data-view-link="browse">Browse new cases</a></div>
-  <p id="notice-work" class="notice" role="status" aria-live="polite"></p>
-  <div id="work-setup" class="empty-state"><h2>Your votes, deadlines and rewards</h2><p>Connect your account to see work that needs your attention.</p><a class="button primary" href="#source-section" data-view-link="source">Set up my account</a><p class="hint">Returning with a saved vote? <a href="#vote-storage" data-view-link="recovery">Open recovery</a>.</p></div>
-  <div id="work-connected">
-  <div class="actions"><button id="my-work" type="button">Refresh my work</button><button id="more-work" class="secondary" type="button">Check next 10 saved cases</button></div>
-  <p id="work-note" class="status">Connect your account to check known work.</p><div id="work-list" class="work-list"></div>
-  <details><summary>Missing a vote?</summary><p>My work uses this account’s saved votes and transaction history. It does not scan every vote on the chain. A missing row does not prove that you have no obligation. <a href="#vote-storage" data-view-link="recovery">Unlock or import recovery</a>, or inspect your wallet activity.</p></details></div>
+<button id="cancel-home-read" type="button" class="utility" hidden>Pause background checks</button>
+<section id="specific-case" class="case-lookup" aria-labelledby="lookup-heading"><h2 id="lookup-heading">Open case</h2><label for="case-id">Case number or link</label><div class="inline-field"><input id="case-id" autocomplete="off" spellcheck="false" placeholder="Case number or link" aria-describedby="lookup-note"><button id="read-case" type="button">Open case</button></div><p id="lookup-note" class="status" role="status"></p><details class="official-history"><summary>Look up an earlier official case</summary><p id="lookup-source" class="hint"></p><p id="profile-purpose" class="status" hidden></p><div id="version-settings" class="version-settings" hidden><label>Official case version <select id="profile-version"></select></label><p id="version-status" class="hint"></p></div></details></section>
+<section id="home-discovery" aria-labelledby="discovery-heading"><h2 id="discovery-heading">Available to review</h2><p class="hint">Open a case to read it. No wallet needed.</p><p id="discovery-note" class="status" role="status" aria-live="polite">Finding public cases…</p><button id="load-cases" type="button" class="secondary" hidden>Retry discovery</button><p id="browse-open-note" class="status" role="status" aria-live="polite"></p><div id="browse-list" class="work-list"></div><button id="next-cases" type="button" class="secondary" hidden>More cases</button><details><summary>Discovery options</summary><label class="check"><input id="include-closed-cases" type="checkbox">Include completed reviews in discovery</label></details></section>
+
 </section>
-
-<section id="browse-section" data-view="browse" hidden aria-labelledby="browse-heading">
-  <h1 id="browse-heading" tabindex="-1">Browse cases</h1><p id="notice-browse" class="notice" role="status" aria-live="polite"></p>
-  <p class="hint">Find a case to inspect. Opening it creates no vote obligation.</p>
-  <div class="actions"><button id="load-cases" type="button">Load recent cases</button><button id="next-cases" class="secondary" type="button">Scan older cases</button></div>
-  <label class="check"><input id="include-closed-cases" type="checkbox">Include cases no longer accepting commitments</label>
-  <div id="browse-list" class="work-list"></div><details><summary>Checked case page</summary><pre id="cases">No cases loaded.</pre></details>
-  <div class="case-lookup"><label for="case-id">Open a known case ID</label><div class="inline-field"><input id="case-id" inputmode="numeric" autocomplete="off"><button id="read-case" type="button">Read selected case</button></div></div>
-</section>
-
-<aside id="stale-case" class="callout warning" hidden><p id="stale-case-note">The displayed case evidence is historical. Refresh it before reviewing or acting; saved choices and acknowledgements are retained.</p><button id="refresh-stale-case" type="button" data-primary="true">Refresh current case</button></aside>
 <section id="case-review" data-view="case" hidden aria-labelledby="case-title">
-  <div class="heading-line"><h1 id="case-title" tabindex="-1">Selected case</h1><a href="#my-work-section" data-view-link="work">Back to my work</a></div>
-  <p id="notice-case" class="notice" role="status" aria-live="polite"></p><p id="case-note" class="status"></p>
-<section id="case-send-status" class="callout info" hidden><p id="case-send-summary" role="status" aria-live="polite"></p><div class="actions"><button id="case-check-receipt" type="button" class="secondary">Check transaction</button><button id="receipt-return-case" type="button" hidden class="utility">Refresh transaction case</button></div></section>  <div id="case-empty"><p>Open a case from <a href="#my-work-section" data-view-link="work">My work</a> or <a href="#browse-section" data-view-link="browse">Browse cases</a>.</p><button id="resume-case" type="button" hidden>Refresh this case</button></div>
+  <div class="heading-line"><h1 id="case-title" tabindex="-1">Selected case</h1><a id="case-back" href="#home-heading" data-view-link="home">Back to Home</a></div>
+  <aside id="stale-case" class="callout warning" hidden><p id="stale-case-note">Current case evidence needs a fresh check.</p><button id="refresh-stale-case" type="button">Retry case check</button></aside><p id="notice-case" class="notice" role="status" aria-live="polite"></p><p id="case-note" class="status"></p><button id="resume-case" type="button" hidden>Refresh this case</button><button id="cancel-case-read" type="button" class="secondary" hidden>Cancel loading</button>
+<section id="case-send-status" class="callout info" hidden><p id="case-send-summary" role="status" aria-live="polite"></p><div class="actions"><button id="case-check-receipt" type="button" class="secondary">Check transaction</button><button id="receipt-return-case" type="button" hidden class="utility">Refresh transaction case</button></div></section>  <div id="case-empty"><p>Choose a case on Home to begin or continue.</p></div>
   <div id="case-content" hidden>
-    <div class="case-header"><p id="case-state" class="eyebrow"></p><p id="case-question" class="case-question"></p><div class="timing-line"><p id="case-timing" class="status"></p><button id="refresh-vote-time" class="secondary utility" type="button">Refresh case evidence</button></div><p id="eligibility-timing" class="hint" hidden></p><p id="evidence-age" class="hint"></p><p id="return-note" class="return-note" role="status" aria-live="polite"></p></div>
+    <section id="case-outcome" class="callout info" hidden><h2 id="case-outcome-title"></h2><p id="case-outcome-note"></p></section><div class="case-header"><p id="case-state" class="eyebrow"></p><p id="case-question" class="case-question"></p><p id="case-identity" class="hint long-value"></p><p id="case-topics" class="hint"></p><div class="timing-line"><button id="refresh-vote-time" class="secondary utility" type="button">Refresh case evidence</button></div><p id="eligibility-timing" class="hint" hidden></p><p id="evidence-age" class="hint"></p><p id="return-note" class="return-note" role="status" aria-live="polite"></p></div>
             <section id="removal-review" class="task-panel" hidden aria-labelledby="removal-heading">
           <div class="card-heading"><h2 id="removal-heading">Removal target and current listings</h2><button id="refresh-removal-status" class="secondary utility" type="button">Refresh listing status</button></div>
           <p id="removal-origin" class="long-value"></p><p id="removal-decision"></p>
@@ -212,64 +231,54 @@ details { margin: .6rem 0; }
           <p id="removal-note" class="status" role="status" aria-live="polite"></p>
           <details><summary>Topic ownership at this read</summary><pre id="removal-topics"></pre><p class="hint">Current absence does not prove this removal deleted a topic. Other approvals can also change what is listed.</p></details>
         </section>
-<section class="current-duty" aria-labelledby="next-heading"><h2 id="next-heading">What you can do now</h2><div class="duty-layout"><div><p id="next-step">Open a case to see its current duty.</p><a id="operator-route" href="#operator-section" data-view-link="operator" hidden>Operator action is needed to finish this review</a><a id="unlock-saved-vote" href="#vote-storage" hidden>Unlock saved vote</a></div><div class="duty-actions"><section id="challenge-section" class="optional-panel"><h3>Challenge this outcome</h3><p>A challenge records a public opposing vote. It creates a settlement duty and can add frozen time.</p><p id="challenge-limit">Bound challenges are unavailable for this deployment.</p><button id="challenge" type="button" disabled aria-describedby="cta-help-challenge">Challenge outcome</button><p id="cta-help-challenge" class="cta-help" hidden></p><p id="challenge-note" class="status"></p></section><div id="prepare-controls"><p class="hint">Choose your decision, save its recovery file, then submit it in your wallet.</p><div class="choice-actions"><button id="draft-approve" type="button">Approve this listing</button><button id="draft-reject" type="button">Reject this listing</button></div></div><div id="commit-controls" class="vote-stage"><h3>Submit your saved decision</h3><p id="commit-duty">You’ll need to return and reveal this vote. Missing the reveal can freeze your stake.</p><p><a href="#vote-storage" data-view-link="recovery">Save and verify exact vote recovery</a></p><div id="commit-backup-slot"></div><button id="commit-vote" type="button" aria-describedby="cta-help-commit-vote">Submit vote</button><p id="cta-help-commit-vote" class="cta-help" data-cta-help="commit-vote" hidden></p></div><div id="reveal-controls" class="vote-stage"><h3>Reveal the saved vote</h3><p id="reveal-result" class="status">Readiness has not been checked.</p><div class="actions"><button id="reveal-vote" type="button" aria-describedby="cta-help-reveal-vote">Reveal vote</button><p id="cta-help-reveal-vote" class="cta-help" data-cta-help="reveal-vote" hidden></p></div><details><summary>Reveal checks and source evidence</summary><button id="check-reveal" class="secondary utility" type="button">Check readiness without sending</button><p id="reveal-status" class="status">A readiness check requests no transaction. Revealing always repeats the full guard.</p></details></div><section id="settlement-controls" class="follow-up-panel" aria-labelledby="settlement-heading"><h2 id="settlement-heading">Settle your vote</h2><p id="settlement-summary" class="status"></p><div class="actions"><button id="claim" type="button" aria-describedby="cta-help-claim">Claim / settle vote</button><p id="cta-help-claim" class="cta-help" data-cta-help="claim" hidden></p></div></section></div></div><div id="participation-links" hidden><a id="participation-stake" href="#stake-section" data-view-link="stake" hidden>Check Stake</a><a id="participation-browse" href="#browse-section" data-view-link="browse" hidden>Browse other cases</a></div></section>
-    <div class="case-layout">
-      <div class="evidence-column">
-
-        <details id="review-documents" class="task-panel" open><summary>Content and review documents</summary><button id="load-review" type="button">Read the case materials</button><p id="review-note" class="status"></p><p id="metadata-summary" class="card-summary">No review metadata loaded.</p><details><summary>Metadata fields and references</summary><pre id="metadata">No metadata loaded.</pre></details><p><a id="content-link" class="content-link" target="_blank" rel="noopener noreferrer">Open content separately</a></p><details><summary>Read the pinned guidelines</summary><pre id="guidelines">Not loaded.</pre></details><div id="review-acknowledgements"><label class="check"><input type="checkbox" id="guidelines-read">I have read the verified guidelines.</label><label class="check"><input type="checkbox" id="content-read">I have reviewed the submitted content.</label></div></details>
-        <details class="evidence-details"><summary>Case evidence and timing details</summary><p id="case-context" class="hint"></p><pre id="selection-details"></pre><pre id="case-facts">No selected case.</pre><p id="phase-timing" class="status"></p></details>
-      </div>
-      <section id="saved-vote-section" class="task-panel" aria-labelledby="choice-heading">
-        <h2 id="choice-heading" tabindex="-1">Your choice and vote</h2><p id="saved-vote">Unlock storage and select a case.</p><p id="vote-note" class="status"></p>
+<div id="review-first-slot"><details id="review-documents" class="task-panel" open><summary>Content and review documents</summary><button id="load-review" type="button">Read the case materials</button><p id="review-note" class="status"></p><p id="metadata-summary" class="card-summary">No review metadata loaded.</p><p id="metadata" class="review-metadata">No description loaded.</p><p><a id="content-link" class="content-link" target="_blank" rel="noopener noreferrer">Open submitted content in Weeb-3</a></p><details><summary>Read the pinned guidelines</summary><pre id="guidelines">Not loaded.</pre></details><div id="review-acknowledgements"><label class="check"><input type="checkbox" id="guidelines-read">I have read the verified guidelines.</label><label class="check"><input type="checkbox" id="content-read">I have reviewed the submitted content.</label></div></details></div>
+<section class="current-duty" aria-labelledby="next-heading"><h2 id="next-heading">Your next step</h2><button id="case-continue" type="button" data-primary="true" hidden>Continue</button><div class="duty-layout"><div><p id="next-step">Open a case to see its current duty.</p><p id="case-timing" class="status"></p><p id="reveal-result" class="status">Reveal checks current chain evidence before sending.</p><a id="operator-route" href="#operator-section" data-operator-link="true" hidden>Completion still needs a transaction · View optional help</a><div id="reveal-hold" class="callout info" hidden><p id="reveal-hold-text" role="status" aria-live="polite"></p><button id="retry-reveal-status" type="button" class="secondary">Check reveal availability</button></div><a id="unlock-saved-vote" href="#vote-storage" hidden>Unlock saved vote</a><div id="case-support" class="task-support"></div></div><div class="duty-actions"><div id="prepare-controls"><h3 id="decision-heading" tabindex="-1">Choose your decision</h3><p class="hint">Choose your decision, save its recovery file, then submit it in your wallet.</p><div class="choice-actions"><button id="draft-approve" type="button">Approve this listing</button><button id="draft-reject" type="button">Reject this listing</button></div></div><section id="saved-vote-section" class="task-panel" aria-labelledby="choice-heading">
+        <h3 id="choice-heading" tabindex="-1">Your saved decision</h3><p id="saved-vote">Unlock storage and select a case.</p><p id="vote-note" class="status"></p>
 
         <button id="change-choice" class="secondary" type="button" hidden>Change choice</button>
         <fieldset id="change-editor" hidden><legend>Change your private choice</legend><label class="check"><input id="change-approve" type="radio" name="changed-choice" value="1"><span id="change-approve-label"></span></label><label class="check"><input id="change-reject" type="radio" name="changed-choice" value="2"><span id="change-reject-label"></span></label><div class="actions"><button id="save-change" type="button">Save change</button><button id="cancel-change" class="secondary" type="button">Cancel</button></div></fieldset>
 
 
-        <p class="support-link"><a href="#vote-storage" data-view-link="recovery">Unlock or restore this vote</a></p>
+
       </section>
-    </div>
+<div id="case-confirmation-slot"></div><div id="commit-controls" class="vote-stage"><h3>Back up and submit your decision</h3><p id="commit-duty">You’ll need to return and reveal this vote. Missing the reveal can freeze your stake.</p><div id="commit-backup-slot"></div><button id="commit-vote" type="button" aria-describedby="cta-help-commit-vote">Submit vote</button><p id="cta-help-commit-vote" class="cta-help" data-cta-help="commit-vote" hidden></p></div><section id="commit-status" class="callout info" hidden aria-label="Vote submission"><p id="commit-status-text" role="status" aria-live="polite"></p><button id="commit-status-check" class="secondary" type="button">Check vote submission</button><details><summary>Vote submission details</summary><p id="commit-status-identity" class="long-value"></p><p id="commit-status-hash" class="long-value"></p></details></section><div id="reveal-controls" class="vote-stage"><h3>Reveal the saved vote</h3><div class="actions"><button id="reveal-vote" type="button" aria-describedby="cta-help-reveal-vote">Reveal vote</button><p id="cta-help-reveal-vote" class="cta-help" data-cta-help="reveal-vote" hidden></p></div></div><section id="settlement-controls" class="follow-up-panel" aria-labelledby="settlement-heading"><h2 id="settlement-heading">Settle your vote</h2><p id="settlement-summary" class="status"></p><p id="settlement-note" class="status" role="status" aria-live="polite"></p><section id="settlement-status" class="callout info" hidden aria-label="Settlement transaction"><p id="settlement-status-text" role="status" aria-live="polite"></p><button id="settlement-status-check" type="button" class="secondary">Check settlement</button><details><summary>Settlement transaction details</summary><p id="settlement-status-identity" class="long-value"></p><p id="settlement-status-hash" class="long-value"></p></details></section><div class="actions"><button id="claim" type="button" aria-describedby="cta-help-claim">Claim / settle vote</button><p id="cta-help-claim" class="cta-help" data-cta-help="claim" hidden></p></div></section></div></div><div id="participation-links" hidden><a id="participation-stake" href="#stake-section" data-support-link="stake" hidden>Check Stake</a><a id="participation-browse" href="#home-discovery" data-view-link="home" hidden>Browse other cases</a></div></section><div id="review-reference-slot"></div><details id="challenge-section" class="optional-panel"><summary>Optional: challenge this outcome</summary><p>A challenge records a public opposing vote. It creates a settlement duty and can add frozen time. A network fee applies.</p><p id="challenge-timing" class="hint"></p><p id="challenge-limit">Bound challenges are unavailable for this deployment.</p><button id="challenge" type="button" disabled aria-describedby="cta-help-challenge">Challenge outcome</button><p id="cta-help-challenge" class="cta-help" hidden></p><p id="challenge-note" class="status"></p></details>
+
 
 
 
   </div>
+<details id="operator-section" hidden><summary id="operator-heading">Optional: help complete this case</summary><p id="notice-operator" class="notice" role="status"></p><p>These permissionless transactions finish protocol work; they are not additional votes or personal vote settlement. The caller pays a network fee and must approve each transaction. This app does not run an automatic caller. A case can remain waiting until someone sends the required transaction, and outcome draws have a limited recovery window.</p><div id="draw-guidance" hidden><p id="draw-phase-note" class="status" role="status" aria-live="polite"></p><a id="draw-progress-link" href="#progress-heading" hidden>Go to Draw outcome</a></div><section id="progress-controls" class="follow-up-panel" aria-labelledby="progress-heading"><div class="heading-line"><h2 id="progress-heading" tabindex="-1">Advance the case</h2><button id="refresh-action-time" class="secondary utility" type="button">Refresh case evidence</button></div><p class="hint">Anyone can advance this case. This is separate from your vote obligation.</p><p id="actions-note" class="status"></p><div class="actions"><button id="close-a" type="button" aria-describedby="cta-help-close-a">Close first committee</button><p id="cta-help-close-a" class="cta-help" hidden></p><button id="close-b" type="button" aria-describedby="cta-help-close-b">Close second committee</button><p id="cta-help-close-b" class="cta-help" hidden></p><button id="close-reveal" type="button" aria-describedby="cta-help-close-reveal">Close reveal and advance case</button><p id="cta-help-close-reveal" class="cta-help" hidden></p><button id="draw" type="button" aria-describedby="cta-help-draw">Draw outcome</button><p id="cta-help-draw" class="cta-help" hidden></p><button id="cache-outcome" class="secondary" type="button">Save original draw hash</button><button id="expire-outcome" type="button" aria-describedby="cta-help-expire-outcome">Complete expired draw</button><p id="cta-help-expire-outcome" class="cta-help" hidden></p><button id="finalize" type="button" aria-describedby="cta-help-finalize">Finalize outcome</button><p id="cta-help-finalize" class="cta-help" hidden></p></div><p id="operator-refund-summary" class="status"></p><button id="refund" class="secondary" type="button" aria-describedby="cta-help-refund">Withdraw submission refund</button><p id="cta-help-refund" class="cta-help" data-cta-help="refund" hidden></p></section></details>
 </section>
+<dialog id="maintenance-dialog" aria-label="Account task"><button id="dismiss-maintenance" type="button" class="utility" aria-label="Close account task">Close</button><div id="maintenance-body"></div></dialog>
+<div id="support-store" hidden><section id="source-section" data-support-panel="source" hidden aria-labelledby="source-heading">
+  <h2 id="source-heading" tabindex="-1">Connect your wallet</h2><p id="notice-source" class="notice" role="status" aria-live="polite"></p>
+  <section class="task-panel"><p id="wallet" class="status">Not connected.</p><label for="wallet-picker">Wallet</label><select id="wallet-picker"><option value="">Choose a wallet</option></select><button id="connect" type="button" data-primary="true">Connect wallet</button><p class="hint">Requests account access only. No signature, transaction or automatic network switch.</p><p id="wallet-guidance" class="status" role="status" aria-live="polite"></p><div id="wallet-recovery-route" hidden><a href="#vote-storage" data-support-link="recovery">Open vote recovery</a><p class="hint">Keep your recovery files and existing site data.</p></div></section>
 
-<section id="operator-section" data-view="operator" hidden aria-labelledby="operator-heading"><h1 id="operator-heading" tabindex="-1">Advanced case operations</h1><p id="notice-operator" class="notice" role="status"></p><p>These permissionless transactions finish protocol work; they are not additional votes. This app does not run an automatic caller. A case can remain waiting until someone sends the required transaction, and outcome draws have a limited recovery window.</p><a href="#case-review" data-view-link="case">Return to the selected case</a><div id="draw-guidance" hidden><p id="draw-phase-note" class="status" role="status" aria-live="polite"></p><a id="draw-progress-link" href="#progress-heading" hidden>Go to Draw outcome</a></div><section id="progress-controls" class="follow-up-panel" aria-labelledby="progress-heading"><div class="heading-line"><h2 id="progress-heading" tabindex="-1">Advance the case</h2><button id="refresh-action-time" class="secondary utility" type="button">Refresh case evidence</button></div><p class="hint">Anyone can advance this case. This is separate from your vote obligation.</p><p id="actions-note" class="status"></p><div class="actions"><button id="close-a" type="button" aria-describedby="cta-help-close-a">Close first committee</button><p id="cta-help-close-a" class="cta-help" hidden></p><button id="close-b" type="button" aria-describedby="cta-help-close-b">Close second committee</button><p id="cta-help-close-b" class="cta-help" hidden></p><button id="close-reveal" type="button" aria-describedby="cta-help-close-reveal">Close reveal and advance case</button><p id="cta-help-close-reveal" class="cta-help" hidden></p><button id="draw" type="button" aria-describedby="cta-help-draw">Draw outcome</button><p id="cta-help-draw" class="cta-help" hidden></p><button id="cache-outcome" class="secondary" type="button">Save original draw hash</button><button id="expire-outcome" type="button" aria-describedby="cta-help-expire-outcome">Complete expired draw</button><p id="cta-help-expire-outcome" class="cta-help" hidden></p><button id="finalize" type="button" aria-describedby="cta-help-finalize">Finalize outcome</button><p id="cta-help-finalize" class="cta-help" hidden></p></div><p id="operator-refund-summary" class="status"></p><button id="refund" class="secondary" type="button" aria-describedby="cta-help-refund">Withdraw submission refund</button><p id="cta-help-refund" class="cta-help" data-cta-help="refund" hidden></p><details><summary>Action availability at the last read</summary><pre id="action-status">Read a case first.</pre></details></section></section>
-<section id="vote-storage" data-view="recovery" hidden aria-labelledby="recovery-heading">
-  <div class="heading-line"><h1 id="recovery-heading" tabindex="-1">Private vote recovery</h1><a href="#case-review" data-view-link="case">Return to selected case</a></div><p id="notice-recovery" class="notice" role="status" aria-live="polite"></p>
-  <p>Keep the encrypted recovery file and its password until settlement. Reconnecting your wallet does not unlock private storage.</p><p id="vault-note" class="status"></p>
+
+</section>
+<section id="stake-section" data-support-panel="stake" hidden aria-labelledby="stake-heading">
+  <div class="heading-line"><h2 id="stake-heading" tabindex="-1">Stake and eligibility</h2></div><p id="notice-stake" class="notice" role="status" aria-live="polite"></p>
+  <p class="hint">Your stake is reusable. Activating it does not guarantee eligibility for this case; its participation rules still apply. Existing vote duties remain accessible from Home.</p><button id="refresh-stake" type="button" class="utility">Refresh stake and balance</button><p id="stake-note" class="status"></p><p id="stake-purpose" class="hint" hidden></p>
+<pre id="stake-status">Refresh stake information.</pre><div id="stake-actions" class="actions"><button id="approve-stake" type="button" aria-describedby="cta-help-approve-stake">Approve exact stake amount</button><p id="cta-help-approve-stake" class="cta-help" data-cta-help="approve-stake" hidden></p><button id="stake" type="button" aria-describedby="cta-help-stake">Stake</button><p id="cta-help-stake" class="cta-help" data-cta-help="stake" hidden></p><button id="withdraw-stake" class="secondary" type="button" aria-describedby="cta-help-withdraw-stake">Withdraw stake</button><p id="cta-help-withdraw-stake" class="cta-help" data-cta-help="withdraw-stake" hidden></p></div>
+</section>
+<section id="vote-storage" data-support-panel="recovery" hidden aria-labelledby="recovery-heading">
+  <div class="heading-line"><h2 id="recovery-heading" tabindex="-1">Private vote recovery</h2></div><p id="notice-recovery" class="notice" role="status" aria-live="polite"></p>
+  <p id="vault-duty">Keep the encrypted recovery file and its password until settlement. Reconnecting your wallet does not unlock private storage. </p><p id="vault-note" class="status"></p>
   <div class="recovery-layout">
-    <section class="task-panel"><h2>Unlock this browser</h2><label for="vault-password">Local vault password</label><input id="vault-password" type="password" autocomplete="off"><div class="actions"><button id="unlock-vault" type="button">Unlock or create encrypted storage</button><button id="lock-vault" class="secondary" type="button">Lock private storage</button></div><pre id="vault-status">Locked.</pre></section>
-    <div id="backup-home"><section id="backup-controls" class="task-panel"><h2>Save and check recovery</h2><p class="hint">Export after saving a choice. Select the saved file and verify that it covers this exact vote before committing.</p><button id="export-vault" type="button">Export encrypted recovery</button><label for="backup-file">Saved encrypted recovery file</label><input id="backup-file" type="file" accept=".json,application/json"><label for="backup-password">Recovery file password</label><input id="backup-password" type="password" autocomplete="off" aria-describedby="backup-password-help"><p id="backup-password-help" class="hint">Leave empty to use the unlocked key.</p><div class="actions"><button id="verify-backup" type="button">Verify saved recovery file</button><button id="import-backup" class="secondary" type="button">Import recovery</button></div></section></div>
+    <section id="vault-unlock-step" class="task-panel"><h3>Unlock this browser</h3><label for="vault-password">Password for private votes</label><input id="vault-password" type="password" autocomplete="off"><div class="actions"><button id="unlock-vault" type="button">Unlock or create encrypted storage</button></div><pre id="vault-status">Locked.</pre><button id="use-backup-file" type="button" class="utility">Use a recovery file instead</button></section>
+    <div id="recovery-file-step"><div id="backup-home"><section id="backup-controls" class="task-panel"><h2 id="backup-heading">Vote backups</h2><p id="backup-instruction" class="hint"></p><button id="export-vault" type="button">Save encrypted backup</button><label for="backup-file">Saved encrypted recovery file</label><input id="backup-file" type="file" accept=".json,application/json" aria-describedby="backup-instruction backup-note"><p id="backup-note" class="status" role="status" aria-live="polite"></p><label for="backup-password">Recovery file password</label><input id="backup-password" type="password" autocomplete="off" aria-describedby="backup-password-help"><p id="backup-password-help" class="hint">Leave empty to use the unlocked key.</p><div class="actions"><button id="verify-backup" type="button">Verify saved recovery file</button><button id="import-backup" class="secondary" type="button">Restore backup</button></div></section></div></div>
   </div>
-  <details><summary>Restore without losing an existing vault</summary><p>If you know the local vault password, unlock it before importing; matching recovery records will be merged. If that password is unavailable, keep this browser's site data. Use a separate browser profile with fresh storage for this same application, load the same deployment profile, connect the same account and import the recovery file using its password. This restores only votes included in that file. Do not clear the existing vault.</p></details>
+  <details><summary>Restore without losing an existing vault</summary><p>If you know the local vault password, unlock it before importing; matching recovery records will be merged. If that password is unavailable, keep this browser's site data. Use a separate browser profile with fresh storage for this same application, choose the same official case version under Account, connect the same account and import the recovery file using its password. This restores only votes included in that file. Do not clear the existing vault.</p></details>
 </section>
-
-<section id="stake-section" data-view="stake" hidden aria-labelledby="stake-heading">
-  <div class="heading-line"><h1 id="stake-heading" tabindex="-1">Stake and eligibility</h1><a href="#my-work-section" data-view-link="work">Return to my work</a></div><p id="notice-stake" class="notice" role="status" aria-live="polite"></p>
-  <p class="hint">Check your stake before joining new moderation work. Existing vote duties remain accessible from My work.</p><button id="refresh-stake" type="button" class="utility">Refresh stake and balance</button><p id="stake-note" class="status"></p><p id="stake-purpose" class="hint" hidden></p>
-<pre id="stake-status">Refresh stake information.</pre><div class="actions"><button id="approve-stake" type="button" aria-describedby="cta-help-approve-stake">Approve exact stake amount</button><p id="cta-help-approve-stake" class="cta-help" data-cta-help="approve-stake" hidden></p><button id="stake" type="button" aria-describedby="cta-help-stake">Stake</button><p id="cta-help-stake" class="cta-help" data-cta-help="stake" hidden></p><button id="withdraw-stake" class="secondary" type="button" aria-describedby="cta-help-withdraw-stake">Withdraw stake</button><p id="cta-help-withdraw-stake" class="cta-help" data-cta-help="withdraw-stake" hidden></p></div>
-</section>
-
-<section id="source-section" data-view="source" hidden aria-labelledby="source-heading">
-  <h1 id="source-heading" tabindex="-1">Source and wallet</h1><p id="notice-source" class="notice" role="status" aria-live="polite"></p>
-  <div class="source-layout">
-    <section class="task-panel"><h2>1. Choose your community</h2><p id="profile-source-note" class="hint">Choose the moderator setup file supplied by your community. Review its identity before using it.</p><label for="profile">Moderator setup file</label><input id="profile" type="file" accept=".json,application/json" aria-describedby="profile-source-note"><pre id="profile-review">No candidate profile selected.</pre><p id="profile-purpose" class="status" hidden></p>
-<div id="version-settings" class="version-settings" hidden><label>Case contract <select id="profile-version"></select></label><p id="version-status" class="hint"></p></div>
-<button id="use-profile" type="button">Use reviewed profile</button><details><summary>Active deployment settings</summary><p id="configuration" class="status">No profile loaded.</p></details></section>
-    <section class="task-panel"><h2>2. Connect your wallet</h2><p id="wallet" class="status">Not connected.</p><label for="wallet-picker">Wallet</label><select id="wallet-picker"><option value="">Choose a wallet</option></select><button id="connect" type="button">Connect wallet</button><p class="hint">Requests account access only. No signature, transaction or automatic network switch.</p><p id="wallet-guidance" class="status" role="status" aria-live="polite"></p><div id="wallet-recovery-route" hidden><a href="#vote-storage" data-view-link="recovery">Open vote recovery</a><p class="hint">Keep your recovery files and existing site data.</p></div></section>
-  </div>
-  <section class="verification-panel"><h2>Verify the deployment</h2><button id="refresh" type="button">Verify deployment</button><p id="verification" class="status">Not checked.</p><details><summary>What this verification establishes</summary><p>The selected RPC supplies this evidence. Runtime pins and canonical-block checks verify deployment identity and consistency; they do not independently verify blockchain consensus.</p></details></section><p><a href="#my-work-section" data-view-link="work">Continue to my work</a></p>
-</section>
-
-<section id="records-section" data-view="records" hidden aria-labelledby="records-heading">
-  <div class="heading-line"><h1 id="records-heading" tabindex="-1">Transactions</h1><a id="receipt-return-stake" href="#stake-section" data-view-link="stake" hidden>Return to Stake</a></div><p id="notice-records" class="notice" role="status" aria-live="polite"></p><p id="transaction-note" class="status"></p><details><summary>Saved transaction details</summary><pre id="transaction">Check a saved request or paste a transaction hash from your wallet.</pre></details>
-<details id="moderator-followup" class="receipt-drawer"><summary>Transaction follow-up &amp; receipt checks</summary>  <label for="receipt-hash">Transaction hash to check</label><input id="receipt-hash" spellcheck="false" autocomplete="off" aria-describedby="receipt-help"><p id="receipt-help" class="hint">Use the matching deployment profile. Check the receipt before retrying a send.</p><button id="receipt" type="button">Refresh transaction receipt</button></details><details><summary>Saved public transaction history</summary><p class="hint">Saved actions and hashes for this account and deployment.</p><pre id="public-history">Connect to load public history.</pre></details>
-</section>
-<footer>Swarm Review · Public transactions require an explicit action and wallet confirmation.</footer>
+<section id="records-section" data-support-panel="records" hidden aria-labelledby="records-heading">
+  <div class="heading-line"><h2 id="records-heading" tabindex="-1">Transactions</h2><a id="receipt-return-stake" href="#stake-section" data-support-link="stake" hidden>Return to Stake</a></div><p id="notice-records" class="notice" role="status" aria-live="polite"></p><p id="transaction-note" class="status"></p><details><summary>Saved transaction details</summary><pre id="transaction">Check a saved request or paste a transaction hash from your wallet.</pre></details>
+<details id="moderator-followup" class="receipt-drawer"><summary>Transaction follow-up &amp; receipt checks</summary>  <label for="receipt-hash">Transaction hash to check</label><input id="receipt-hash" spellcheck="false" autocomplete="off" aria-describedby="receipt-help"><p id="receipt-help" class="hint">Use the matching official case version. Check the receipt before retrying a send.</p><button id="receipt" type="button">Refresh transaction receipt</button></details><details><summary>Saved public transaction history</summary><p class="hint">Saved actions and hashes for this account and deployment.</p><pre id="public-history">Connect to load public history.</pre></details>
+</section><section id="action-review" class="action-review" hidden tabindex="-1" aria-labelledby="action-review-heading"><h2 id="action-review-heading">Review this action</h2><p id="action-review-text" class="action-review-copy"></p><div class="actions"><button id="confirm-action" type="button" data-primary="true">Continue with this action</button><button id="cancel-action" class="secondary" type="button">Cancel this action</button></div></section><button id="close-task-support" type="button" class="secondary">Return to task</button></div>
+<footer>Swarm Review · Your wallet always asks before a transaction is sent.</footer>
 </main>
   <script id="app-bootstrap" type="module">// Bootstrap only. The existing Rust application owns all participant workflows.
+import { readSwarm } from './swarm/read.js';
+Object.defineProperty(globalThis, 'swarmReadBytes', { value: readSwarm });
 const page = document.documentElement;
 page.dataset.bootState = 'loading';
 performance.mark('swarm-bootstrap-start');
@@ -286,6 +295,10 @@ try {
   const decoded = response.body.pipeThrough(new DecompressionStream('gzip'));
   const wasm = new Response(decoded, { headers: { 'Content-Type': 'application/wasm' } });
   await bindings.default({ module_or_path: wasm });
+  if ('moderator' === 'publisher') {
+    const { install } = await import('./storage.js');
+    await install(bindings);
+  }
   const main = document.querySelector('main');
   main.removeAttribute('inert');
   main.removeAttribute('aria-busy');
@@ -296,8 +309,11 @@ try {
 } catch (error) {
   page.dataset.bootState = 'error';
   const boot = document.getElementById('boot');
-  if (boot) boot.textContent = 'Swarm Review could not start. Reload to try again.';
-  if (retry) retry.hidden = false;
+  const unsafeContext = String(error?.message ?? error) === 'UNSAFE_APPLICATION_CONTEXT';
+  if (boot) boot.textContent = unsafeContext
+    ? 'Swarm Review requires a secure browser context with a non-opaque origin. Keep your recovery files and existing browser data.'
+    : 'Swarm Review could not start. Reload to try again.';
+  if (retry) retry.hidden = unsafeContext;
   console.error('Application startup failed', error);
 }
 </script>

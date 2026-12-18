@@ -21,19 +21,6 @@ pub(crate) struct Broadcast {
     pub hash: String,
     pub warning: Option<&'static str>,
 }
-/// Read-only observation for presentation. Sending never consumes this report.
-pub(crate) struct RevealReport {
-    pub ready: bool,
-    pub reason: &'static str,
-    pub remaining_seconds: Option<i128>,
-    pub checked_wall_ms: u64,
-    pub elapsed_ms: u64,
-    pub finalized: SourceBlock,
-    pub latest: SourceBlock,
-    pub deadline: u64,
-    pub budget: u64,
-    pub clock_error: u64,
-}
 impl Session {
     pub fn current(&self) -> Result<()> {
         if (self.active)() {
@@ -238,17 +225,15 @@ impl Session {
         self.current()?;
         Ok(latest)
     }
-    /// Advisory read only. Sending a reveal still repeats the full guard.
-    pub async fn check_reveal(&self, id: Uint256) -> Result<RevealReport> {
-        // Collect display evidence separately: the disclosure guard above stays unchanged.
+    /// Read-only presentation check using the public commitment. It does not
+    /// load a secret, reserve a request, or replace either send-time guard.
+    pub async fn reveal_status(&self, id: Uint256) -> Result<(CaseEvidence, Option<&'static str>)> {
         let clock = web_sys::window()
             .ok_or("CLOCK_INVALID")?
             .performance()
             .ok_or("CLOCK_INVALID")?;
         let start = clock.now();
         let (finalized, latest) = self.read_reveal_pair(id).await?;
-        let record = self.saved_for(&latest)?;
-        self.stored(&record, false)?;
         let end = clock.now();
         let wall = Date::now();
         if !start.is_finite()
@@ -261,37 +246,30 @@ impl Session {
         {
             return Err("CLOCK_INVALID");
         }
-        let input = GuardInput {
-            case_id: id,
-            voter: &self.voter,
-            commitment: &record.commitment,
-            expected_round: record.round,
-        };
-        let wall_ms = wall.floor() as u64;
-        let elapsed_ms = (end - start).ceil() as u64;
         let decision = check_reveal(
             &finalized.snapshot,
             &latest.snapshot,
-            &input,
+            &GuardInput {
+                case_id: id,
+                voter: &self.voter,
+                commitment: &latest.snapshot.vote.commitment,
+                expected_round: latest.snapshot.vote.round,
+            },
             &self.profile.timing,
-            wall_ms,
-            elapsed_ms,
+            wall.floor() as u64,
+            (end - start).ceil() as u64,
         );
         self.current()?;
-        Ok(RevealReport {
-            ready: decision.ready,
-            reason: decision.reason,
-            remaining_seconds: decision.remaining_seconds,
-            checked_wall_ms: wall_ms,
-            elapsed_ms,
-            finalized: finalized.snapshot.source,
-            latest: latest.snapshot.source,
-            deadline: latest.snapshot.case.phase_deadline,
-            budget: self.profile.timing.inclusion_budget_seconds,
-            clock_error: self.profile.timing.clock_error_seconds,
-        })
+        Ok((
+            latest,
+            if decision.ready {
+                None
+            } else {
+                Some(decision.reason)
+            },
+        ))
     }
-    pub async fn commit(&self, v: &VoteRecord) -> Result<Broadcast> {
+    pub async fn commit(&self, v: &VoteRecord, waiting_for_wallet: impl Fn()) -> Result<Broadcast> {
         self.stored(v, true)?;
         // Consume before any attempt. Rejection or absent chain state cannot restore it.
         self.vault.seal_choice(v);
@@ -322,11 +300,19 @@ impl Session {
         .map_err(|e| e.0)?;
         wallet::check(self.profile.deployment.chain_id, &self.voter).await?;
         self.stored(v, true)?;
-        self.broadcast(
+        let request = self.reserve(
             &self.profile.deployment.moderation.address,
             &data,
             "commit",
             Some(id),
+        )?;
+        waiting_for_wallet();
+        self.broadcast_reserved(
+            &self.profile.deployment.moderation.address,
+            &data,
+            "commit",
+            Some(id),
+            request,
         )
         .await
     }
@@ -393,6 +379,7 @@ impl Session {
         action: Action,
         round: u8,
         outcome: u8,
+        waiting_for_wallet: impl Fn(),
     ) -> Result<Broadcast> {
         if [Action::Commit, Action::Reveal].contains(&action) {
             return Err("EXPLICIT_VOTE_FLOW_REQUIRED");
@@ -429,6 +416,24 @@ impl Session {
         .map_err(|e| e.0)?;
         wallet::check(self.profile.deployment.chain_id, &self.voter).await?;
         self.current()?;
+        if action == Action::Claim {
+            let request = self.reserve(
+                &self.profile.deployment.moderation.address,
+                &data,
+                action.signature(),
+                Some(id),
+            )?;
+            waiting_for_wallet();
+            return self
+                .broadcast_reserved(
+                    &self.profile.deployment.moderation.address,
+                    &data,
+                    action.signature(),
+                    Some(id),
+                    request,
+                )
+                .await;
+        }
         self.broadcast(
             &self.profile.deployment.moderation.address,
             &data,
@@ -535,11 +540,14 @@ impl Session {
         let saved = save_public_transaction(item);
         // Both hash records are durable before any optional RPC observation.
         // This runs after wallet disclosure, never between the reveal guard and send.
-        let observed = if journal_saved.is_ok() {
-            crate::moderator::requests::observe(&self.profile, &hash).await
-        } else {
-            Ok(())
-        };
+        // Commit follow-up verifies the observed nonce with its exact saved
+        // request. Do not delay displaying a returned hash on this optional read.
+        let observed =
+            if journal_saved.is_ok() && !matches!(action, "commit" | "claim(uint256,address)") {
+                crate::moderator::requests::observe(&self.profile, &hash).await
+            } else {
+                Ok(())
+            };
         let warning = if !(self.active)() {
             Some("CONTEXT_CHANGED_AFTER_SEND")
         } else if journal_saved.is_err() || saved.is_err() || observed.is_err() {
@@ -690,6 +698,51 @@ pub(crate) async fn receipt(profile: &ModeratorProfile, hash: &str) -> Result<Re
         status,
         journal_message,
     })
+}
+
+/// Read-only chain checks for one exact durable vote request. Journal resolution
+/// retains the existing canonical/finality rules and the caller's context guard.
+pub(crate) async fn submission_receipt(
+    profile: &ModeratorProfile,
+    request: &crate::moderator::requests::Request,
+    current: &dyn Fn() -> bool,
+) -> Result<&'static str> {
+    let claim = request.action == "claim(uint256,address)";
+    if !current() {
+        return Err("CONTEXT_CHANGED");
+    }
+    let hash = request
+        .hash
+        .as_deref()
+        .ok_or("REQUEST_ORIGINAL_UNAVAILABLE")?;
+    check_receipt_chain(
+        profile.deployment.chain_id,
+        &rpc(profile, "eth_chainId", json!([])).await?,
+    )?;
+    let raw = rpc(profile, "eth_getTransactionReceipt", json!([hash])).await?;
+    if raw.is_null() {
+        check_receipt_chain(
+            profile.deployment.chain_id,
+            &rpc(profile, "eth_chainId", json!([])).await?,
+        )?;
+        if !current() {
+            return Err("CONTEXT_CHANGED");
+        }
+        return Ok(if claim {
+            "Settlement sent. No receipt is available yet. Another send stays blocked while this request is unresolved."
+        } else {
+            "Vote sent. No receipt is available yet. Another submission stays blocked while this request is unresolved."
+        });
+    }
+    match crate::moderator::requests::reconcile_submission(profile, request, &raw, current).await {
+        Ok(_) if claim && raw["status"] == "0x1" => Ok("Settlement transaction confirmed and final. The case's vote state shows whether its obligation is settled; no amount is inferred from the receipt status alone."),
+        Ok(_) if claim => Ok("Settlement transaction reverted and is final. It did not settle the vote. Refresh case evidence before another attempt."),
+        Ok(_) if raw["status"] == "0x1" => Ok("This vote submission transaction is confirmed and final. The case shows whether your vote is recorded and when to reveal."),
+        Ok(_) => Ok("Vote transaction reverted and is final. No vote was recorded by this transaction. Refresh case evidence before trying again."),
+        Err("REQUEST_WAIT_FINALITY") if claim => Ok("Settlement transaction mined, but not final. Waiting for finality; another send stays blocked."),
+        Err("REQUEST_WAIT_FINALITY") => Ok("Vote transaction mined, but not final. Waiting for finality; another submission stays blocked."),
+        Err(e) => Err(e),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

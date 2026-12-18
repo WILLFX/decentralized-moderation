@@ -234,6 +234,9 @@ impl VoteVault {
     pub fn is_unlocked(&self) -> bool {
         self.0.borrow().key.is_some()
     }
+    pub fn has_saved_data(&self) -> BrowserResult<bool> {
+        read().map(|value| value.is_some())
+    }
     /// Capture before asynchronous file reading, which precedes a vault operation.
     /// An explicit lock invalidates that import/verification intent as well.
     pub fn generation(&self) -> u64 {
@@ -423,9 +426,19 @@ impl VoteVault {
         };
         decrypt(&e, &key).await
     }
-    pub async fn verify_backup(&self, text: &str, password: Option<&str>) -> BrowserResult<usize> {
+    pub async fn verify_backup(
+        &self,
+        text: &str,
+        password: Option<&str>,
+        expected: Option<&VoteRecord>,
+    ) -> BrowserResult<usize> {
         let op = self.begin(false)?;
         let backup = self.open_backup(text, password).await?;
+        // Check this file itself, not coverage retained from an earlier file.
+        // A mismatch does not import, replace or remove any saved decision.
+        if expected.is_some_and(|vote| !backup.all_votes().any(|v| v == vote)) {
+            return Err("BACKUP_VOTE_MISSING");
+        }
         let mut p = self.active()?.2;
         let matches = p
             .all_votes()

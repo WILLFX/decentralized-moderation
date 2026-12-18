@@ -117,6 +117,13 @@ pub(super) async fn upload(config: &Value, draft: &Draft) -> Result<()> {
     upload_bytes(config, &draft.bytes, &draft.meta_hash).await
 }
 pub(super) async fn upload_bytes(config: &Value, bytes: &[u8], reference: &str) -> Result<()> {
+    if config["browser"] == true {
+        let readback = super::storage::invoke("swarmUploadBytes", bytes, reference).await?;
+        if readback != bytes {
+            return Err("UPLOAD_CONTENT_MISMATCH");
+        }
+        return swarm_core::review::verify_reference(&readback, reference).map_err(|e| e.0);
+    }
     let endpoint = config["endpoint"]
         .as_str()
         .ok_or("UPLOAD_CONFIG_REQUIRED")?;
@@ -160,6 +167,13 @@ pub(super) async fn upload_bytes(config: &Value, bytes: &[u8], reference: &str) 
     verify_upload(config, bytes, reference).await
 }
 pub(super) async fn verify_upload(config: &Value, bytes: &[u8], reference: &str) -> Result<()> {
+    if config["browser"] == true {
+        let readback = super::storage::invoke("swarmVerifyUpload", bytes, reference).await?;
+        if readback != bytes {
+            return Err("UPLOAD_CONTENT_MISMATCH");
+        }
+        return swarm_core::review::verify_reference(&readback, reference).map_err(|e| e.0);
+    }
     let endpoint = config["endpoint"]
         .as_str()
         .ok_or("UPLOAD_CONFIG_REQUIRED")?;

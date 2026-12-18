@@ -1,4 +1,6 @@
 // Bootstrap only. The existing Rust application owns all participant workflows.
+import { readSwarm } from './swarm/read.js';
+Object.defineProperty(globalThis, 'swarmReadBytes', { value: readSwarm });
 const page = document.documentElement;
 page.dataset.bootState = 'loading';
 performance.mark('swarm-bootstrap-start');
@@ -15,6 +17,10 @@ try {
   const decoded = response.body.pipeThrough(new DecompressionStream('gzip'));
   const wasm = new Response(decoded, { headers: { 'Content-Type': 'application/wasm' } });
   await bindings.default({ module_or_path: wasm });
+  if ('__ROLE__' === 'publisher') {
+    const { install } = await import('./storage.js');
+    await install(bindings);
+  }
   const main = document.querySelector('main');
   main.removeAttribute('inert');
   main.removeAttribute('aria-busy');
@@ -25,7 +31,10 @@ try {
 } catch (error) {
   page.dataset.bootState = 'error';
   const boot = document.getElementById('boot');
-  if (boot) boot.textContent = '__TITLE__ could not start. Reload to try again.';
-  if (retry) retry.hidden = false;
+  const unsafeContext = String(error?.message ?? error) === 'UNSAFE_APPLICATION_CONTEXT';
+  if (boot) boot.textContent = unsafeContext
+    ? '__TITLE__ requires a secure browser context with a non-opaque origin. Keep your recovery files and existing browser data.'
+    : '__TITLE__ could not start. Reload to try again.';
+  if (retry) retry.hidden = unsafeContext;
   console.error('Application startup failed', error);
 }

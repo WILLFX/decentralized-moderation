@@ -10,14 +10,9 @@ pub(super) fn feedback(action: Action) -> &'static str {
         a if a.is_archive() => "archive-feedback",
         a if a.is_content() => "content-feedback",
         Action::OpenPublication => "publication-feedback",
-        Action::LoadProfile | Action::Connect | Action::FetchProfile | Action::UseProfile => {
-            "setup-feedback"
-        }
+        Action::Connect => "setup-feedback",
         Action::ReadFunds | Action::UseMinimum => "funds-feedback",
-        Action::PreviewDraft
-        | Action::LoadGuidelines
-        | Action::UploadMetadata
-        | Action::UseMimeType => "draft-feedback",
+        Action::PreviewDraft | Action::LoadGuidelines | Action::UseMimeType => "draft-feedback",
         Action::ReadCase | Action::ReadOwned | Action::Refund => "case-feedback",
         Action::CheckReceipt | Action::ReadHistory => "recovery-feedback",
         _ => "transaction-feedback",
@@ -25,6 +20,15 @@ pub(super) fn feedback(action: Action) -> &'static str {
 }
 // Capture the workspace before awaiting. A late result stays with its initiating task.
 pub(super) fn task_feedback(action: Action, view: journey::View) -> &'static str {
+    if action == Action::PreviewDraft {
+        return "prepare-feedback";
+    }
+    if action.is_authoring_file() {
+        return "authoring-note";
+    }
+    if action == Action::OpenPublication && view == journey::View::Review {
+        return "transaction-feedback";
+    }
     match view {
         journey::View::Removal => "removal-feedback",
         journey::View::Source if action == Action::ApplyBee => "bee-feedback",
@@ -134,13 +138,25 @@ pub(super) fn pending(a: &Rc<RefCell<App>>) {
     journey::render(a);
     let a = a.borrow();
     if let Some(p) = &a.journal.pending() {
-        if !history::resolved(&p.record) {
+        let reconciled = a
+            .profile
+            .as_ref()
+            .zip(a.account.as_ref())
+            .and_then(|(profile, who)| a.journal.load_current(profile, who).ok())
+            .is_some_and(|records| {
+                records.iter().any(|r| {
+                    recovery::identity(r) == recovery::identity(&p.record) && history::resolved(r)
+                })
+            });
+        if !history::resolved(&p.record) && history::recovery_hash(&p.record).is_none() {
             journey::open_receipts();
         }
         journey::hidden(
             "wallet-request",
-            !["requesting", "unknown", "unchecked"]
-                .contains(&p.record["state"].as_str().unwrap_or("")),
+            reconciled
+                || history::resolved(&p.record)
+                || (!p.context_changed && history::recovery_hash(&p.record).is_some())
+                || (a.journey.view == journey::View::Review && p.record["state"] == "requesting"),
         );
         text("wallet-intent", &summary(&p.record, p.display.as_ref()));
         text(

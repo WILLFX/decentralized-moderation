@@ -12,6 +12,7 @@ mod publications;
 mod recovery;
 mod removal;
 mod setup;
+mod storage;
 mod transfers;
 mod validation;
 use crate::browser::{
@@ -43,10 +44,7 @@ enum Action {
     HistoryNext,
     PublicationPrevious,
     PublicationNext,
-    LoadProfile,
     SelectVersion,
-    FetchProfile,
-    UseProfile,
     SelectContent,
     ApplyBee,
     UploadContent,
@@ -60,7 +58,6 @@ enum Action {
     CheckSubmissionReceipt,
     PreviewDraft,
     LoadGuidelines,
-    UploadMetadata,
     Approve,
     Submit,
     ReadCase,
@@ -118,9 +115,11 @@ impl Action {
     }
     fn working_message(self) -> &'static str {
         match self {
-            Self::Approve
-            | Self::Submit
-            | Self::Refund
+            Self::PreviewDraft => "Preparing your review… Your content reference is kept.",
+            Self::ReadFunds => "Checking fee, balance and allowance… No payment is being made.",
+            Self::Approve => "Checking reviewed publication details and the exact spending permission before opening your wallet…",
+            Self::Submit => "Checking the publication and fee before asking your wallet to submit…",
+            Self::Refund
             | Self::CheckReceipt
             | Self::ReadHistory
             | Self::OpenPublication => "Working… Check the saved request and wallet status below.",
@@ -134,7 +133,7 @@ impl Action {
             Self::UseMinimum => "The chosen fee now equals the current minimum. Review its readable amount and exact base units below.",
             Self::LoadGuidelines => "Pinned guidelines verified. Open the guidelines text and review it with the exact metadata before acknowledging.",
             Self::Connect => "Wallet account connected on the selected chain. Continue with the publisher prerequisites.",
-            _ => "Action finished. Read its result and the next step below.",
+            _ => "",
         }
     }
 }
@@ -176,15 +175,19 @@ struct App {
     busy: bool,
     recovery_target: Option<String>,
     authoring_storage_blocked: bool,
+    authoring_saved: Option<String>,
+    format_chosen: bool,
     publication_target: Option<String>,
     refund_ready: bool,
     removal: Option<removal::Target>,
     funding: Option<progress::FundingRead>,
-    setup_candidate: Option<setup::Candidate>,
-    setup_accepted: Option<setup::Candidate>,
     content: content::ContentState,
     validation_shown: bool,
     wallet_chain: Option<u64>,
+    wallet_refresh_pending: bool,
+    wallet_refresh_running: bool,
+    wallet_events_ready: bool,
+    wallet_error: Option<&'static str>,
     archive_candidate: Option<archive::Prepared>,
     history_page: usize,
     publication_page: usize,
@@ -210,7 +213,7 @@ fn area(id: &str) -> web_sys::HtmlTextAreaElement {
 fn authoring_fields() -> AuthorFields {
     let topics = area("topics")
         .value()
-        .lines()
+        .split([',', '\n'])
         .filter(|line| {
             !js_sys::JsString::from(*line)
                 .trim()
@@ -231,6 +234,9 @@ fn authoring_fields() -> AuthorFields {
     }
 }
 fn authoring_metadata() -> Result<Value> {
+    if area("description").value().trim().is_empty() {
+        return Err("DESCRIPTION_REQUIRED");
+    }
     authoring_fields().metadata().map_err(|e| e.0)
 }
 fn value(id: &str) -> String {
@@ -258,10 +264,23 @@ fn invalidate(a: &Rc<RefCell<App>>) {
 fn invalidate_review(a: &Rc<RefCell<App>>) {
     a.borrow_mut().draft = None;
     invalidate_authorization(a);
+}
+fn invalidate_payment_wallet(a: &Rc<RefCell<App>>) {
+    {
+        let mut s = a.borrow_mut();
+        s.account = None;
+        s.wallet_chain = None;
+        s.wallet_error = None;
+        s.funding = None;
+    }
+    text("setup-feedback", "");
     text(
-        "preview",
-        "Authoring text retained. Prepare the updated publication before submitting.",
+        "funds-feedback",
+        "Payment-account evidence needs a fresh check. Your content and draft are kept.",
     );
+    // File verification belongs to its bytes/reference/access context, not a wallet.
+    // Keep it and the prepared draft; invalidate all wallet-bound authorizations.
+    invalidate_authorization(a);
 }
 fn invalidate_authorization(a: &Rc<RefCell<App>>) {
     let mut s = a.borrow_mut();
@@ -292,7 +311,7 @@ fn invalidate_authorization(a: &Rc<RefCell<App>>) {
         "publication-list-note",
         "Reconnect the intended account to read its saved submissions.",
     );
-    text("publication-status","Current publication status cleared. Authoring text and saved submission history are retained.");
+
     text(
         "request-list-note",
         "Reconnect the intended account to read its saved requests.",
@@ -331,6 +350,15 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
     if a.borrow().busy {
         return;
     }
+    // Rendering syncs the preset from the exact type. Preserve this user's
+    // selection first; apply_format still validates, invalidates review and saves.
+    if action == Action::UseMimeType {
+        a.borrow_mut().format_chosen = true;
+        let selected = value("mimechoice");
+        if !selected.is_empty() && selected != "custom" {
+            input("contenttype").set_value(&selected);
+        }
+    }
     {
         let mut s = a.borrow_mut();
         s.journey.revision = s.journey.revision.wrapping_add(1);
@@ -345,19 +373,32 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
     progress::render(&a);
     text("notice", "Working… Wait for this action to finish.");
     text(feedback, action.working_message());
+    if action == Action::PreviewDraft {
+        text("draft", "Preparing review…");
+    }
     spawn_local(async move {
         let result = history::coordinated(&a, action).await;
         let succeeded = result.is_ok();
         let wallet_selection_required =
             matches!(&result, Err(error) if error.code == "WALLET_SELECTION_REQUIRED");
         presentation::busy(&a, false);
+        if action == Action::PreviewDraft {
+            text("draft", "Review publication");
+        }
         match result {
             Err(error) => {
                 let code = error.code;
-                let message = if action == Action::ImportHistory && code == "FILE_REQUIRED" {
+                if action == Action::Connect
+                    && a.borrow().wallet_error != Some("WALLET_DISCONNECTED")
+                {
+                    a.borrow_mut().wallet_error = Some(code);
+                }
+                let message = if let Some(message) = error.message {
+                    message
+                } else if action == Action::ImportHistory && code == "FILE_REQUIRED" {
                     "Choose a saved public history JSON file before merging. Existing requests have been kept.\nDetails: FILE_REQUIRED".into()
                 } else if action.is_content() {
-                    error.message.unwrap_or_else(|| content::help(code))
+                    content::help(code)
                 } else if action.is_authoring_file() {
                     format!("The authoring file could not be saved or loaded. Your current text has been kept. Check the selected file and try saving a draft file again.\nDetails: {code}")
                 } else if action.is_archive()
@@ -389,9 +430,15 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
                 }
                 if action.is_authoring_file() {
                     text("authoring-note", &message);
+                    if action == Action::ImportDraft {
+                        text("draftfile-error", "Choose a saved Publisher draft JSON file here. Choose your photo in Content; your current draft has been kept.");
+                    }
                 }
             }
             Ok(outcome) => {
+                if action == Action::Connect && a.borrow().account.is_some() {
+                    a.borrow_mut().wallet_error = None;
+                }
                 progress::render(&a);
                 let message = if action == Action::ReadFunds && feedback == "setup-feedback" {
                     let s = a.borrow();
@@ -448,13 +495,7 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
             .focus();
         }
         journey::after_action(&a, action, succeeded, navigation_revision);
-        if same_workspace && succeeded && action == Action::UseProfile && wallet::needs_selection()
-        {
-            let _ = el("wallet-picker")
-                .dyn_into::<web_sys::HtmlElement>()
-                .unwrap()
-                .focus();
-        }
+        refresh_wallet_after_event(&a);
         if same_workspace && action == Action::Connect && wallet_selection_required {
             let _ = el("wallet-picker")
                 .dyn_into::<web_sys::HtmlElement>()
@@ -524,35 +565,27 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
         Action::ExportHistory | Action::ImportHistory | Action::SaveHistory => {
             outcome.message = transfers::transfer(a, action).await?
         }
-        Action::LoadProfile => outcome.message = setup::load(a, false).await?,
-        Action::FetchProfile => outcome.message = setup::load(a, true).await?,
-        Action::UseProfile => outcome.message = setup::accept(a)?,
         Action::SelectContent => outcome.message = content::selected(a),
         Action::ApplyBee => outcome.message = content::apply_bee(a)?,
         Action::UploadContent => outcome.message = content::upload(a).await?,
         Action::CheckContent => outcome.message = content::check(a).await?,
         Action::DownloadContent => outcome.message = content::download(a)?,
         Action::Connect => {
-            let p = a.borrow().profile.clone().ok_or("PROFILE_REQUIRED")?;
+            if a.borrow().profile.is_none() {
+                return Err("PROFILE_REQUIRED".into());
+            }
             choose_wallet(a)?;
+            invalidate_payment_wallet(a);
             install_events(a)?;
-            invalidate(a);
-            a.borrow_mut().account = None;
-            let account = wallet::account(&wallet::read("eth_requestAccounts").await?)?;
-            // Initial authorization may emit accountsChanged before resolving.
-            // Later account/network changes still invalidate the checks below.
+            let requested = wallet::account(&wallet::read("eth_requestAccounts").await?)?;
+            let account = read_payment_wallet(a, Some(&requested)).await?;
             let epoch = a.borrow().epoch;
-            let chain = wallet::read("eth_chainId")
-                .await?
-                .as_string()
-                .ok_or("INVALID_WALLET_CHAIN")?;
-            a.borrow_mut().wallet_chain = Some(crate::browser::transport::quantity(&chain)?);
-            wallet::check(p.deployment.chain_id, &account).await?;
-            active(a, epoch)?;
             text("wallet", &format!("Connected: {account}"));
             a.borrow_mut().account = Some(account);
+            clear_old_wallet_notice();
             if a.borrow().draft.is_some() {
                 if let Err(code) = load_guidelines(a).await {
+                    active(a, epoch)?;
                     text(
                         "draft-feedback",
                         &format!(
@@ -561,9 +594,18 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
                     );
                 }
             }
+            active(a, epoch)?;
             match progress::refresh_funds(a).await {
-                Ok(()) => { if value("fee").trim().is_empty() { progress::minimum(a)?; } }
-                Err(code) => text("funds-feedback", &format!("Connected, but fee information could not be loaded. Retry fee refresh. Details: {code}")),
+                Ok(()) => {
+                    active(a, epoch)?;
+                    if value("fee").trim().is_empty() {
+                        progress::minimum(a)?;
+                    }
+                }
+                Err(code) => {
+                    active(a, epoch)?;
+                    text("funds-feedback", &format!("Connected, but fee information could not be loaded. Retry fee refresh. Details: {code}"));
+                }
             }
         }
         Action::ReadFunds => {
@@ -573,57 +615,34 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             load_guidelines(a).await?;
         }
         Action::PreviewDraft => {
-            invalidate_review(a);
             if !validation::check(a, true) {
                 return Err("AUTHOR_FIELDS_INVALID".into());
             }
             let draft = authoring::current_draft()?;
-            text(
-                "preview",
-                &format!(
-                    "Content: {}\nMetadata: {}\nTopic changes: {}\nExact document:\n{}",
-                    draft.content_hash,
-                    draft.meta_hash,
-                    draft.changes.join("; "),
-                    String::from_utf8_lossy(&draft.bytes)
-                ),
-            );
+            let unchanged = a.borrow().draft.as_ref().is_some_and(|old| {
+                old.meta_hash == draft.meta_hash
+                    && old.content_hash == draft.content_hash
+                    && old.topic_keys == draft.topic_keys
+            });
+            if !unchanged {
+                invalidate_review(a);
+            }
             a.borrow_mut().draft = Some(draft);
-            if context(a).is_ok() {
-                match load_guidelines(a).await {
-                    Ok(()) => outcome.message = "Review the publication and guidelines, then confirm your review below.".into(),
-                    Err(code) => outcome.message = format!("Publication prepared. Guidelines could not be verified; use Retry guidelines before continuing. Details: {code}"),
-                }
+            let guidelines = if a.borrow().guidelines {
+                Ok(())
             } else {
-                outcome.message = "Publication prepared. Connect your chosen source and wallet to continue the review.".into();
-            }
-        }
-        Action::UploadMetadata => {
-            content::require(a)?;
-            let (p, who, epoch) = context(a)?;
-            wallet::check(p.deployment.chain_id, &who).await?;
-            let (draft, upload) = {
-                let s = a.borrow();
-                if !s.guidelines || !input("ack").checked() {
-                    return Err("GUIDELINES_ACK_REQUIRED".into());
-                }
-                (
-                    s.draft.clone().ok_or("DRAFT_REQUIRED")?,
-                    s.upload.clone().ok_or("UPLOAD_CONFIG_REQUIRED")?,
-                )
+                load_guidelines(a).await
             };
-            if authoring::previous_upload(&draft) {
-                io::verify_upload(&upload, &draft.bytes, &draft.meta_hash).await?;
-            } else {
-                io::upload(&upload, &draft).await?;
+            match guidelines {
+                Ok(()) => outcome.message = "Review the publication and guidelines, then confirm your review below.".into(),
+                Err(code) => outcome.message = format!("Publication prepared. Guidelines could not be verified; use Retry guidelines before continuing. Details: {code}"),
             }
-            active(a, epoch)?;
-            wallet::check(p.deployment.chain_id, &who).await?;
-            active(a, epoch)?;
-            a.borrow_mut().uploaded = true;
-            authoring::remember_upload(&draft);
-            outcome.message =
-                "Upload complete. Metadata verified. Continue with payment below.".into();
+            if context(a).is_ok() {
+                match progress::refresh_funds(a).await {
+                    Ok(()) => { if value("fee").trim().is_empty() { progress::minimum(a)?; } }
+                    Err(code) => text("funds-feedback", &format!("Publication prepared, but fee information is unavailable. Retry the fee check before paying. Details: {code}")),
+                }
+            }
         }
         Action::Approve
         | Action::Submit
@@ -662,6 +681,9 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
                 .map_err(|e| e.0)?;
             if action != Action::Refund && !removing {
                 content::require(a)?;
+                if let Err(code) = prepare_metadata(a, action).await {
+                    return Err(ActionFailure { code, message: Some(format!("Publication details could not be prepared and verified. This attempt did not open a new wallet request. Your photo and draft are kept. Any details already sent to Swarm remain public; check recovery before retrying an uncertain payment. {}",progress::explain(a,code,&presentation::error(code)))) });
+                }
             }
             a.borrow_mut().funding = None;
             text("funds-feedback","The earlier balance snapshot was cleared for this wallet request. Refresh balances before preparing another payment.");
@@ -744,6 +766,14 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
                     s.draft.clone().ok_or("DRAFT_REQUIRED")?
                 };
                 let amount = progress::amount(a)?;
+                let metadata: Value =
+                    serde_json::from_slice(&d.bytes).map_err(|_| "INVALID_METADATA")?;
+                if metadata["description"]
+                    .as_str()
+                    .is_none_or(|text| text.trim().is_empty())
+                {
+                    return Err("DESCRIPTION_REQUIRED".into());
+                }
                 let (min, balance, allowance) = io::funds(&p, &c, &who).await?;
                 if amount < min {
                     return Err("FEE_TOO_LOW".into());
@@ -804,10 +834,16 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             journal(a).begin_wallet(pending.record(), p.display.clone());
             input("resubmit").set_checked(false);
             presentation::pending(a);
-            let _ = el("wallet-request")
-                .dyn_into::<web_sys::HtmlElement>()
-                .unwrap()
-                .focus();
+            text(
+                "transaction-feedback",
+                if action == Action::Approve {
+                    "Waiting for spending approval in your wallet. This does not pay the moderation fee or create a case."
+                } else if action == Action::Submit {
+                    "Waiting for your wallet to authorize submission. No second submission will be sent."
+                } else {
+                    "Waiting for your wallet to authorize the reviewed request."
+                },
+            );
             let result = wallet::send_prepared(p.deployment.chain_id, &who, &to, &data).await;
             a.borrow_mut().funding = None;
             let hash = match result {
@@ -821,7 +857,13 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             presentation::pending(a);
             // Preserve public hash even when wallet context changed while the prompt was open.
             input("txhash").set_value(&hash);
-            outcome.message = format!("{request} broadcast: {hash}. Check receipt; do not resend an uncertain transaction.");
+            outcome.message = if action == Action::Approve {
+                "Spending approval sent. Checking confirmation automatically; the publication fee is not paid yet.".into()
+            } else if action == Action::Submit {
+                "Submission sent. Checking confirmation and the exact case identity automatically. Do not submit again while it is pending.".into()
+            } else {
+                format!("{request} broadcast: {hash}. Check its receipt before another send.")
+            };
             text("transaction", &outcome.message);
             // The hash is already retained. A single optional read captures the actual nonce;
             // never predict or force a nonce before opening the wallet.
@@ -911,9 +953,80 @@ fn positive(s: &str) -> Result<Uint256> {
     }
     Ok(n)
 }
-async fn load_guidelines(a: &Rc<RefCell<App>>) -> Result<()> {
+// Called only from an explicit approval/submission action. Publishing consumes
+// prepaid storage; the action's visible disclosure covers this write. A restored
+// upload is read back instead of uploaded again. Wallet sending remains separate.
+async fn prepare_metadata(a: &Rc<RefCell<App>>, action: Action) -> Result<()> {
+    if a.borrow().uploaded {
+        return Ok(());
+    }
     let (p, who, epoch) = context(a)?;
     wallet::check(p.deployment.chain_id, &who).await?;
+    let (draft, upload) = {
+        let s = a.borrow();
+        if !s.guidelines || !input("ack").checked() {
+            return Err("GUIDELINES_ACK_REQUIRED");
+        }
+        (
+            s.draft.clone().ok_or("DRAFT_REQUIRED")?,
+            s.upload.clone().ok_or("UPLOAD_CONFIG_REQUIRED")?,
+        )
+    };
+    let amount = progress::amount(a)?;
+    let request = if action == Action::Approve {
+        "approve"
+    } else {
+        "submit"
+    };
+    let intent = if action == Action::Submit {
+        json!({"contentHash":draft.content_hash,"metaHash":draft.meta_hash,"topics":draft.topic_keys,"fee":amount.to_decimal()})
+    } else {
+        Value::Null
+    };
+    if journal(a).has_fault(&p, &who) {
+        return Err("HISTORY_SAVE_REQUIRED");
+    }
+    let records = journal(a).load_current(&p, &who)?;
+    history::guard_family_state(a, &p, &who, &records, request, &intent, "")?;
+    let c = io::begin(&p).await?;
+    crate::browser::versioning::require_active(&p, &c.pin).await?;
+    let (minimum, balance, allowance) = io::funds(&p, &c, &who).await?;
+    if amount < minimum {
+        return Err("FEE_TOO_LOW");
+    }
+    if balance < amount {
+        return Err("INSUFFICIENT_BALANCE");
+    }
+    if action == Action::Approve && allowance >= amount {
+        return Err("APPROVAL_NOT_NEEDED");
+    }
+    if action == Action::Submit && allowance < amount {
+        return Err("INSUFFICIENT_ALLOWANCE");
+    }
+    io::finish(&p, &c).await?;
+    active(a, epoch)?;
+    wallet::check(p.deployment.chain_id, &who).await?;
+    text("transaction-feedback", "Publishing and verifying your reviewed description before opening the wallet. This uses your selected prepaid storage.");
+    if authoring::previous_upload(&draft) {
+        io::verify_upload(&upload, &draft.bytes, &draft.meta_hash).await?;
+    } else {
+        io::upload(&upload, &draft).await?;
+    }
+    active(a, epoch)?;
+    wallet::check(p.deployment.chain_id, &who).await?;
+    active(a, epoch)?;
+    a.borrow_mut().uploaded = true;
+    authoring::remember_upload(&draft);
+    text(
+        "transaction-feedback",
+        "Publication details verified. Checking the payment again before opening your wallet.",
+    );
+    Ok(())
+}
+
+async fn load_guidelines(a: &Rc<RefCell<App>>) -> Result<()> {
+    let p = a.borrow().profile.clone().ok_or("PROFILE_REQUIRED")?;
+    let epoch = a.borrow().epoch;
     let c = io::begin(&p).await?;
     let url = if p.guidelines_url == "./MODERATION_GUIDELINES.md" {
         let loc = web_sys::window()
@@ -943,14 +1056,35 @@ async fn load_guidelines(a: &Rc<RefCell<App>>) -> Result<()> {
 }
 
 pub fn start_publisher() -> std::result::Result<(), JsValue> {
+    crate::browser::application_origin().map_err(JsValue::from_str)?;
     el("app").set_inner_html(include_str!("view.html"));
     let a = Rc::new(RefCell::new(App::default()));
     let discovery_app = a.clone();
     let _ = wallet::discover(Rc::new(move || progress::render(&discovery_app)));
     bind_wallet_picker(&a)?;
+    setup::official(&a).map_err(JsValue::from_str)?;
     authoring::restore_tab(&a);
-    setup::seed_link(&a);
     content::bind(&a)?;
+    validation::bind_topics(&a)?;
+    let wrong_draft = Closure::<dyn FnMut()>::new(move || {
+        let wrong = input("draftfile")
+            .files()
+            .and_then(|f| f.get(0))
+            .is_some_and(|f| {
+                !f.name().to_lowercase().ends_with(".json") || f.type_().starts_with("image/")
+            });
+        text(
+            "draftfile-error",
+            if wrong {
+                "This is not a Publisher draft JSON file. Choose photos in Content; your current text has not changed."
+            } else {
+                ""
+            },
+        );
+    });
+    el("draftfile")
+        .add_event_listener_with_callback("change", wrong_draft.as_ref().unchecked_ref())?;
+    wrong_draft.forget();
     presentation::bind_requests(&a)?;
     publications::bind(&a)?;
     for (id, action, event) in [
@@ -972,14 +1106,9 @@ pub fn start_publisher() -> std::result::Result<(), JsValue> {
         ("historynext", Action::HistoryNext, "click"),
         ("publicationprev", Action::PublicationPrevious, "click"),
         ("publicationnext", Action::PublicationNext, "click"),
-        ("profile", Action::LoadProfile, "change"),
         ("profile-version", Action::SelectVersion, "change"),
-        ("loadprofilefile", Action::LoadProfile, "click"),
-        ("fetchprofile", Action::FetchProfile, "click"),
-        ("useprofile", Action::UseProfile, "click"),
         ("contentfile", Action::SelectContent, "change"),
         ("applybee", Action::ApplyBee, "click"),
-        ("uploadcontent", Action::UploadContent, "click"),
         ("checkcontent", Action::CheckContent, "click"),
         ("downloadcontent", Action::DownloadContent, "click"),
         ("connect", Action::Connect, "click"),
@@ -992,7 +1121,6 @@ pub fn start_publisher() -> std::result::Result<(), JsValue> {
         ("submissionreceipt", Action::CheckSubmissionReceipt, "click"),
         ("draft", Action::PreviewDraft, "click"),
         ("loadguidelines", Action::LoadGuidelines, "click"),
-        ("upload", Action::UploadMetadata, "click"),
         ("approve", Action::Approve, "click"),
         ("submit", Action::Submit, "click"),
         ("readcase", Action::ReadCase, "click"),
@@ -1029,6 +1157,11 @@ pub fn start_publisher() -> std::result::Result<(), JsValue> {
             if !state.borrow().busy {
                 if id == "reference" {
                     content::clear(&state);
+                } else {
+                    content::description_changed(&state);
+                }
+                if id == "contenttype" {
+                    state.borrow_mut().format_chosen = true;
                 }
                 invalidate_review(&state);
                 authoring::save_tab(&state);
@@ -1080,19 +1213,6 @@ pub fn start_publisher() -> std::result::Result<(), JsValue> {
         el(id).add_event_listener_with_callback("input", cb.as_ref().unchecked_ref())?;
         cb.forget();
     }
-    for id in ["profileurl", "profilepin"] {
-        let state = a.clone();
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-            if state.borrow().busy {
-                return;
-            }
-            setup::clear(&state);
-            validation::field(id, None);
-            progress::render(&state);
-        });
-        el(id).add_event_listener_with_callback("input", cb.as_ref().unchecked_ref())?;
-        cb.forget();
-    }
     for id in [
         "beeendpoint",
         "beebatch",
@@ -1125,7 +1245,7 @@ pub fn start_publisher() -> std::result::Result<(), JsValue> {
         )?;
         cb.forget();
     }
-    for id in ["trustprofile", "contentack", "resubmit"] {
+    for id in ["contentack", "resubmit"] {
         let state = a.clone();
         let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
             progress::render(&state);
@@ -1148,7 +1268,7 @@ fn choose_wallet(a: &Rc<RefCell<App>>) -> Result<bool> {
     if wallet::selected_id() == Some(id) {
         return Ok(false);
     }
-    invalidate(a);
+    invalidate_payment_wallet(a);
     {
         let mut s = a.borrow_mut();
         s.account = None;
@@ -1179,23 +1299,160 @@ fn bind_wallet_picker(a: &Rc<RefCell<App>>) -> Result<()> {
     Ok(())
 }
 fn cleanup_events(a: &Rc<RefCell<App>>) -> Result<()> {
+    a.borrow_mut().wallet_events_ready = false;
     let mut subscriptions = std::mem::take(&mut a.borrow_mut().wallet_subscriptions);
     let result = subscriptions.clear();
     a.borrow_mut().wallet_subscriptions = subscriptions;
     result
 }
 fn install_events(a: &Rc<RefCell<App>>) -> Result<()> {
+    let watched = wallet::provider()?;
     let mut subscriptions = std::mem::take(&mut a.borrow_mut().wallet_subscriptions);
     let weak = Rc::downgrade(a);
-    let result = subscriptions.install(move |_, _| {
+    let result = subscriptions.install(move |event, _| {
         let Some(state) = weak.upgrade() else {
             return;
         };
-        invalidate(&state);
-        state.borrow_mut().account = None;
-        text("wallet", "Wallet context changed. Connect again.");
+        if !wallet::provider().is_ok_and(|p| js_sys::Object::is(&p, &watched)) {
+            return;
+        }
+        invalidate_payment_wallet(&state);
+        {
+            let mut s = state.borrow_mut();
+            s.wallet_refresh_pending = event != "disconnect" && s.wallet_events_ready;
+            if event == "disconnect" {
+                s.wallet_error = Some("WALLET_DISCONNECTED");
+            }
+        }
+        text(
+            "wallet",
+            if event == "disconnect" {
+                "Wallet disconnected. Connect when ready."
+            } else {
+                "Checking the selected wallet's current account and network…"
+            },
+        );
         progress::render(&state);
+        refresh_wallet_after_event(&state);
     });
+    a.borrow_mut().wallet_events_ready = result.is_ok();
     a.borrow_mut().wallet_subscriptions = subscriptions;
     result
+}
+
+// Events invalidate signing immediately. Only read existing permission here:
+// never request accounts, switch networks, sign or resend a transaction.
+fn refresh_wallet_after_event(a: &Rc<RefCell<App>>) {
+    {
+        let mut s = a.borrow_mut();
+        if !s.wallet_events_ready {
+            s.wallet_refresh_pending = false;
+            return;
+        }
+        if s.busy || s.wallet_refresh_running || !s.wallet_refresh_pending {
+            return;
+        }
+        s.wallet_refresh_running = true;
+    }
+    let a = a.clone();
+    spawn_local(async move {
+        // Coalesce events during a read and allow one fresh attempt, not an
+        // unbounded loop if a provider keeps emitting changes while queried.
+        for _ in 0..2 {
+            if a.borrow().busy {
+                break;
+            }
+            a.borrow_mut().wallet_refresh_pending = false;
+            let epoch = a.borrow().epoch;
+            let provider = wallet::provider();
+            let result = read_payment_wallet(&a, None).await;
+            let same_provider = provider
+                .as_ref()
+                .is_ok_and(|old| wallet::provider().is_ok_and(|now| js_sys::Object::is(old, &now)));
+            if active(&a, epoch).is_ok() && same_provider {
+                match result {
+                    Ok(account) => {
+                        a.borrow_mut().account = Some(account.clone());
+                        a.borrow_mut().wallet_error = None;
+                        clear_old_wallet_notice();
+                        text("wallet", &format!("Connected: {account}"));
+                        text("setup-feedback", "Payment account verified on the required network. No transaction was sent.");
+                        if a.borrow().draft.is_some() {
+                            let _ = load_guidelines(&a).await;
+                        }
+                        if active(&a, epoch).is_ok() {
+                            if let Err(code) = progress::refresh_funds(&a).await {
+                                if active(&a, epoch).is_ok() {
+                                    text("funds-feedback", &progress::explain(&a, code, code));
+                                }
+                            }
+                        }
+                    }
+                    Err(code) => {
+                        a.borrow_mut().account = None;
+                        a.borrow_mut().wallet_error = Some(code);
+                        let message = progress::explain(&a, code, &presentation::error(code));
+                        text("wallet", &message);
+                        text("setup-feedback", &message);
+                    }
+                }
+            }
+            if !a.borrow().wallet_refresh_pending {
+                break;
+            }
+        }
+        {
+            let mut s = a.borrow_mut();
+            s.wallet_refresh_running = false;
+            if s.wallet_refresh_pending && !s.busy {
+                s.wallet_refresh_pending = false;
+                s.wallet_error = Some("WALLET_CONTEXT_UNSTABLE");
+            }
+        }
+        progress::render(&a);
+    });
+}
+
+fn clear_old_wallet_notice() {
+    let notice = el("notice").text_content().unwrap_or_default();
+    if notice.starts_with("Your wallet reports")
+        || notice.starts_with("The selected wallet last reported")
+        || notice.starts_with("Wallet context changed")
+    {
+        text("notice", "");
+    }
+}
+async fn read_payment_wallet(a: &Rc<RefCell<App>>, expected: Option<&str>) -> Result<String> {
+    if !a.borrow().wallet_events_ready {
+        return Err("WALLET_EVENTS_UNAVAILABLE");
+    }
+    let p = a.borrow().profile.clone().ok_or("PROFILE_REQUIRED")?;
+    let epoch = a.borrow().epoch;
+    let provider = wallet::provider()?;
+    let mut account = expected.map(str::to_owned);
+    for _ in 0..2 {
+        let raw_chain = wallet::read("eth_chainId")
+            .await?
+            .as_string()
+            .ok_or("INVALID_WALLET_CHAIN")?;
+        active(a, epoch)?;
+        if !js_sys::Object::is(&wallet::provider()?, &provider) {
+            return Err("CONTEXT_CHANGED");
+        }
+        let chain = crate::browser::transport::quantity(&raw_chain)?;
+        a.borrow_mut().wallet_chain = Some(chain);
+        if chain != p.deployment.chain_id {
+            return Err("WALLET_CHAIN_CHANGED");
+        }
+        let current = wallet::account(&wallet::read("eth_accounts").await?)?;
+        active(a, epoch)?;
+        if !js_sys::Object::is(&wallet::provider()?, &provider) {
+            return Err("CONTEXT_CHANGED");
+        }
+        if account.as_ref().is_some_and(|old| old != &current) {
+            return Err("WALLET_ACCOUNT_CHANGED");
+        }
+        account = Some(current);
+    }
+    account.ok_or("NO_WALLET_ACCOUNT")
 }

@@ -37,13 +37,92 @@ pub(super) fn apply_format(a: &Rc<RefCell<App>>) -> Result<String> {
     if format != "custom" {
         input("contenttype").set_value(&format);
     }
+    content::description_changed(a);
+    text("format-help", "");
     invalidate_review(a);
     journey::hidden("custom-format-field", format != "custom");
     field("contenttype", None);
     authoring::save_tab(a);
     refresh(a);
-    let message = "Content type changed by your selection. Preview exact metadata and repeat its review and upload before payment.";
+    let message = "Format saved. Review the updated description before payment; the uploaded content reference is kept.";
     Ok(message.into())
+}
+pub(super) fn topics() {
+    let raw = area("topics").value();
+    let root = el("topic-items");
+    if root.get_attribute("data-value").as_deref() == Some(raw.as_str()) {
+        return;
+    }
+    root.set_attribute("data-value", &raw).unwrap();
+    root.set_text_content(None);
+    let topics = raw
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    text("topic-count", &format!("{} of 5 topics", topics.len()));
+    for (index, topic) in topics.iter().enumerate() {
+        let item = doc().create_element("span").unwrap();
+        item.set_class_name("topic-chip");
+        let name = js_sys::JsString::from(*topic)
+            .normalize("NFC")
+            .to_lower_case()
+            .normalize("NFC")
+            .as_string()
+            .unwrap_or_default();
+        let label = doc().create_element("span").unwrap();
+        label.set_text_content(Some(&name));
+        item.append_child(&label).unwrap();
+        let remove = doc().create_element("button").unwrap();
+        remove.set_attribute("type", "button").unwrap();
+        remove
+            .set_attribute("data-topic-remove", &index.to_string())
+            .unwrap();
+        remove
+            .set_attribute("aria-label", &format!("Remove topic {name}"))
+            .unwrap();
+        remove.set_class_name("utility");
+        remove.set_text_content(Some("Remove"));
+        item.append_child(&remove).unwrap();
+        root.append_child(&item).unwrap();
+    }
+}
+pub(super) fn bind_topics(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
+    let a = a.clone();
+    let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+        if a.borrow().busy {
+            return;
+        }
+        let Some(index) = event
+            .target()
+            .and_then(|e| e.dyn_into::<Element>().ok())
+            .and_then(|e| e.get_attribute("data-topic-remove"))
+            .and_then(|s| s.parse::<usize>().ok())
+        else {
+            return;
+        };
+        let raw = area("topics").value();
+        let mut values = raw
+            .split([',', '\n'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>();
+        if index >= values.len() {
+            return;
+        }
+        values.remove(index);
+        area("topics").set_value(&values.join("\n"));
+        content::description_changed(&a);
+        invalidate_review(&a);
+        authoring::save_tab(&a);
+        check(&a, false);
+        progress::render(&a);
+        let _ = area("topics").focus();
+    });
+    el("topic-items")
+        .add_event_listener_with_callback("click", handler.as_ref().unchecked_ref())?;
+    handler.forget();
+    Ok(())
 }
 pub(super) fn message(code: &str) -> &'static str {
     match code {
@@ -51,6 +130,7 @@ pub(super) fn message(code: &str) -> &'static str {
         "TYPE"=>"Choose article, post, comment, image, video, audio, document, dataset or other.",
         "TITLE"=>"Enter a title of 1 to 200 Unicode characters.",
         "DESCRIPTION"=>"Shorten the description to 5000 Unicode characters or fewer.",
+        "DESCRIPTION_REQUIRED"=>"Describe what readers will find in this publication.",
         "TOPIC_COUNT"=>"Enter one to five nonempty topics, one per line. Blank lines are ignored.",
         "TOPIC_LENGTH"=>"Each topic must have 1 to 64 Unicode characters after case and spacing normalization.",
         "DUPLICATE_TOPICS"=>"Remove duplicate topics. Case, Unicode normalization and extra spacing can make two topics identical.",
@@ -178,11 +258,6 @@ pub(super) fn fee(a: &Rc<RefCell<App>>) {
 }
 pub(super) fn action_error(action: Action, code: &str) {
     let (id,help)=match code {
-        "FILE_SIZE_LIMIT" if action==Action::LoadProfile =>("profile","Choose a publisher profile no larger than 64 KiB. No replacement was accepted."),
-        "PROFILE_FINGERPRINT_REQUIRED"=>("profilepin","Enter the expected 64-digit Keccak-256 fingerprint from the trusted deployment source before loading a URL."),
-        "PROFILE_FINGERPRINT_MISMATCH"=>("profilepin","These profile bytes do not match the expected fingerprint. No profile was accepted. Check the source and expected fingerprint; do not accept a replacement hash from an untrusted response."),
-        "PUBLIC_PROFILE_URL_REQUIRED"|"INVALID_ACCESS_URL" if action==Action::FetchProfile=>("profileurl","Use a public HTTPS profile URL, or loopback HTTP for your own local service. Credentials, query strings and fragments are not accepted here."),
-        "INVALID_BATCH" if matches!(action, Action::LoadProfile | Action::FetchProfile) =>(if action==Action::FetchProfile{"profileurl"}else{"profile"},"This profile contains an invalid postage batch. Obtain a corrected profile or one without upload settings, then apply your own Bee settings after review."),
         "INVALID_BATCH"=>("beebatch","Enter a nonzero 64-digit postage batch ID from your Bee node. Do not enter a URL or a transaction hash."),
         "INVALID_UPLOAD_AUTHORIZATION"=>("beeauth","Use a single-line authorization value or leave it empty. This local access setting is never saved into authoring files."),
         "INVALID_GATEWAY_URL"|"INVALID_ACCESS_URL" if action==Action::ApplyBee=>("beeendpoint","Enter your Bee API base URL: HTTPS, or loopback HTTP. Do not include credentials, a query, or a /bytes/reference suffix."),
@@ -191,7 +266,6 @@ pub(super) fn action_error(action: Action, code: &str) {
         "MIME_FORMAT_REQUIRED"=>("contenttype","Choose a common file format above, then apply it. You can also enter its MIME type here."),
         "FILE_SIZE_LIMIT"|"CONTENT_FILE_REQUIRED"=>("contentfile","Choose an unencrypted raw file no larger than 256 KiB for this uploader. Larger files and collections use the linked external upload workflow."),
         "INVALID_REFERENCE"=>("reference",message("REFERENCE")),
-        "INVALID_CONFIG"|"CONFIG_TOO_LARGE"|"PUBLIC_PROFILE_CONTAINS_ACCESS_SETTINGS"=>(if action==Action::FetchProfile{"profileurl"}else{"profile"},"This is not an acceptable publisher profile for this route. Check the selected source. Private upload authorization or RPC query settings belong in a local file, not a fetched public setup profile."),
         _=>return,
     };
     field(id, Some(help));

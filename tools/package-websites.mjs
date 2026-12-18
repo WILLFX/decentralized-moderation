@@ -9,10 +9,14 @@ import { createCollectionTar } from './collections.mjs';
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const roles = Object.freeze(['moderator', 'publisher', 'search']);
 const titles = Object.freeze({ search: 'Swarm Search', publisher: 'Swarm Publish', moderator: 'Swarm Review' });
+const swarmAssets = ['read.js', 'reader-worker.js', 'peers.js', 'weeb_3.js', 'weeb_3_bg.wasm.gz', 'LICENSE',
+  'snippets/web3-0742d85b024bb6f5/inline0.js', 'snippets/weeb_3-03f860286800ffdb/static/hls_loader.js']
+  .map(name => `swarm/${name}`);
 export function assetsFor(role = 'moderator') {
   if (!roles.includes(role)) throw new Error('INVALID_SITE_ROLE');
   return Object.freeze(['index.html', 'MODERATION_GUIDELINES.md',
-    `swarm_${role}.js`, `swarm_${role}_bg.wasm.gz`]);
+    `swarm_${role}.js`, `swarm_${role}_bg.wasm.gz`, ...swarmAssets,
+    ...(role === 'publisher' ? ['storage.js', 'storage-vault.js'] : [])]);
 }
 export const assets = assetsFor();
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -155,9 +159,14 @@ export async function packagePreview(role = 'moderator') {
   for (const name of assets) {
     let bytes;
     if (name === 'index.html') bytes = html;
+    else if (name === 'storage.js' || name === 'storage-vault.js') bytes = await safeRead(source, name);
+    else if (name === 'swarm/weeb_3_bg.wasm.gz') bytes = gzipSync(
+      await safeRead(join(root, 'src', 'browser'), 'swarm/weeb_3_bg.wasm'), { level: 9 });
+    else if (name.startsWith('swarm/')) bytes = await safeRead(join(root, 'src', 'browser'), name);
     else if (name === 'MODERATION_GUIDELINES.md') bytes = await safeRead(root, name);
     else if (name.endsWith('.wasm.gz')) bytes = gzipSync(await safeRead(bindings, name.slice(0, -3)), { level: 9 });
     else bytes = await safeRead(name.endsWith('.js') ? bindings : source, name);
+    await mkdir(dirname(join(destination, name)), { recursive: true });
     await writeVerifiedCheckpointFile(join(destination, name), bytes);
     manifest[name] = hash(bytes);
   }
@@ -181,6 +190,7 @@ export async function snapshot(role) {
   const destination = join(root, 'docs', 'sites', role);
   await mkdir(destination, { recursive: true });
   for (const { name, bytes } of collection.entries) {
+    await mkdir(dirname(join(destination, name)), { recursive: true });
     await writeVerifiedCheckpointFile(join(destination, name), bytes);
   }
   await collect(destination, role);

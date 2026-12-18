@@ -252,10 +252,7 @@ pub(super) async fn open(a: &Rc<RefCell<App>>) -> Result<()> {
     {
         journey::clear_publication(a);
     }
-    text(
-        "publication-status",
-        "Checking the saved submission receipt before reading current publication status…",
-    );
+
     text("case","Current case evidence has not been read for this saved request. Its submission receipt must be verified first.");
     a.borrow_mut().refund_ready = false;
     let (p, who, epoch) = context(a)?;
@@ -565,9 +562,17 @@ async fn read_case_inner(
         return Err("CONTEXT_CHANGED");
     }
     let publication_key = key;
+    let title = a
+        .borrow()
+        .draft
+        .as_ref()
+        .filter(|d| d.meta_hash == case.meta_hash && d.content_hash == case.content_hash)
+        .and_then(|d| serde_json::from_slice::<Value>(&d.bytes).ok())
+        .and_then(|m| m["title"].as_str().map(str::to_owned));
     a.borrow_mut().journey.publication = Some(journey::Publication {
         key: publication_key,
         id: id.to_decimal(),
+        title,
         phase: if case.phase < 4 {
             phase.to_owned()
         } else {
@@ -597,13 +602,10 @@ async fn read_case_inner(
     a.borrow_mut().refund_ready = owed != Uint256::ZERO;
     text("case", &body);
     if expected.is_some() {
-        text("publication-status", &body);
         text(
             "publication-feedback",
             "Current case, membership and refund checked. No transaction was requested.",
         );
-    } else {
-        text("publication-status", &body);
     }
     Ok(())
 }

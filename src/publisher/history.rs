@@ -722,8 +722,22 @@ pub(super) fn guard_family(
     intent: &Value,
     caseid: &str,
 ) -> Result<()> {
+    confirm_resubmission(
+        guard_family_state(a, p, who, records, action, intent, caseid)?,
+        action,
+    )
+}
+pub(super) fn guard_family_state(
+    a: &Rc<RefCell<App>>,
+    p: &ModeratorProfile,
+    who: &str,
+    records: &[Value],
+    action: &str,
+    intent: &Value,
+    caseid: &str,
+) -> Result<bool> {
     if !["submit", "remove"].contains(&action) {
-        return guard(records, action, intent, caseid);
+        return guard_state(records, action, intent, caseid);
     }
     let mut all = records.to_vec();
     if let Some(family) = &p.deployment.persistent {
@@ -743,10 +757,10 @@ pub(super) fn guard_family(
             all.extend(related);
         }
     }
-    guard(&all, action, intent, caseid)
+    guard_state(&all, action, intent, caseid)
 }
-pub(super) fn guard(records: &[Value], action: &str, intent: &Value, caseid: &str) -> Result<()> {
-    if guard_state(records,action,intent,caseid)? && !web_sys::window().unwrap().confirm_with_message(if action == "remove" { "A removal of this exact approval already has a confirmed submission. Request another review deliberately and pay another fee?" } else { "This exact publication already has a confirmed submission. Submit it again deliberately?" }).map_err(|_|"CONFIRMATION_FAILED")? {return Err("RESUBMISSION_CANCELLED");}
+fn confirm_resubmission(repeated: bool, action: &str) -> Result<()> {
+    if repeated && !web_sys::window().unwrap().confirm_with_message(if action == "remove" { "A removal of this exact approval already has a confirmed submission. Request another review deliberately and pay another fee?" } else { "This exact publication already has a confirmed submission. Submit it again deliberately?" }).map_err(|_|"CONFIRMATION_FAILED")? {return Err("RESUBMISSION_CANCELLED");}
     Ok(())
 }
 pub(super) fn record(

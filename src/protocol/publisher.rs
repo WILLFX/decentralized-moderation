@@ -209,6 +209,13 @@ impl AuthorFields {
             source: optional(&self.source),
         };
         let mut issues = crate::review::metadata_field_issues(&m);
+        // New authoring requires a summary. Legacy metadata remains readable.
+        if self.description.trim().is_empty() {
+            issues.push(crate::review::FieldIssue {
+                field: "description",
+                code: "DESCRIPTION_REQUIRED",
+            });
+        }
         if topics
             .iter()
             .any(|t| !(1..=64).contains(&t.chars().count()))

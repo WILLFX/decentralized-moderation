@@ -1,4 +1,4 @@
-//! Unreviewed text belongs to the tab/file, not to a wallet or transaction intent.
+//! Unreviewed text belongs to the browser/file, not to a wallet or transaction intent.
 use super::*;
 
 const KEY: &str = "swarm-publisher-authoring-v1";
@@ -27,6 +27,9 @@ fn capture() -> Value {
         );
     }
     Value::Object(fields)
+}
+pub(super) fn inspection_identity() -> String {
+    capture().to_string()
 }
 fn fill(fields: &Value) {
     for id in FIELDS {
@@ -121,25 +124,44 @@ pub(super) fn parse(raw: &str) -> Result<Value> {
 fn storage() -> Result<web_sys::Storage> {
     web_sys::window()
         .ok_or("AUTHORING_STORAGE_UNAVAILABLE")?
-        .session_storage()
+        .local_storage()
         .map_err(|_| "AUTHORING_STORAGE_UNAVAILABLE")?
         .ok_or("AUTHORING_STORAGE_UNAVAILABLE")
 }
 pub(super) fn save_tab(a: &Rc<RefCell<App>>) {
     if a.borrow().authoring_storage_blocked {
-        text("authoring-note","The previous tab draft could not be read and has been kept. Your current text is not being saved over it. Save a draft file; use a fresh tab for a separate tab draft.");
+        text("authoring-note","The browser's saved draft cannot be safely replaced. Your current edits are kept on screen but are not overwriting it. Export this draft before leaving or reconciling another tab's changes.");
         return;
     }
     let result = (|| -> Result<()> {
         let raw = encode(&capture())?;
-        storage()?
+        let store = storage()?;
+        if store
+            .get_item(KEY)
+            .map_err(|_| "AUTHORING_STORAGE_UNAVAILABLE")?
+            != a.borrow().authoring_saved
+        {
+            a.borrow_mut().authoring_storage_blocked = true;
+            return Err("AUTHORING_CHANGED_IN_ANOTHER_TAB");
+        }
+        store
             .set_item(KEY, &raw)
-            .map_err(|_| "AUTHORING_STORAGE_UNAVAILABLE")
+            .map_err(|_| "AUTHORING_STORAGE_UNAVAILABLE")?;
+        if store
+            .get_item(KEY)
+            .map_err(|_| "AUTHORING_STORAGE_UNAVAILABLE")?
+            .as_deref()
+            != Some(&raw)
+        {
+            return Err("AUTHORING_STORAGE_UNAVAILABLE");
+        }
+        a.borrow_mut().authoring_saved = Some(raw);
+        Ok(())
     })();
     text(
         "authoring-note",
         if result.is_ok() {
-            "Text saved for reloads. Save a draft file before closing this tab."
+            "Draft saved in this browser. Export a copy for another browser or as a backup."
         } else {
             "This tab could not save the latest text. Your entered values are still here. Save a draft file before leaving; the earlier tab copy has not been removed."
         },
@@ -147,21 +169,31 @@ pub(super) fn save_tab(a: &Rc<RefCell<App>>) {
 }
 pub(super) fn restore_tab(a: &Rc<RefCell<App>>) {
     let result = (|| -> Result<Option<Value>> {
-        storage()?
+        let raw = storage()?
             .get_item(KEY)
-            .map_err(|_| "AUTHORING_STORAGE_UNAVAILABLE")?
-            .map(|raw| parse(&raw))
-            .transpose()
+            .map_err(|_| "AUTHORING_STORAGE_UNAVAILABLE")?;
+        a.borrow_mut().authoring_saved = raw.clone();
+        let raw = raw.or_else(|| {
+            web_sys::window()?
+                .session_storage()
+                .ok()??
+                .get_item(KEY)
+                .ok()?
+        });
+        raw.map(|raw| parse(&raw)).transpose()
     })();
     match result {
         Ok(Some(fields)) => {
             fill(&fields);
-            text("authoring-note","Draft text restored. Review and verify it again before submitting. Save a draft file before closing this tab.");
+            a.borrow_mut().format_chosen = true;
+            a.borrow_mut().journey.reference_route = !value("reference").trim().is_empty();
+            save_tab(a);
+            text("authoring-note","Draft and content reference restored. Wallet access and current verification are checked separately. The local file picker is not restored; reselect only if needed. Do not buy storage again just to resume.");
             restore_upload(a, true);
         }
         Ok(None) => text(
             "authoring-note",
-            "Text stays through reloads. Save a draft file before closing this tab.",
+            "Your draft is saved in this browser as you edit. Export is for backup or another browser.",
         ),
         Err(_) => {
             a.borrow_mut().authoring_storage_blocked = true;
@@ -179,6 +211,9 @@ pub(super) async fn transfer(a: &Rc<RefCell<App>>, action: Action) -> Result<()>
         .files()
         .and_then(|f| f.get(0))
         .ok_or("FILE_REQUIRED")?;
+    if !file.name().to_lowercase().ends_with(".json") || file.type_().starts_with("image/") {
+        return Err("PUBLISHER_DRAFT_FILE_REQUIRED");
+    }
     if file.size() > LIMIT as f64 {
         return Err("AUTHORING_SIZE_LIMIT");
     }
@@ -191,16 +226,25 @@ pub(super) async fn transfer(a: &Rc<RefCell<App>>, action: Action) -> Result<()>
     content::clear(a);
     invalidate_review(a);
     fill(&fields);
+    a.borrow_mut().format_chosen = true;
+    a.borrow_mut().journey.reference_route = !value("reference").trim().is_empty();
+    text("draftfile-error", "");
     validation::refresh(a);
     save_tab(a);
-    text("preview","Loaded authoring text only. Preview exact metadata, load verified guidelines and repeat upload checks. Earlier acknowledgements and transaction readiness were not restored.");
+
     Ok(())
 }
 
 const UPLOAD_KEY: &str = "swarm-publisher-upload-resume-v1";
 
 fn saved_upload() -> Option<Value> {
-    let raw = storage().ok()?.get_item(UPLOAD_KEY).ok()??;
+    let raw = storage().ok()?.get_item(UPLOAD_KEY).ok()?.or_else(|| {
+        web_sys::window()?
+            .session_storage()
+            .ok()??
+            .get_item(UPLOAD_KEY)
+            .ok()?
+    })?;
     if raw.len() > LIMIT {
         return None;
     }

@@ -146,8 +146,11 @@ pub(super) async fn review(a: &Rc<RefCell<App>>) -> Result<String> {
     active(a, epoch)?;
     progress::refresh_funds(a).await?;
     active(a, epoch)?;
+    if value("removal-fee").trim().is_empty() {
+        minimum(a)?;
+    }
     a.borrow_mut().removal = Some(t);
-    Ok("Target approval checked. Review it and choose the removal fee.".into())
+    Ok("Target approval and fee checked. Review them before requesting removal.".into())
 }
 pub(super) async fn fresh(
     a: &Rc<RefCell<App>>,
@@ -259,7 +262,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
                     progress::network(p.deployment.chain_id)
                 )
             })
-            .unwrap_or_else(|| "Choose a source and connect your wallet first.".into()),
+            .unwrap_or_else(|| "Connect your wallet first.".into()),
     );
     text("removal-funds", &journey::review_cost(&s));
     let _ = el("removal-submit-card").set_attribute(
@@ -373,7 +376,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         } else if !permitted {
             "Choose a persistent source and connect your wallet before requesting removal."
         } else if unsettled {
-            "Check the saved request before sending again. If its hash is missing, use Saved requests."
+            "Waiting for confirmation. Known transactions are checked automatically here; use Saved requests for a missing or replacement hash."
         } else if s.removal.is_none() {
             "Read the target approval first."
         } else if amount.is_none() {

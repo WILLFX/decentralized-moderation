@@ -50,6 +50,8 @@ pub(super) struct ReviewState {
     pub submit: bool,
     pub approval_open: bool,
     pub submission_open: bool,
+    pub approval_manual: bool,
+    pub submission_manual: bool,
     pub submitted: bool,
     pub journal: bool,
 }
@@ -70,6 +72,7 @@ pub(super) struct State {
 pub(super) struct Publication {
     pub key: Option<String>,
     pub id: String,
+    pub title: Option<String>,
     pub phase: String,
     pub membership: String,
     pub next: String,
@@ -154,6 +157,7 @@ fn show(a: &Rc<RefCell<App>>, view: View, user: bool) {
 pub(super) fn open_receipts() {
     for id in ["payment-followup", "removal-followup", "manual-followup"] {
         let _ = el(id).set_attribute("open", "");
+        let _ = el(id).set_attribute("data-auto-open", "true");
     }
 }
 pub(super) fn open_records(a: &Rc<RefCell<App>>) {
@@ -213,6 +217,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         "case-feedback",
         "removal-feedback",
         "authoring-note",
+        "prepare-feedback",
     ]
     .iter()
     .any(|id| {
@@ -242,7 +247,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
                 View::Editor => "Working in the editor…",
                 View::Review => "Working in Review & submit…",
                 View::Removal => "Working on the removal request…",
-                View::Source => "Working in Source & wallet…",
+                View::Source => "Working in Account…",
                 View::Publications => "Refreshing publication status…",
                 View::Records => "Checking saved request history…",
             }
@@ -253,15 +258,6 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     hidden("history-attention", !s.journal.has_faults());
     hidden("source-funding-details", s.funding.is_none());
     hidden("publication-connect", s.account.is_some());
-    hidden("profile-candidate-controls", s.setup_candidate.is_none());
-    text(
-        "active-pins",
-        &s.profile
-            .as_ref()
-            .and_then(|p| swarm_core::versioning::identity(&p.deployment).ok())
-            .and_then(|identity| serde_json::to_string_pretty(&identity).ok())
-            .unwrap_or_default(),
-    );
 
     let _ = el("publisher-skip").set_attribute("href", &format!("#{}", view.heading()));
     let panels = doc().query_selector_all("[data-view]").unwrap();
@@ -302,6 +298,14 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     text(
         "publisher-context",
         &p.map(|p| {
+            if s.account.is_none() {
+                return if p.purpose.is_standard() {
+                    "Chiado testnet · Wallet not connected"
+                } else {
+                    "Earlier official work · Wallet not connected"
+                }
+                .into();
+            }
             format!(
                 "{} · Deployment {}…{} · Account {}",
                 progress::network(p.deployment.chain_id),
@@ -313,33 +317,22 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
                     .unwrap_or_else(|| "not connected".into())
             )
         })
-        .unwrap_or_else(|| "Draft mode · no source selected".into()),
+        .unwrap_or_else(|| "Official configuration unavailable · draft kept".into()),
     );
-    text(
-        "upload-prerequisite",
-        if p.is_none() {
-            "Set up your upload connection to send this file. You can write the description now."
-        } else if s.upload.is_none() {
-            "Apply Bee upload settings under Source & wallet."
-        } else {
-            "Upload is public and uses the applied Bee settings. Inspect the exact content before reviewing."
-        },
-    );
+    if view == View::Editor {
+        text(
+            "publisher-context",
+            if s.upload
+                .as_ref()
+                .is_some_and(|config| config["browser"] == true)
+            {
+                "Content preparation · storage uses Sepolia · moderation payment comes later on Chiado"
+            } else {
+                "Content preparation · using your upload connection"
+            },
+        );
+    }
     text("wallet-capability","Use a compatible Ethereum browser wallet for signing. If it is unavailable here, save your draft file before continuing in another browser.");
-    text(
-        "source-candidate",
-        &s.setup_candidate
-            .as_ref()
-            .map(|c| {
-                format!(
-                    "Candidate: {} · moderation {} · token {}",
-                    progress::network(c.profile.deployment.chain_id),
-                    c.profile.deployment.moderation.address,
-                    c.profile.deployment.token.address
-                )
-            })
-            .unwrap_or_default(),
-    );
     hidden("publication-review", s.draft.is_none());
     hidden("review-empty", s.draft.is_some());
     hidden("review-preparation", s.draft.is_none());
@@ -408,7 +401,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
                 p.deployment.moderation.address
             )
         })
-        .unwrap_or_else(|| "Choose a source and the account that will pay.".into()),
+        .unwrap_or_else(|| "Connect the account that will pay.".into()),
     );
     text(
         "review-account-summary",
@@ -419,7 +412,15 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
                 s.account
                     .as_ref()
                     .map(|v| format!("Account {}…{}", &v[..8], &v[v.len() - 4..]))
-                    .unwrap_or_else(|| "Connect your payment account".into())
+                    .unwrap_or_else(|| {
+                        if s.wallet_refresh_running || s.wallet_refresh_pending {
+                            "Checking the selected wallet's current account and network…".into()
+                        } else if let Some(code) = s.wallet_error {
+                            progress::explain(a, code, &presentation::error(code))
+                        } else {
+                            "Connect your payment account".into()
+                        }
+                    })
             )
         })
         .unwrap_or_else(|| "Choose your publishing source before paying.".into()),
@@ -427,19 +428,11 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     text("review-cost", &review_cost(&s));
     let resumed_upload = s.draft.as_ref().is_some_and(authoring::previous_upload);
     text(
-        "upload",
-        if resumed_upload {
-            "Check saved upload"
-        } else {
-            "Upload publication details"
-        },
-    );
-    text(
         "upload-progress",
         if s.uploaded {
             "Upload complete"
         } else if resumed_upload {
-            "Upload completed before interruption. Recheck it before payment."
+            "Upload completed before interruption. The payment action will verify it again without uploading another copy."
         } else {
             ""
         },
@@ -460,13 +453,12 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         if closed {
             "Choose active version"
         } else {
-            "Choose source or connect wallet"
+            "Connect payment wallet"
         },
     );
-    hidden("review-inspect", content::ready(a));
+    hidden("review-inspect", true);
     hidden("loadguidelines", s.draft.is_none() || s.guidelines);
     hidden("metadata-ack", s.draft.is_none() || !s.guidelines);
-    hidden("upload", s.uploaded || s.draft.is_none());
     hidden("metadata-upload-effect", s.uploaded || s.draft.is_none());
     let format = value("mimechoice");
     let exact = value("contenttype");
@@ -481,7 +473,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     }
     hidden("custom-format-field", value("mimechoice") != "custom");
     hidden("loadguidelines", s.guidelines);
-    text("loadguidelines", "Read publishing guidelines");
+    text("loadguidelines", "Retry guidelines");
     let r = s.journey.readiness;
     let capacity_blocked = s.profile.is_some() && s.account.is_some() && !r.journal;
     hidden("records-limit-note", !capacity_blocked);
@@ -497,8 +489,8 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     let _ = el("approve").set_attribute("data-primary", "true");
     let _ = el("submit").set_attribute("data-primary", "true");
     for (id, pending) in [
-        ("approvalreceipt", r.approval_open),
-        ("submissionreceipt", r.submission_open),
+        ("approvalreceipt", r.approval_manual),
+        ("submissionreceipt", r.submission_manual),
     ] {
         let destination = el(if pending {
             "payment-recovery-action"
@@ -518,11 +510,11 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     text("submissionreceipt", "Check payment");
     let _ = el("approvalreceipt").set_attribute(
         "data-primary",
-        if r.approval_open { "true" } else { "false" },
+        if r.approval_manual { "true" } else { "false" },
     );
     let _ = el("submissionreceipt").set_attribute(
         "data-primary",
-        if !r.approval_open && r.submission_open {
+        if !r.approval_open && r.submission_manual {
             "true"
         } else {
             "false"
@@ -537,6 +529,17 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         "resubmit-label",
         !r.submitted || s.profile.as_ref().is_some_and(|p| !p.purpose.is_standard()),
     );
+    hidden(
+        "resubmit-options",
+        !r.submitted || r.approval_open || r.submission_open,
+    );
+    if !r.approval_open
+        && !r.submission_open
+        && el("payment-followup").has_attribute("data-auto-open")
+    {
+        let _ = el("payment-followup").remove_attribute("open");
+        let _ = el("payment-followup").remove_attribute("data-auto-open");
+    }
     hidden("approval-note", !(r.approve || r.approval_open || r.submit));
     hidden(
         "submission-note",
@@ -554,15 +557,31 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
                     .is_some_and(|v| v.eq_ignore_ascii_case(&profile.deployment.moderation.address))
         })
     });
-    let payment_message = payment_state
+    let durable_payment = payment_state.as_ref().and_then(|pending| {
+        let p = s.profile.as_ref()?;
+        let who = s.account.as_ref()?;
+        s.journal
+            .load_current(p, who)
+            .ok()?
+            .into_iter()
+            .find(|r| recovery::identity(r) == recovery::identity(&pending.record))
+    });
+    let payment_message = durable_payment
         .as_ref()
-        .map(|p| match p.record["state"].as_str() {
+        .or_else(|| payment_state.as_ref().map(|p| &p.record))
+        .as_ref()
+        .map(|record| match record["state"].as_str() {
             Some("requesting") if s.busy => "Waiting for your wallet confirmation.",
-            Some("unchecked") => "Transaction submitted. Check payment to confirm its result.",
+            Some("unchecked") => {
+                "Transaction submitted. Confirmation is checked automatically in Review & submit."
+            }
             Some("requesting" | "unknown") => {
                 "Payment result uncertain. Check the saved request before sending again."
             }
-            Some("confirmed") => "Transaction confirmed.",
+            Some("confirmed") if record["action"] == "approve" => {
+                "Spending approval confirmed. Submit explicitly to pay the fee and create a case."
+            }
+            Some("confirmed") => "Submission confirmed. Open its verified case below.",
             Some("rejected") => "Cancelled in the wallet. No transaction hash was returned.",
             Some("reverted") => {
                 "Transaction failed on-chain. Check payment details before trying again."
@@ -595,7 +614,13 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
 }
 fn render_publication(s: &App, controls: bool) {
     if let Some(v) = &s.journey.publication {
-        text("publication-current-heading", &format!("Case {}", v.id));
+        text(
+            "publication-current-heading",
+            &v.title
+                .as_ref()
+                .map(|title| format!("Case {} · {title}", v.id))
+                .unwrap_or_else(|| format!("Case {}", v.id)),
+        );
         text(
             "publication-current-state",
             &if v.verified {
@@ -713,18 +738,8 @@ pub(super) fn after_action(a: &Rc<RefCell<App>>, action: Action, ok: bool, revis
     }
     if ok {
         match action {
-            Action::LoadProfile | Action::FetchProfile
-                if a.borrow().journey.view == View::Source =>
-            {
-                focus("source-candidate")
-            }
-            Action::UseProfile if a.borrow().journey.view == View::Source => focus("connect"),
             Action::Connect if a.borrow().journey.view == View::Source => {
-                let resume = a
-                    .borrow()
-                    .draft
-                    .as_ref()
-                    .is_some_and(authoring::previous_upload);
+                let resume = a.borrow().draft.is_some();
                 if resume {
                     show(a, View::Review, false);
                 } else {
@@ -732,28 +747,19 @@ pub(super) fn after_action(a: &Rc<RefCell<App>>, action: Action, ok: bool, revis
                 }
             }
             Action::PreviewDraft => show(a, View::Review, false),
+            Action::LoadGuidelines => open_ancestors(&el("guidelines")),
             Action::ImportDraft => show(a, View::Editor, false),
             Action::UploadContent | Action::CheckContent => {
-                let _ = el("inspection-tools").set_attribute("open", "");
+                focus(if area("description").value().trim().is_empty() {
+                    "title"
+                } else {
+                    "contentack"
+                });
             }
             Action::OpenPublication | Action::ReadCase => {
                 show(a, View::Publications, false);
                 if a.borrow().journey.publication.is_some() {
                     focus("publication-current-heading");
-                }
-            }
-            Action::CheckSubmissionReceipt | Action::CheckRemovalReceipt | Action::CheckReceipt => {
-                if let Ok((p, who, _)) = context(a) {
-                    if let Ok(records) = journal(a).load_current(&p, &who) {
-                        if records.iter().any(|r| {
-                            history::submission(r)
-                                && r["state"] == "confirmed"
-                                && (r["hash"] == value("txhash")
-                                    || r["resolution"]["hash"] == value("txhash"))
-                        }) {
-                            show(a, View::Publications, false);
-                        }
-                    }
                 }
             }
             _ => {}
@@ -771,6 +777,14 @@ pub(super) fn after_action(a: &Rc<RefCell<App>>, action: Action, ok: bool, revis
     ) && a.borrow().journey.view == View::Review
     {
         focus("transaction-feedback");
+    }
+    if ok
+        && matches!(
+            action,
+            Action::Approve | Action::Submit | Action::ApproveRemoval | Action::SubmitRemoval
+        )
+    {
+        poll(a);
     }
 }
 pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
@@ -887,6 +901,14 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
     let state = a.clone();
     let navigation = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
         let target = e.target().and_then(|v| v.dyn_into::<Element>().ok());
+        if target
+            .as_ref()
+            .is_some_and(|node| node.id() == "review-setup")
+        {
+            e.prevent_default();
+            focus("connect");
+            return;
+        }
         let Some(link) = target.and_then(|v| v.closest("[data-view-link]").ok().flatten()) else {
             return;
         };
@@ -958,12 +980,18 @@ fn poll(a: &Rc<RefCell<App>>) {
     } else {
         None
     };
-    let receipt = if view == View::Review {
+    let receipt = if matches!(view, View::Review | View::Removal) {
         progress::pending_receipt(a)
     } else {
         None
     };
-    if publication.is_none() && receipt.is_none() {
+    let refresh_funding = {
+        let s = a.borrow();
+        s.account.is_some()
+            && ((view == View::Review && s.draft.is_some())
+                || (view == View::Removal && s.removal.is_some()))
+    };
+    if publication.is_none() && receipt.is_none() && !refresh_funding {
         return;
     }
     a.borrow_mut().journey.polling = true;
@@ -998,7 +1026,14 @@ fn poll(a: &Rc<RefCell<App>>) {
                 .await?;
                 if owner.current(&a) {
                     if !text_selected() {
-                        text("transaction-feedback", &outcome.message);
+                        text(
+                            if view == View::Removal {
+                                "removal-feedback"
+                            } else {
+                                "transaction-feedback"
+                            },
+                            &outcome.message,
+                        );
                     }
                     let (p, who, _) = context(&a)?;
                     if journal(&a).load_current(&p, &who)?.iter().any(|r| {
@@ -1010,6 +1045,8 @@ fn poll(a: &Rc<RefCell<App>>) {
                     }
                 }
                 Ok(())
+            } else if refresh_funding && owner.current(&a) {
+                progress::refresh_funds_for(&a, false).await
             } else {
                 Ok(())
             }
@@ -1019,7 +1056,7 @@ fn poll(a: &Rc<RefCell<App>>) {
         if owner.current(&a) {
             if let Err(code) = result {
                 if !text_selected() {
-                    text(if view == View::Publications { "publication-feedback" } else { "transaction-feedback" },
+                    text(if view == View::Publications { "publication-feedback" } else if view == View::Removal { "removal-feedback" } else { "transaction-feedback" },
                     &format!("Automatic check could not finish. Previous evidence is historical; no transaction was sent. {}", presentation::error(code)));
                 }
             }

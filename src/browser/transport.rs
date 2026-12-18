@@ -5,6 +5,86 @@ use swarm_core::ModeratorProfile;
 use wasm_bindgen::{closure::Closure, prelude::*, JsCast};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestInit, Response};
+pub(crate) async fn read_swarm_resource<F, S>(
+    profile: &ModeratorProfile,
+    reference: &str,
+    is_current: F,
+    on_status: S,
+) -> Result<Vec<u8>>
+where
+    F: Fn() -> bool + 'static,
+    S: Fn(String) + 'static,
+{
+    let current = std::rc::Rc::new(is_current);
+    if !current() {
+        return Err("CANCELLED");
+    }
+    let limit = swarm_core::review::MAX_REVIEW_BYTES;
+    if let Some(network) = profile.browser_swarm_network {
+        let live = current.clone();
+        let check = Closure::<dyn FnMut() -> bool>::new(move || live());
+        let live = current.clone();
+        let status = Closure::<dyn FnMut(String)>::new(move |message| {
+            if live() {
+                on_status(message);
+            }
+        });
+        let options = js_sys::Object::new();
+        Reflect::set(&options, &JsValue::from_str("isCurrent"), check.as_ref())
+            .map_err(|_| "SWARM_READ_UNAVAILABLE")?;
+        Reflect::set(&options, &JsValue::from_str("onStatus"), status.as_ref())
+            .map_err(|_| "SWARM_READ_UNAVAILABLE")?;
+        let read = Reflect::get(&js_sys::global(), &JsValue::from_str("swarmReadBytes"))
+            .map_err(|_| "SWARM_READ_UNAVAILABLE")?
+            .dyn_into::<js_sys::Function>()
+            .map_err(|_| "SWARM_READ_UNAVAILABLE")?;
+        let pending = read
+            .call4(
+                &JsValue::UNDEFINED,
+                &JsValue::from_str(reference),
+                &JsValue::from_f64(limit as f64),
+                &JsValue::from_f64(network as f64),
+                &options,
+            )
+            .map_err(|_| "SWARM_READ_FAILED")?;
+        let value = JsFuture::from(js_sys::Promise::resolve(&pending))
+            .await
+            .map_err(|error| {
+                match Reflect::get(&error, &JsValue::from_str("message"))
+                    .ok()
+                    .and_then(|value| value.as_string())
+                    .as_deref()
+                {
+                    Some("CANCELLED") => "CANCELLED",
+                    Some("SWARM_READ_BUSY") => "SWARM_READ_BUSY",
+                    Some("SWARM_PEERS_UNAVAILABLE") => "SWARM_PEERS_UNAVAILABLE",
+                    Some("SWARM_READ_TIMEOUT") => "SWARM_READ_TIMEOUT",
+                    _ => "SWARM_READ_FAILED",
+                }
+            })?;
+        if !current() {
+            return Err("CANCELLED");
+        }
+        let array = value
+            .dyn_into::<Uint8Array>()
+            .map_err(|_| "SWARM_READ_FAILED")?;
+        if array.length() as usize > limit {
+            return Err("RESOURCE_TOO_LARGE");
+        }
+        let bytes = array.to_vec();
+        swarm_core::review::verify_reference(&bytes, reference).map_err(|e| e.0)?;
+        return Ok(bytes);
+    }
+    let url =
+        swarm_core::review::resource_url(&profile.gateway_url, &profile.metadata_path, reference)
+            .map_err(|e| e.0)?;
+    let bytes = fetch(&url, &RequestInit::new(), limit).await?;
+    if !current() {
+        return Err("CANCELLED");
+    }
+    Ok(bytes)
+}
+
 pub(crate) async fn rpc(profile: &ModeratorProfile, method: &str, params: Value) -> Result<Value> {
     if ![
         "eth_chainId",

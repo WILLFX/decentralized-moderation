@@ -34,6 +34,28 @@ pub struct Metadata {
 
 /// Raw unencrypted Swarm BMT reference. At this size one parent level suffices.
 pub fn swarm_reference(bytes: &[u8]) -> Result<String> {
+    Ok(format!(
+        "0x{}",
+        hex::encode(walk_swarm_chunks(bytes, |_, _, _| {})?)
+    ))
+}
+
+/// Raw chunks in upload order, children before their root. The reference and
+/// upload paths use the same BMT calculation and the same size limit.
+pub fn swarm_chunks(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut chunks = Vec::new();
+    walk_swarm_chunks(bytes, |address, payload, span| {
+        let mut data = (span as u64).to_le_bytes().to_vec();
+        data.extend_from_slice(payload);
+        chunks.push((format!("0x{}", hex::encode(address)), data));
+    })?;
+    Ok(chunks)
+}
+
+fn walk_swarm_chunks(
+    bytes: &[u8],
+    mut emit: impl FnMut([u8; 32], &[u8], usize),
+) -> Result<[u8; 32]> {
     if bytes.len() > MAX_REVIEW_BYTES {
         return Err(CoreError("SWARM_SIZE_LIMIT"));
     }
@@ -50,16 +72,22 @@ pub fn swarm_reference(bytes: &[u8]) -> Result<String> {
         addressed.extend_from_slice(&level);
         Keccak256::digest(addressed).into()
     }
-    let digest = if bytes.len() <= 4096 {
-        chunk(bytes, bytes.len())
+    let root = if bytes.len() <= 4096 {
+        let address = chunk(bytes, bytes.len());
+        emit(address, bytes, bytes.len());
+        address
     } else {
-        let children: Vec<u8> = bytes
-            .chunks(4096)
-            .flat_map(|part| chunk(part, part.len()))
-            .collect();
-        chunk(&children, bytes.len())
+        let mut children = Vec::new();
+        for part in bytes.chunks(4096) {
+            let address = chunk(part, part.len());
+            emit(address, part, part.len());
+            children.extend_from_slice(&address);
+        }
+        let address = chunk(&children, bytes.len());
+        emit(address, &children, bytes.len());
+        address
     };
-    Ok(format!("0x{}", hex::encode(digest)))
+    Ok(root)
 }
 
 pub fn verify_reference(bytes: &[u8], expected: &str) -> Result<()> {
@@ -264,12 +292,23 @@ pub fn resource_url(base: &str, path: &str, reference: &str) -> Result<String> {
     .map_err(|_| CoreError("INVALID_GATEWAY_URL"))
 }
 
+/// Require a canonical HTTP(S) origin, never a URL path or opaque "null" origin.
+pub fn application_origin(raw: &str) -> Result<String> {
+    let url = url::Url::parse(raw).map_err(|_| CoreError("INVALID_APPLICATION_ORIGIN"))?;
+    let origin = url.origin().ascii_serialization();
+    if !matches!(url.scheme(), "http" | "https") || origin == "null" || origin != raw {
+        return Err(CoreError("INVALID_APPLICATION_ORIGIN"));
+    }
+    Ok(origin)
+}
+
 pub fn separate_content_url(
     base: &str,
     path: &str,
     reference: &str,
     app_origin: &str,
 ) -> Result<String> {
+    let app_origin = application_origin(app_origin)?;
     let text = resource_url(base, path, reference)?;
     let url = url::Url::parse(&text).map_err(|_| CoreError("INVALID_GATEWAY_URL"))?;
     if url.origin().ascii_serialization() == app_origin {

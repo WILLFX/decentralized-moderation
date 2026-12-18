@@ -1,0 +1,321 @@
+diff --git a/src/worker_runtime.rs b/src/worker_runtime.rs
+index 383664e..209392d 100644
+--- a/src/worker_runtime.rs
++++ b/src/worker_runtime.rs
+@@ -38,6 +38,8 @@ pub struct Weeb3WorkerRuntime {
+     configured_network_id: Cell<Option<u64>>,
+     state: RefCell<RuntimeState>,
+     transition: Mutex<()>,
++    chunk_reads: RefCell<HashMap<u64, crate::retrieval_conventions::RetrieveAdmission>>,
++    chunk_pushes: RefCell<HashMap<u64, crate::retrieval_conventions::RetrieveAdmission>>,
+ }
+ 
+ #[wasm_bindgen]
+@@ -49,6 +51,8 @@ impl Weeb3WorkerRuntime {
+             configured_network_id: Cell::new(None),
+             state: RefCell::new(RuntimeState::default()),
+             transition: Mutex::new(()),
++            chunk_reads: RefCell::new(HashMap::new()),
++            chunk_pushes: RefCell::new(HashMap::new()),
+         }
+     }
+ 
+@@ -126,6 +130,89 @@ impl Weeb3WorkerRuntime {
+         }
+     }
+ 
++    // Bound the logical read, not its accounting. Closing admission wakes credit,
++    // pause and semaphore waits. Already dispatched exchanges keep their existing
++    // three-second deadline and settle their reservations before replying.
++    async fn bounded_chunk_response(&self, message: &Object) -> Result<Object, Object> {
++        let id = integer_property(message, "requestId")
++            .filter(|id| *id > 0 && *id <= 9_007_199_254_740_991)
++            .ok_or_else(|| error_response(400, "invalid requestId"))?;
++        let address = hex::decode(required_string(message, "address")?)
++            .ok().filter(|bytes| bytes.len() == 32)
++            .ok_or_else(|| error_response(400, "invalid chunk address"))?;
++        let admission = crate::retrieval_conventions::RetrieveAdmission::new();
++        {
++            let mut reads = self.chunk_reads.borrow_mut();
++            if reads.len() >= 4 || reads.contains_key(&id) {
++                return Err(error_response(429, "chunk read capacity occupied"));
++            }
++            reads.insert(id, admission.clone());
++        }
++        let _close = admission.close_on_drop();
++        let (sender, mut receiver) = crate::oneshot::channel();
++        if self.inner.chunk_port.0.try_send(crate::ChunkRetrieveRequest {
++            address,
++            chan: crate::ChunkRetrieveReply::Channel(sender),
++            cancel: None,
++            admission: Some(admission.clone()),
++            hedge_demand: None,
++        }).is_err() {
++            self.chunk_reads.borrow_mut().remove(&id);
++            return Err(error_response(503, "chunk queue unavailable"));
++        }
++        let result = match async_std::future::timeout(
++            std::time::Duration::from_secs(120), &mut receiver,
++        ).await {
++            Ok(result) if admission.is_open() => result
++                .map(|bytes| bytes_response(bytes.to_vec()))
++                .map_err(|_| error_response(502, "chunk retrieval failed")),
++            Ok(_) => Err(error_response(499, "chunk read cancelled")),
++            Err(_) => {
++                admission.close();
++                // Do not free the slot by abandoning the underlying future.
++                let _ = receiver.await;
++                Err(error_response(408, "chunk read timed out"))
++            }
++        };
++        self.chunk_reads.borrow_mut().remove(&id);
++        result
++    }
++    async fn bounded_push_response(&self, message: &Object) -> Result<Object, Object> {
++        let id = integer_property(message, "requestId")
++            .filter(|id| *id > 0 && *id <= 9_007_199_254_740_991)
++            .ok_or_else(|| error_response(400, "invalid requestId"))?;
++        let data = bytes_from_js(message, "data").filter(|data| (8..=4104).contains(&data.len()))
++            .ok_or_else(|| error_response(400, "invalid raw chunk"))?;
++        let address = bytes_from_js(message, "address").filter(|a| a.len() == 32)
++            .ok_or_else(|| error_response(400, "invalid address"))?;
++        let stamp = bytes_from_js(message, "stamp").filter(|s| s.len() == 113)
++            .ok_or_else(|| error_response(400, "invalid stamp"))?;
++        if crate::content_address(&data) != address { return Err(error_response(400, "chunk hash mismatch")); }
++        let admission = crate::retrieval_conventions::RetrieveAdmission::new();
++        {
++            let mut pushes = self.chunk_pushes.borrow_mut();
++            if !pushes.is_empty() { return Err(error_response(429, "upload in progress")); }
++            pushes.insert(id, admission.clone());
++        }
++        let _close = admission.close_on_drop();
++        let (sender, receiver) = crate::mpsc::bounded::<bool>(1);
++        let (slots, _) = crate::mpsc::bounded::<bool>(1);
++        if self.inner.chunk_push_port.0.try_send((data, false, address, stamp, sender, slots, None, Some(admission.clone()))).is_err() {
++            self.chunk_pushes.borrow_mut().remove(&id);
++            return Err(error_response(503, "upload queue unavailable"));
++        }
++        let result = match async_std::future::timeout(std::time::Duration::from_secs(120), receiver.recv()).await {
++            Ok(Ok(true)) if admission.is_open() => Ok(ok_response()),
++            Ok(_) => Err(error_response(502, "upload not confirmed")),
++            Err(_) => {
++                admission.close();
++                let _ = receiver.recv().await;
++                Err(error_response(408, "upload timed out"))
++            }
++        };
++        self.chunk_pushes.borrow_mut().remove(&id);
++        result
++    }
+     pub(crate) fn request_network(&self, message: &Object) -> Result<u64, Object> {
+         let network_id = required_network_id(message)
+             .ok_or_else(|| error_response(400, "weeb-3 request requires a supported networkId"))?;
+@@ -143,6 +230,22 @@ impl Weeb3WorkerRuntime {
+         let op = required_string(message, "op")?;
+ 
+         match op.as_str() {
++            "pushChunkBounded" => self.bounded_push_response(message).await,
++            "cancelPush" => {
++                let id = integer_property(message, "requestId")
++                    .ok_or_else(|| error_response(400, "requestId is required"))?;
++                if let Some(admission) = self.chunk_pushes.borrow().get(&id) { admission.close(); }
++                Ok(ok_response())
++            }
++            "retrieveChunkBounded" => self.bounded_chunk_response(message).await,
++            "cancelChunk" => {
++                let id = integer_property(message, "requestId")
++                    .ok_or_else(|| error_response(400, "requestId is required"))?;
++                if let Some(admission) = self.chunk_reads.borrow().get(&id) {
++                    admission.close();
++                }
++                Ok(ok_response())
++            }
+             "connectBootnodes" => self.connect_bootnodes_response(message, network_id).await,
+             "connections" => {
+                 let response = ok_response();
+diff --git a/src/lib.rs b/src/lib.rs
+index 46ae227..2055f90 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -362,6 +362,7 @@ impl Weeb3 {
+             chan_out,
+             slot_chan_out,
+             None,
++            None,
+         ));
+ 
+         let result = chan_in.recv().await.unwrap_or(false);
+@@ -1919,19 +1920,18 @@ impl Weeb3 {
+             while let Ok(incoming_request) = self.chunk_push_port.1.recv().await {
+                 for incoming_request in drain_ready(Some(incoming_request), &self.chunk_push_port.1)
+                 {
+-                    let (d, soc, checkad, stamp, feedback, slot_feedback, progress) =
++                    let (d, soc, checkad, stamp, feedback, slot_feedback, progress, admission) =
+                         incoming_request;
+ 
+-                    if feedback.is_closed() {
++                    if feedback.is_closed() || admission.as_ref().is_some_and(|a| !a.is_open()) {
+                         let _ = slot_feedback.try_send(true);
+                         continue;
+                     }
+ 
+-                    wait_transfer_unpaused(&self.transfer_paused).await;
+-
+-                    let permit = push_sem.acquire_arc().await;
++                    if !wait_transfer_unpaused_for_admission(&self.transfer_paused, &admission).await { continue; }
++                    let Some(permit) = retrieval_conventions::acquire_retrieve_permit(&push_sem, admission.as_ref()).await else { continue; };
+ 
+-                    if feedback.is_closed() {
++                    if feedback.is_closed() || admission.as_ref().is_some_and(|a| !a.is_open()) {
+                         let _ = slot_feedback.try_send(true);
+                         drop(permit);
+                         continue;
+@@ -1945,7 +1945,7 @@ impl Weeb3 {
+                     let log_start_ms = self.log_start_ms;
+                     let transfer_paused = self.transfer_paused.clone();
+                     spawn_local(async move {
+-                        wait_transfer_unpaused(&transfer_paused).await;
++                        if !wait_transfer_unpaused_for_admission(&transfer_paused, &admission).await { return; }
+                         let address = {
+                             let _permit = permit;
+                             push_chunk(
+@@ -1959,11 +1959,16 @@ impl Weeb3 {
+                                 &wings.physical_connections,
+                                 &refreshment,
+                                 Some(transfer_paused.clone()),
++                                admission.clone(),
+                             )
+                             .await
+                         };
+                         let _ = slot_feedback.try_send(true);
+ 
++                        if admission.is_some() {
++                            let _ = feedback.try_send(!address.is_empty());
++                            return; // The application performs bounded, exact full-object readback.
++                        }
+                         let chunk = if !address.is_empty() {
+                             wait_transfer_unpaused(&transfer_paused).await;
+                             retrieve_check_chunk(
+@@ -2005,6 +2010,7 @@ impl Weeb3 {
+                                         feedback,
+                                         slot_feedback,
+                                         progress,
++                                        admission,
+                                     ));
+                                 }
+                             }
+diff --git a/src/upload.rs b/src/upload.rs
+index 2755087..7beb04d 100644
+--- a/src/upload.rs
++++ b/src/upload.rs
+@@ -44,6 +44,7 @@ pub(crate) type ChunkUploadRequest = (
+     mpsc::Sender<bool>,
+     mpsc::Sender<bool>,
+     Option<UploadProgressSender>,
++    Option<crate::retrieval_conventions::RetrieveAdmission>,
+ );
+ pub(crate) type ChunkUploadSender = mpsc::Sender<ChunkUploadRequest>;
+ type StampFuture = Pin<Box<dyn Future<Output = (u64, Option<StampedChunk>)>>>;
+@@ -257,6 +258,7 @@ async fn enqueue_stamped_chunk(
+             result_chan_out,
+             slot_chan_out,
+             progress.clone(),
++            None,
+         ))
+         .ok()?;
+ 
+@@ -326,6 +328,7 @@ async fn pushsync_attempt(
+     control: StreamControl,
+     refresh_chan: mpsc::Sender<RefreshmentInstruction>,
+     result_chan: mpsc::Sender<bool>,
++    bounded: bool,
+ ) {
+     let ReservedPushPeer {
+         peer,
+@@ -334,7 +337,17 @@ async fn pushsync_attempt(
+         session,
+     } = selected;
+     // This task retains protocol and accounting ownership through its receipt.
+-    let success = pushsync_handler(peer, caddr, data, cstamp0, control, session).await;
++    let connection_id = session.connection_id();
++    let attempt = pushsync_handler(peer, caddr, data, cstamp0, control, session);
++    let success = if bounded {
++        match async_std::future::timeout(Duration::from_secs(15), attempt).await {
++            Ok(success) => success,
++            Err(_) => {
++                crate::accounting::retire_timed_out_session(&accounting_peer, connection_id, &refresh_chan);
++                false
++            }
++        }
++    } else { attempt.await };
+     if success {
+         apply_credit(&accounting_peer, req_price, &refresh_chan);
+     } else {
+@@ -554,6 +567,7 @@ pub async fn upload_resource(
+             result_chan_out,
+             slot_chan_out,
+             progress.clone(),
++            None,
+         ))
+         .is_err()
+     {
+@@ -1115,6 +1129,7 @@ pub async fn push_chunk(
+     physical_connections: &PhysicalConnectionMap,
+     refresh_chan: &mpsc::Sender<RefreshmentInstruction>,
+     transfer_paused: Option<Arc<TransferPause>>,
++    admission: Option<crate::retrieval_conventions::RetrieveAdmission>,
+ ) -> Vec<u8> {
+     if (!soc && data.len() > CHUNK_WITH_SPAN_SIZE) || data.len() > SOC_CHUNK_SIZE {
+         return vec![];
+@@ -1139,7 +1154,7 @@ pub async fn push_chunk(
+         |successes, errors| successes >= PUSH_CHUNK_CONFIRMATION_PEERS || errors >= max_error;
+     let paused = || transfer_paused.as_ref().is_some_and(transfer_pause_enabled);
+ 
+-    while !finished(success_count, error_count) {
++    while !finished(success_count, error_count) && admission.as_ref().is_none_or(|a| a.is_open()) {
+         drain_push_attempt_results(
+             &attempt_in,
+             &mut in_flight,
+@@ -1152,7 +1167,7 @@ pub async fn push_chunk(
+         }
+ 
+         if let Some(paused) = &transfer_paused {
+-            wait_transfer_unpaused(paused).await;
++            if !crate::retrieval_conventions::wait_transfer_unpaused_for_admission(paused, &admission).await { break; }
+             drain_push_attempt_results(
+                 &attempt_in,
+                 &mut in_flight,
+@@ -1194,7 +1209,7 @@ pub async fn push_chunk(
+ 
+         let mut selected_peer: Option<ReservedPushPeer> = None;
+ 
+-        while selected_peer.is_none() {
++        while selected_peer.is_none() && admission.as_ref().is_none_or(|a| a.is_open()) {
+             drain_push_attempt_results(
+                 &attempt_in,
+                 &mut in_flight,
+@@ -1276,7 +1291,7 @@ pub async fn push_chunk(
+             break;
+         };
+ 
+-        if paused() {
++        if paused() || admission.as_ref().is_some_and(|a| !a.is_open()) {
+             cancel_reserve(&selected_peer.accounting, selected_peer.price);
+             continue;
+         }
+@@ -1288,6 +1303,7 @@ pub async fn push_chunk(
+         let cstamp00 = cstamp0.clone();
+         let control0 = control.clone();
+ 
++        let bounded = admission.is_some();
+         wasm_bindgen_futures::spawn_local(async move {
+             pushsync_attempt(
+                 selected_peer,
+@@ -1297,6 +1313,7 @@ pub async fn push_chunk(
+                 control0,
+                 refresh_chan,
+                 attempt_out,
++                bounded,
+             )
+             .await;
+         });

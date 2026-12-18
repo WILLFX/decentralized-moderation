@@ -43,6 +43,7 @@ pub fn parse_profile(text: &str) -> Result<SearchProfile> {
     )?;
     crate::review::resource_url(&content_gateway, "bytes", &format!("0x{}", "01".repeat(32)))?;
     let profile = ModeratorProfile {
+        browser_swarm_network: None,
         purpose: raw.purpose,
         deployment: raw.deployment,
         rpc_url: raw.rpc_url,

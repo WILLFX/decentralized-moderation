@@ -35,6 +35,8 @@ pub struct ModeratorProfile {
     pub deployment: Deployment,
     pub rpc_url: String,
     pub gateway_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_swarm_network: Option<u64>,
     #[serde(default = "metadata_path", deserialize_with = "nullable_metadata_path")]
     pub metadata_path: String,
     #[serde(default = "content_path", deserialize_with = "nullable_content_path")]
@@ -188,6 +190,13 @@ pub fn validate_profile(mut profile: ModeratorProfile) -> Result<ModeratorProfil
         return Err(CoreError("SELECTED_VERSION_MISMATCH"));
     }
     profile.rpc_url = access_url(&profile.rpc_url)?;
+    if profile
+        .browser_swarm_network
+        .is_some_and(|network| network != 10)
+        || (profile.browser_swarm_network.is_some() && profile.metadata_path != "bytes")
+    {
+        return Err(CoreError("UNSUPPORTED_BROWSER_SWARM_NETWORK"));
+    }
     profile.gateway_url = access_url(&profile.gateway_url)?;
     if ![&profile.metadata_path, &profile.content_path]
         .iter()

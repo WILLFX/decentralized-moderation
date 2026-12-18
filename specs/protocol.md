@@ -374,6 +374,29 @@ initial cases, revealers receive neither rewards nor outcome-based freezes; only
 non-revealers are frozen. Every committed vote still needs settlement to release
 its outstanding-vote count.
 
+`settleUnrewarded(caseId, moderators)` lets any caller account for 1–32 supplied
+addresses from one terminal case without transferring rewards. In finalized cases
+it processes contrary and non-revealing votes; matching revealed winners are
+always skipped, including when integer rounding makes their reward zero. In
+unresolved cases it processes all recorded votes under the existing no-reward and
+non-reveal rules. Missing, duplicate and already-settled votes are harmless skips.
+Each processed vote emits the existing `Claimed` event with zero payment.
+
+Addresses can be discovered from this contract's `Committed` and `Challenged`
+events. Those logs are only discovery hints: stored case/vote data and registry
+obligations authenticate settlement. No caller-supplied verdict, freeze duration,
+reward amount or completeness claim is accepted. An omitted address remains
+unsettled. There is no stored participant queue or cursor, and 32 is a per-call
+work bound, not a participation or concurrency cap. Callers may use smaller batches.
+
+Single-vote `claim` behavior is unchanged and performs no optional assistance.
+Winners collect rewards independently. The batch reuses the existing vote and
+obligation settlement markers; it introduces no separate reward-credit ledger.
+The caller pays transaction gas and receives no bounty. Batching makes external
+enforcement easier but does not guarantee it occurs. Until a loss is actually
+accounted for, its freeze has not started and it does not by itself block new
+participation. Delayed accounting still adds the full existing penalty duration.
+
 Frozen time accumulates as `max(now, frozenUntil) + freezePerLoss`. It prevents new
 commitments/challenges and withdrawal during that period, without transferring
 stake away. The same stake can support concurrent cases; each settled contrary

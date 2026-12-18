@@ -133,6 +133,8 @@ contract Moderation is ReentrancyGuard {
 
     uint8 public constant MAX_CHALLENGES = 2;
     uint256 public constant MAX_TOPICS = 5;
+    // Transaction work bound only; neither case participation nor concurrency is capped.
+    uint256 public constant MAX_SETTLEMENT_BATCH = 32;
 
     /// @dev Retained public constant for older clients. Eligibility uses the
     ///      original opcode/history hash and a persistent round cache.
@@ -238,6 +240,7 @@ contract Moderation is ReentrancyGuard {
     error BadReveal();
     error SeedUnavailable();
     error NothingToClaim();
+    error BadSettlementBatch();
     error BadOutcome();
     error BadTopics();
     error FeeTooLow();
@@ -867,8 +870,8 @@ contract Moderation is ReentrancyGuard {
     ///      choice: both cost the same, so revealing is weakly better because it
     ///      keeps the chance of being paid.
     /// @dev Also callable on an UNRESOLVED case, and it has to be. A vote is
-    ///      settled here and nowhere else, and settling is what releases the
-    ///      moderator's open-vote count. Without this an unresolved case would
+    ///      settled by claim or the bounded no-reward batch. Accounting releases
+    ///      the moderator's open-vote count. Without this an unresolved case would
     ///      strand every committer's stake permanently, because
     ///      `StakeRegistry.withdraw` refuses while a vote is open.
     ///
@@ -888,15 +891,8 @@ contract Moderation is ReentrancyGuard {
 
         Vote storage vt = votes[caseId][m];
         if (vt.commitment == bytes32(0) || vt.settled) revert NothingToClaim();
-        vt.settled = true;
-
+        bool frozen = _settleVote(caseId, m, c, vt);
         uint256 paid;
-        // `Outcome.NONE` is 0 and `c.preliminary` is APPROVE or REJECT once drawn,
-        // so `revealed != preliminary` already catches the non-revealer on a
-        // resolved case; the first clause is what carries the unresolved one.
-        bool frozen = vt.revealed == uint8(Outcome.NONE)
-            || (resolved && vt.revealed != c.preliminary);
-        stakes.settle(caseId, m);
 
         if (!resolved) {
             emit Claimed(caseId, m, 0, frozen);
@@ -911,6 +907,41 @@ contract Moderation is ReentrancyGuard {
             if (paid != 0) address(token).safeTransfer(m, paid);
         }
         emit Claimed(caseId, m, paid, frozen);
+    }
+
+    /// @notice Permissionless, bounded accounting without reward transfers.
+    /// Addresses are discovery hints only. On-chain votes and the terminal case
+    /// determine eligibility and penalties. Omissions leave votes untouched.
+    /// Duplicate, absent and settled votes are skipped, as are all finalized
+    /// winners (even when their rounded reward is zero).
+    function settleUnrewarded(uint256 caseId, address[] calldata moderators)
+        external nonReentrant returns (uint256 settledCount)
+    {
+        if (moderators.length == 0 || moderators.length > MAX_SETTLEMENT_BATCH) revert BadSettlementBatch();
+        Case storage c = cases[caseId];
+        bool resolved = c.phase == uint8(Phase.FINALIZED);
+        if (!resolved && c.phase != uint8(Phase.UNRESOLVED)) revert BadPhase();
+
+        for (uint256 i; i < moderators.length; ++i) {
+            address m = moderators[i];
+            Vote storage vt = votes[caseId][m];
+            if (vt.commitment == bytes32(0) || vt.settled
+                || (resolved && vt.revealed == c.preliminary)) continue;
+            bool frozen = _settleVote(caseId, m, c, vt);
+            ++settledCount;
+            emit Claimed(caseId, m, 0, frozen);
+        }
+    }
+
+    /// @dev Shared accounting: no payout, and no change to the existing freeze rule.
+    /// Both callers validate terminal state and an unsettled, recorded vote first.
+    function _settleVote(uint256 caseId, address m, Case storage c, Vote storage vt)
+        internal returns (bool frozen)
+    {
+        vt.settled = true;
+        frozen = vt.revealed == uint8(Outcome.NONE)
+            || (c.phase == uint8(Phase.FINALIZED) && vt.revealed != c.preliminary);
+        stakes.settle(caseId, m);
     }
 
     /// @dev The pot over the number of coherent revealed votes. Fixed at

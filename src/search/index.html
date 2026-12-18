@@ -3,53 +3,33 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self' https: http://127.0.0.1:* http://localhost:* http://[::1]:*; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; worker-src 'self'; connect-src 'self' https: wss://*.libp2p.direct:* http://127.0.0.1:* http://localhost:* http://[::1]:*; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <meta name="referrer" content="no-referrer">
   <title>Swarm Search</title><link rel="stylesheet" href="./style.css">
 </head>
 <body>
   <a class="skip" href="#query">Skip to search</a>
-  <header class="site-header"><div class="header-inner"><a class="brand" href="#query">Swarm <span>Search</span></a><span id="source-summary">No source selected</span><a id="source-link" href="#source-settings">Source</a></div></header>
+  <header class="site-header"><div class="header-inner"><a class="brand" href="#query">Swarm <span>Search</span></a><span id="source-summary">Chiado testnet</span></div></header>
   <main id="search-main">
     <p id="boot" role="status">Loading search…</p>
     <section id="query" class="query step-card" aria-labelledby="query-heading">
-      <h1 id="query-heading">Discover on Swarm</h1><p class="hint">Explore content approved by your chosen community.</p><p id="search-prerequisite" class="hint">Choose a search source to begin.</p>
-      <button id="choose-source" data-primary="true">Choose a source</button><label for="topic">Topic</label>
-      <div class="query-line"><input id="topic" placeholder="e.g. biology" maxlength="4096" aria-describedby="topic-help topic-feedback"><button id="search" data-primary="true">Search</button></div>
-      <details><summary>About topic matching</summary><p id="topic-help" class="hint">Matches a complete topic, such as “biology”. Case and extra spaces are normalized.</p></details>
+      <h1 id="query-heading">Discover on Swarm</h1><p class="hint">Find community-approved content.</p><p id="search-prerequisite" class="hint"></p>
+      <label for="topic">Topics</label>
+      <textarea id="topic" rows="2" placeholder="biology&#10;education" maxlength="4096" aria-describedby="topic-help topic-feedback"></textarea>
+      <p id="topic-help" class="hint">Enter up to five topics, one per line. Use a complete topic name; spaces within a name are kept.</p>
+      <button id="search" data-primary="true">Search</button>
       <p id="topic-feedback" role="status" aria-live="polite"></p>
-      <details id="category-query"><summary>Search categories instead</summary>
-        <label for="graph">Local category graph</label><input type="file" id="graph" accept="application/json,.json">
-        <p class="hint">Get the graph from your chosen source. It groups topic queries; it does not create listings or moderation approval.</p>
-        <fieldset><legend>Choose up to five categories</legend><div id="categories">Choose a graph to see its categories.</div></fieldset>
-        <label class="check"><input type="checkbox" id="expanded" checked>Include descendants</label>
-        <label class="check"><input type="checkbox" id="all" checked>Match every selected group (uncheck for any group)</label>
-        <p id="category-preview" class="hint"></p><details><summary>Expanded topic keys</summary><pre id="category-keys"></pre></details><p id="category-feedback" role="status" aria-live="polite"></p>
-        <button id="category-search" data-primary="true">Search categories</button>
-      </details>
       <p id="pending-query" class="hint" role="status" aria-live="polite"></p>
     </section>
-    <details id="source-settings" class="step-card">
-      <summary>Choose a search source <span id="source-state"></span></summary>
-      <div class="settings">
-        <p>Choose the community whose approved listings you want to search. No wallet is needed.</p>
-        <label for="profile">Community search setup file</label><input type="file" id="profile" accept="application/json,.json">
-        <p class="hint">Use a file supplied by a community you trust. You’ll review the source before searching.</p>
-        <details id="source-url-settings"><summary>Use a profile link instead</summary><label for="profile-url">Profile URL</label><input id="profile-url" type="url" placeholder="https://…/reader.json" autocomplete="off" aria-describedby="source-help"><label for="profile-pin">Verification fingerprint</label><input id="profile-pin" spellcheck="false" autocomplete="off" placeholder="0x…" aria-describedby="source-help"><p id="source-help" class="hint">Copy both values from the same trusted community announcement. The fingerprint checks the file’s exact bytes; it does not establish who runs the service.</p><button id="load-profile-url">Read profile</button></details>
-        <p class="hint">This source stays in the current page. Choose it again after a reload.</p>
-        <p id="source-feedback" role="status" aria-live="polite"></p>
-        <div id="candidate" hidden><h2>Review this source</h2><details open><summary>Source to accept</summary><pre id="profile-review"></pre></details><details><summary>Full profile identity</summary><pre id="profile-pins"></pre></details><label class="check"><input id="trust-profile" type="checkbox">This is the deployment I intend to search.</label><button id="use-profile">Use this source</button></div>
-        <details id="active-details" hidden><summary>Active source details</summary><pre id="active-profile"></pre><p class="hint">Runtime and canonical-block checks verify identity and consistency through this RPC. They do not independently verify blockchain consensus.</p></details>
-      </div>
-    </details>
     <section id="result-section" aria-labelledby="results-heading">
       <div class="result-heading"><h2 id="results-heading" tabindex="-1">Results</h2><span id="range"></span></div>
-      <p id="applied-query"></p><p id="read-context" class="hint"></p>
-      <p id="notice" class="callout info" role="status" aria-live="polite">Choose a source to start.</p>
+      <p id="applied-query"></p>
+      <p id="ranking-progress" class="hint" role="status" aria-live="polite"></p>
+      <p id="notice" class="callout info" role="status" aria-live="polite">Search by topic. No wallet is needed.</p>
       <p id="search-error" class="callout error" role="alert"></p>
       <div id="results"></div>
       <div class="navigation" aria-label="Search progress and pages">
-        <button id="continue" hidden>Continue collecting</button><button id="previous" class="secondary" hidden>Previous page</button><button id="next" hidden>Next page</button><button id="retry" class="secondary" hidden>Retry metadata on this page</button><button id="cancel" class="secondary" hidden>Cancel read</button><button id="fresh" class="secondary" hidden>Search again at a fresh block</button>
+        <button id="previous" class="secondary" hidden>Previous page</button><button id="next" hidden>Next page</button><button id="retry" class="secondary" hidden>Retry unavailable descriptions</button><button id="cancel" class="secondary" hidden>Cancel read</button><button id="fresh" class="secondary" hidden>Refresh results</button>
       </div>
     </section>
     <footer><details><summary>About verification</summary>Read-only discovery. Authenticated metadata and registry membership do not certify content safety. Content opens separately after a current listing check.</details></footer>

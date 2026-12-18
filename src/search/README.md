@@ -1,46 +1,38 @@
 # Swarm Search
 
-The reader queries approved topic listings, authenticates metadata and opens
-content separately. It does not connect a wallet or sign transactions.
+Open the app, enter topics, select a result and open its content. The official
+source is supplied with the application. No wallet or Bee setup is required.
 
-Use the [participant guide](../../docs/PARTICIPANTS.md#discover-content) for the
-workflow and the [release entry](../../docs/releases/TESTNET_MVP.md) for the
-published build and public profiles.
+Enter up to five topics, one per line, and search. Results match any entered topic
+and show which topics matched. There is no matching-mode selector or category file.
 
-## Source and results
+Ranking is global across pages at one canonical block: scan from the highest
+possible match count down to one, exhausting each level before returning lower
+scores. Ties follow requested-topic and index order. Each claim appears once, from
+its first matching topic index. Topic overlap is authenticated on-chain, not
+inferred from descriptive text. This can reread indexes up to five times, but uses
+bounded memory rather than an accumulated result corpus.
 
-Reader accepts a local profile or an explicitly fetched public profile URL plus
-its expected Keccak-256 fingerprint. A link may prefill
-`#profile=<encoded URL>&fingerprint=<0x hash>`; it does not fetch or accept the
-profile automatically. Choose **Use this source** after reviewing it. Profile and
-query state remain in the current tab, not a permanent deployment preference.
+Collection continues automatically in sequential batches of at most 24 candidates
+until six results are ready or the search is exhausted. Progress shows the match
+level and scanned entries. Cancel stops collection; each completed batch retains
+its canonical checkpoint, so Resume search continues after cancellation or failure.
+Failed or cancelled batches cannot advance that checkpoint. Result controls are
+mounted after collection or explicit interruption, not rebuilt during each batch.
+Previous-page cursors are retained for the most recent 64 pages. Ranking and match labels describe the search snapshot;
+a fresh search is required to rank changed listings again.
+Each listing's origin
+must bind to an authenticated, finalized approval in the official persistent
+registry family. Metadata must match its Swarm reference and ordered topic keys.
 
-Search applies a normalized topic or category query and keeps the applied query
-separate from later edits. Source-block paging and provenance collection are
-bounded. Listing origins must bind uniquely to finalized LIST cases, and metadata
-must match its Swarm reference, schema and ordered topic keys.
+Selecting a result automatically checks current membership and provenance again.
+The content link appears only after verification, alongside the check time and a
+refresh action. Changing selection cancels the previous check and removes its
+link. Late responses cannot restore it. Content opens on a separate origin with
+no opener or referrer; a collection route remains available for collection content.
 
-**Check current listing** rereads membership, deployment and metadata at a fresh
-canonical block. Its content link records the check time. Content opens on another
-origin without an opener/referrer, using the profile's `contentPath` route. It
-cannot infer a raw-versus-collection access mode from a metadata MIME type.
-
-## Optional category files
-
-A local category file describes topic groupings; it does not create approvals or
-change the contract's topics. Version 1 uses:
-
-```json
-{"schemaVersion":1,"categories":[{"id":"biology","label":"Biology","topicKey":"<32-byte 0x topic key>","parents":[]}]}
-```
-
-Replace the placeholder with the actual topic key. A group can expand through its
-children. **Every group** means an intersection of selected groups; **any group**
-means their union. The preview shows the expanded query before execution.
-
-Limits are 256 category nodes, 1,024 edges, 5 selected terms, 16 queried topics,
-500 collected category rows and 10,000 provenance bindings. Profile paging allows
-1–20 display rows and a scan batch of 1–1,000 cases. Incomplete evidence does not
-produce a content-opening action.
+The shared protocol helpers also support approval checks in Publisher and Moderator.
+Their historical-case recovery is independent of Reader's current-index search.
+Separate historical indexes and arbitrary deployment profiles are not searched.
 
 Build with `bash build.sh search` from the repository root.

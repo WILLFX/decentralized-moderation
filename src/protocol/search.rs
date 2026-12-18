@@ -1,95 +1,16 @@
-//! Read-only registry discovery. Categories are local query data, not approval authority.
+//! Read-only registry discovery and authenticated approval bindings.
 use crate::{
     keccak256_hex,
     moderator::{CaseInfo, Uint256},
     CoreError, ModeratorProfile,
 };
-use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 type Result<T> = std::result::Result<T, CoreError>;
-pub const MAX_BINDINGS: usize = 10_000;
-pub const MAX_CATEGORY_ROWS: usize = 500;
 #[derive(Clone)]
 pub struct SearchProfile {
     pub access: ModeratorProfile,
     pub content_gateway: String,
     pub page_size: usize,
-    pub scan_size: usize,
-}
-pub fn parse_profile(text: &str) -> Result<SearchProfile> {
-    if text.len() > 65536 {
-        return Err(CoreError("CONFIG_TOO_LARGE"));
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct Raw {
-        #[serde(default)]
-        purpose: crate::ProfilePurpose,
-        deployment: crate::Deployment,
-        rpc_url: String,
-        gateway_url: String,
-        content_gateway_url: Option<String>,
-        metadata_path: Option<String>,
-        content_path: Option<String>,
-        guidelines_url: Option<String>,
-        page_size: Option<usize>,
-        scan_size: Option<usize>,
-    }
-    let raw: Raw = serde_json::from_str(text).map_err(|_| CoreError("INVALID_SEARCH_PROFILE"))?;
-    let content_gateway = crate::access_url(
-        raw.content_gateway_url
-            .as_deref()
-            .unwrap_or(&raw.gateway_url),
-    )?;
-    crate::review::resource_url(&content_gateway, "bytes", &format!("0x{}", "01".repeat(32)))?;
-    let profile = ModeratorProfile {
-        browser_swarm_network: None,
-        purpose: raw.purpose,
-        deployment: raw.deployment,
-        rpc_url: raw.rpc_url,
-        gateway_url: raw.gateway_url,
-        metadata_path: raw.metadata_path.unwrap_or_else(|| "bytes".into()),
-        content_path: raw.content_path.unwrap_or_else(|| "bzz".into()),
-        guidelines_url: raw
-            .guidelines_url
-            .unwrap_or_else(|| "./MODERATION_GUIDELINES.md".into()),
-        timing: crate::Timing {
-            clock_error_seconds: 0,
-            max_evidence_age_seconds: 30,
-            max_head_lag_seconds: 30,
-            inclusion_budget_seconds: 120,
-        },
-        display: None,
-    };
-    // Preserve the expanded Reader limit before normalization: purpose is present,
-    // display is absent. This encoding is only measured, never decoded again.
-    let mut encoded =
-        serde_json::to_value(&profile).map_err(|_| CoreError("INVALID_CONFIG_JSON"))?;
-    encoded["purpose"] = serde_json::json!(profile.purpose);
-    encoded
-        .as_object_mut()
-        .expect("profile object")
-        .remove("display");
-    if encoded.to_string().len() > crate::MAX_CONFIG_BYTES {
-        return Err(CoreError("CONFIG_TOO_LARGE"));
-    }
-    let access = crate::validate_profile(profile)?;
-    crate::review::resource_url(
-        &access.gateway_url,
-        "bytes",
-        &format!("0x{}", "01".repeat(32)),
-    )?;
-    let page_size = raw.page_size.unwrap_or(6);
-    let scan_size = raw.scan_size.unwrap_or(100);
-    if !(1..=20).contains(&page_size) || !(1..=1000).contains(&scan_size) {
-        return Err(CoreError("INVALID_SEARCH_LIMIT"));
-    }
-    Ok(SearchProfile {
-        access,
-        content_gateway,
-        page_size,
-        scan_size,
-    })
 }
 pub fn normalize_topic(input: &str) -> Result<(String, String)> {
     if input.encode_utf16().count() > 4096 {
@@ -126,18 +47,6 @@ pub struct Binding {
     pub metadata: String,
     pub topics: Vec<String>,
 }
-/// Keep the cap explicit. Returning false leaves all retained bindings unchanged.
-/// Callers must retain their staged cursor and mark provenance incomplete.
-pub fn retain_binding(bindings: &mut Vec<Binding>, binding: Binding) -> Result<bool> {
-    if bindings.len() > MAX_BINDINGS {
-        return Err(CoreError("INVALID_SCAN_STATE"));
-    }
-    if bindings.len() == MAX_BINDINGS {
-        return Ok(false);
-    }
-    bindings.push(binding);
-    Ok(true)
-}
 pub fn candidate(id: Uint256, c: &CaseInfo, topics: Vec<String>) -> Result<Option<Binding>> {
     if c.action_type > 1 || !(1..=5).contains(&c.topic_count) {
         return Err(CoreError("INVALID_CONTRACT_STATE"));
@@ -167,38 +76,6 @@ pub fn candidate(id: Uint256, c: &CaseInfo, topics: Vec<String>) -> Result<Optio
         metadata: c.meta_hash.clone(),
         topics: topics[..c.topic_count as usize].to_vec(),
     }))
-}
-#[derive(Clone, Debug)]
-pub enum Resolution {
-    Unresolved,
-    Ambiguous,
-    Resolved(Binding),
-}
-pub fn resolve(
-    bindings: &[Binding],
-    entry: &str,
-    topic: &str,
-    complete: bool,
-) -> Result<Resolution> {
-    if !complete {
-        return Ok(Resolution::Unresolved);
-    }
-    let mut unique: Vec<&Binding> = Vec::new();
-    for b in bindings {
-        if b.topics.iter().any(|t| t == topic)
-            && pair_hash(&b.claim, topic)? == entry
-            && !unique
-                .iter()
-                .any(|a| a.content == b.content && a.metadata == b.metadata && a.topics == b.topics)
-        {
-            unique.push(b)
-        }
-    }
-    Ok(match unique.len() {
-        0 => Resolution::Unresolved,
-        1 => Resolution::Resolved(unique[0].clone()),
-        _ => Resolution::Ambiguous,
-    })
 }
 pub fn decode_page(raw: &str, maximum: usize) -> Result<Vec<String>> {
     let bytes = hex::decode(
@@ -251,142 +128,4 @@ pub fn verify_entry(raw: &str) -> Result<()> {
         return Err(CoreError("INVALID_REGISTRY_ENTRY"));
     }
     Ok(())
-}
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Category {
-    pub id: String,
-    pub label: String,
-    #[serde(rename = "topicKey")]
-    pub topic_key: String,
-    pub parents: Vec<String>,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Graph {
-    pub schema_version: u8,
-    pub categories: Vec<Category>,
-}
-#[derive(Clone)]
-pub struct CategoryPlan {
-    pub terms: Vec<Vec<String>>,
-    pub topics: Vec<String>,
-    pub all: bool,
-}
-impl Graph {
-    pub fn parse(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() > 65536 {
-            return Err(CoreError("CATEGORY_GRAPH_TOO_LARGE"));
-        }
-        let g: Self = serde_json::from_slice(bytes.strip_prefix(&[239, 187, 191]).unwrap_or(bytes))
-            .map_err(|_| CoreError("INVALID_CATEGORY_GRAPH"))?;
-        if g.schema_version != 1 || g.categories.is_empty() || g.categories.len() > 256 {
-            return Err(CoreError("INVALID_CATEGORY_GRAPH"));
-        }
-        let mut ids = BTreeSet::new();
-        let mut keys = BTreeSet::new();
-        let mut edges = 0;
-        for c in &g.categories {
-            if !valid_text(&c.id, 128)
-                || !valid_text(&c.label, 200)
-                || !ids.insert(&c.id)
-                || !keys.insert(c.topic_key.to_lowercase())
-                || !crate::fixed_hex(&c.topic_key, 32, true)
-                || c.parents.len() > 256
-                || c.parents.iter().collect::<BTreeSet<_>>().len() != c.parents.len()
-            {
-                return Err(CoreError("INVALID_CATEGORY_GRAPH"));
-            }
-            edges += c.parents.len();
-        }
-        if edges > 1024
-            || g.categories
-                .iter()
-                .any(|c| c.parents.iter().any(|p| !ids.contains(p)))
-        {
-            return Err(CoreError("INVALID_CATEGORY_GRAPH"));
-        }
-        fn visit<'a>(id: &'a str, g: &'a Graph, marks: &mut BTreeMap<&'a str, u8>) -> Result<()> {
-            match marks.get(id) {
-                Some(1) => return Err(CoreError("CATEGORY_CYCLE")),
-                Some(2) => return Ok(()),
-                _ => {}
-            }
-            marks.insert(id, 1);
-            for p in &g.categories.iter().find(|c| c.id == id).unwrap().parents {
-                visit(p, g, marks)?
-            }
-            marks.insert(id, 2);
-            Ok(())
-        }
-        let mut marks = BTreeMap::new();
-        for c in &g.categories {
-            visit(&c.id, &g, &mut marks)?
-        }
-        Ok(g)
-    }
-    pub fn plan(&self, ids: &[String], expanded: bool, all: bool) -> Result<CategoryPlan> {
-        if ids.is_empty() || ids.len() > 5 || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
-        {
-            return Err(CoreError("INVALID_CATEGORY_TERMS"));
-        }
-        let mut terms = Vec::new();
-        let mut union = BTreeSet::new();
-        for id in ids {
-            if !self.categories.iter().any(|c| &c.id == id) {
-                return Err(CoreError("UNKNOWN_CATEGORY"));
-            }
-            let mut seen = BTreeSet::from([id.clone()]);
-            if expanded {
-                loop {
-                    let before = seen.len();
-                    for c in &self.categories {
-                        if c.parents.iter().any(|p| seen.contains(p)) {
-                            seen.insert(c.id.clone());
-                        }
-                    }
-                    if before == seen.len() {
-                        break;
-                    }
-                }
-            }
-            let keys = self
-                .categories
-                .iter()
-                .filter(|c| seen.contains(&c.id))
-                .map(|c| c.topic_key.to_lowercase())
-                .collect::<Vec<_>>();
-            union.extend(keys.iter().cloned());
-            terms.push(keys);
-        }
-        if union.len() > 16 {
-            return Err(CoreError("CATEGORY_QUERY_TOPIC_LIMIT"));
-        }
-        Ok(CategoryPlan {
-            terms,
-            topics: union.into_iter().collect(),
-            all,
-        })
-    }
-}
-fn valid_text(s: &str, max: usize) -> bool {
-    !s.is_empty()
-        && s.chars().count() <= max
-        && s.trim() == s
-        && !s
-            .chars()
-            .any(|c| c <= '\u{1f}' || ('\u{7f}'..='\u{9f}').contains(&c))
-}
-impl CategoryPlan {
-    pub fn matches(&self, topics: &[String]) -> bool {
-        let hits = self
-            .terms
-            .iter()
-            .map(|term| term.iter().any(|t| topics.contains(t)));
-        if self.all {
-            hits.fold(true, |a, b| a && b)
-        } else {
-            hits.fold(false, |a, b| a || b)
-        }
-    }
 }

@@ -56,8 +56,7 @@ duplicate, not two topics.
 
 Each topic key is Keccak-256 of the normalized topic's UTF-8 bytes. The JSON topic
 order must match the case's topic-key order. Reader and Moderator reject a mismatch.
-Topics are plain labels; an optional category graph can group them in a discovery
-client without changing the published topic keys or the contract.
+Topics are plain labels used to find listings in Search.
 
 ## References and access
 

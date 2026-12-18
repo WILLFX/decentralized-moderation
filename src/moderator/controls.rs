@@ -24,6 +24,8 @@ use swarm_core::{
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{HtmlAnchorElement, HtmlInputElement};
+#[path = "inline_image.rs"]
+mod inline_image;
 #[path = "journey.rs"]
 mod journey;
 pub(super) fn install_journey(app: Rc<RefCell<App>>) {

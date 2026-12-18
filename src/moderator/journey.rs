@@ -290,6 +290,7 @@ pub(super) fn now() -> Option<f64> {
         .filter(|n| n.is_finite())
 }
 pub(super) fn render(app: &App) {
+    super::inline_image::render(app);
     let j = &app.controls.journey;
     // Home entry points keep the same position with or without a wallet.
     support_panels(app);

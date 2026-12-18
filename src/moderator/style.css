@@ -33,3 +33,5 @@
 .case-lookup { margin-block: 1.5rem; }
 .case-lookup .inline-field input { flex: 1 1 18rem; }
 #home-attention .empty-state { padding: 1rem; }
+#submitted-image-preview { margin: 1rem 0; }
+#submitted-image:not([hidden]) { display: block; max-width: 100%; max-height: min(52vh, 520px); width: auto; height: auto; object-fit: contain; margin: 0 auto .5rem; }

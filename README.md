@@ -29,8 +29,9 @@ storage funding.
 
 You can use your own wallet and Bee connection, or services supplied by an operator.
 You do not need to deploy contracts or operate a Bee node to participate when those
-services are supplied. Other operators can deploy the same software and distribute
-their own profiles. The websites select a deployment through configuration.
+services are supplied. The applications include the official deployment configuration.
+Participants do not supply deployment profiles. Earlier contracts retain their own
+records; use the application associated with that work.
 
 ## How review works
 

@@ -6,15 +6,14 @@ configuration is in the [operator guide](OPERATORS.md).
 
 ## Deployment identity and chain reads
 
-A public profile identifies the chain, moderation contract, registries, token,
+Bundled official configuration identifies the chain, moderation contract, registries, token,
 runtime code hashes and immutable guidelines identity. Persistent-family profiles
 also pin the shared authority and known moderation versions. During deployment
 verification, clients compare runtime code, contract links and the contract's guidelines version/hash
 with the profile pins. This does not fetch or authenticate the guidelines document.
 Moderator checks document bytes when loading review material; Publisher checks
 them when loading guidelines. Reader checks the contract pins without loading
-the document. A profile must come from a source the participant chooses to trust;
-its fingerprint identifies bytes, not the person who distributed them.
+the document. Participants trust the application distribution for these official identities; runtime configuration cannot replace them with a supplied profile.
 
 Contract reads and receipts are pinned to canonical block hashes and rechecked
 when an operation completes. The selected RPC supplies that chain evidence.
@@ -74,23 +73,42 @@ Chiado operating range. Outside that range an uncached, expired seed can prevent
 positive-bit admission. Zero-bit admission needs no seed lookup. Earlier
 deployments retain their original rules.
 
-Selection starts from the staked-address count fixed at case opening. It is not a fixed
-admission roster: new identities can stake after a selection seed becomes known.
+Selection starts from the staked-address count fixed at case opening. In the current
+family, the uninterrupted stake period must start before the relevant committee seed
+block, including at zero required bits. Withdrawal clears that period; restaking starts
+a new one. Earlier registries do not retroactively gain this check.
 One stake per address and frozen time impose costs; they do not identify a unique
 person. Block-derived randomness can also be influenced by block production.
 
 Rewards follow agreement with the final outcome. They are not a contract assessment
 of a participant's honesty or correctness. Frozen-time penalties tie up stake
-rather than confiscating it. Phase advancement has no separate funded keeper
-reward, so someone must choose to pay its gas. Each group still needs the configured
+rather than confiscating it. Outcome completion and settlement have no separate funded keeper
+reward, so someone must choose to pay their gas. Each group still needs the configured
 minimum number of reveals to produce a new outcome.
 
 ## Content and storage
 
 Metadata and guideline hash checks identify exact documents. Moderators apply the
 content rules; an authenticated description is not automatically a truthful one.
-Submitted content opens on another origin so it does not share the application's
-browser storage. A different URL path on the same origin is insufficient.
+External content links require another origin. A different URL path on the same
+origin is insufficient to separate browser storage.
+
+The current applications allow framed and inherited-origin pages, but reject insecure
+contexts and opaque origins. They use the effective security origin rather than
+`location.origin`, which can be `"null"` for `about:srcdoc`. External content links
+must have a different origin. Permitted raster images may be shown inline after
+their bytes are verified against the case's content reference.
+
+Allowing a frame does not isolate it from an unsandboxed same-origin parent.
+The viewer and other code executing at that origin remain within the application's
+trust boundary. CSP and `noopener` do not separate same-origin browser storage.
+Hosts must not treat different paths as isolation from arbitrary active content.
+
+Moving to a different origin does not move browser storage. Use an encrypted
+recovery export and its password through the normal import path, and keep the
+original site data until its work is complete. Swarm references identify immutable
+builds; publishing a new collection does not change an older collection's behavior.
+
 
 Swarm storage depends on postage and service availability. An approved listing
 neither renews storage nor removes dangerous bytes from the network. Readers check

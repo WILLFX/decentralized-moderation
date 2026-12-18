@@ -1,23 +1,27 @@
 # Testnet MVP
 
-Released 4 November 2026. The release includes Swarm Publish, Swarm Review and
-Swarm Search, with moderation contracts on Chiado and websites on Swarm testnet.
-The website release information was updated on 7 December 2026.
+Updated 18 December 2026. Swarm Publish, Swarm Review and Swarm Search use
+moderation contracts on Chiado and content storage on Swarm testnet.
 
-Website source revision: [`4d23e3fa86a1eb6fa8fc9ae899391df755ef7e43`](https://github.com/WILLFX/decentralized-moderation/tree/4d23e3fa86a1eb6fa8fc9ae899391df755ef7e43).
-Contract source revision: [`4d23e3fa86a1eb6fa8fc9ae899391df755ef7e43`](https://github.com/WILLFX/decentralized-moderation/tree/4d23e3fa86a1eb6fa8fc9ae899391df755ef7e43).
-The registry family was activated on 2 December 2026. Its current moderation
-version was activated on 7 December 2026, retaining the same stakes and index.
-The [release manifest](../../deployments/chiado/manifest.json) contains the website
-references and public asset checksums. Documentation and connection profiles can
-be updated independently of these published application bytes.
+The current registry family was activated on 18 December. It records uninterrupted
+staking periods and enforces stake eligibility before committee randomness becomes
+known. This is a new family, not a migration of the previous family's balances,
+cases or index. The TEST token and authorization Safe are unchanged.
+
+[Release revision `b39dd20`](https://github.com/WILLFX/decentralized-moderation/tree/b39dd20ef7473ea1c8d9c5b5fd9e23fd618940cc)
+contains the deployed profiles, published website bundles, asset hashes and links.
+The contracts and application implementation come from
+[`43c0d0a`](https://github.com/WILLFX/decentralized-moderation/tree/43c0d0abbe54fc25f356f015f344f1fb623f5ef2);
+the website builds also include the updated deployment profiles in the release revision.
+The [release manifest](../../deployments/chiado/manifest.json) records the collection
+references and asset checksums.
 
 ## Open a website
 
-A Bee or gateway connects your browser to Swarm. Choose one connected to **Swarm
-testnet, network ID 10**. The links below use a Bee running on your own device at
-its standard local address. If you use an operator's gateway, open
-`<gateway>/bzz/<website-reference>/` with the same reference.
+Use the weeb-3 links below without installing Bee. The applications include
+the official deployment configuration. Search needs no wallet or storage account.
+Local Bee links are also provided for operators who run a node on Swarm testnet
+(network ID 10).
 
 | Website | Open through a local Bee | Swarm reference |
 | --- | --- | --- |
@@ -39,24 +43,13 @@ shared hosting service. You may use your own Bee, an operator's service or a
 compatible gateway. [Participant guidance](../PARTICIPANTS.md) explains the three
 journeys; [operator guidance](../OPERATORS.md) explains service configuration.
 
-## Public connection profiles
+## Deployment configuration
 
-Download the JSON file for the website and accept it through its existing Source
-controls. These are **local-Bee presets**, not personal node records. They contain
-the released contract identities and standard loopback read addresses. A publisher
-supplies their own upload connection and usable batch, or uses an operator's
-profile with those settings. No private access credentials or project-owned stamp
-is distributed in these files.
-
-| Content access | Publisher | Moderator | Reader |
-| --- | --- | --- | --- |
-| Raw files, including the in-page file uploader | [Publisher profile](../../deployments/chiado/profiles/raw/publisher.json) | [Moderator profile](../../deployments/chiado/profiles/raw/moderator.json) | [Reader profile](../../deployments/chiado/profiles/raw/reader.json) |
-| Bee files and collections opened through `/bzz` | [Publisher profile](../../deployments/chiado/profiles/collections/publisher.json) | [Moderator profile](../../deployments/chiado/profiles/collections/moderator.json) | [Reader profile](../../deployments/chiado/profiles/collections/reader.json) |
-
-Keep the content access mode consistent across a submission's publisher, moderator
-and reader connections. Operators using hosted or different Bee services can adapt
-these public profiles without changing the deployment pins. See
-[matching content access](../OPERATORS.md#match-content-access).
+The JSON files in [profiles/](../../deployments/chiado/profiles/) are build and
+operator inputs. Participants do not import them into the released applications.
+The apps authenticate the bundled deployment pins before consequential actions.
+Publisher also supports an optional user-supplied Bee connection; it does not
+replace the official contract identities.
 
 ## Chiado deployment
 
@@ -66,11 +59,11 @@ and staking token, with 16 decimal places.
 
 | Contract | Address |
 | --- | --- |
-| Moderation | [`0xec77124452fd228ee5672e7557e0e086cfdf2b5d`](https://gnosis-chiado.blockscout.com/address/0xec77124452fd228ee5672e7557e0e086cfdf2b5d) |
-| Stake registry | [`0xf6da05e8ed7340164a2e4ea78089df0c17478be8`](https://gnosis-chiado.blockscout.com/address/0xf6da05e8ed7340164a2e4ea78089df0c17478be8) |
-| Topic index | [`0x68eb54068ed1d6e980b2f69eb1dd0636adafc41c`](https://gnosis-chiado.blockscout.com/address/0x68eb54068ed1d6e980b2f69eb1dd0636adafc41c) |
+| Moderation | [`0xfc4033d802c21123b7227d65ff479fddd8605c09`](https://gnosis-chiado.blockscout.com/address/0xfc4033d802c21123b7227d65ff479fddd8605c09) |
+| Stake registry | [`0x846069a23ed1d36703ddffbea210a930548bd36c`](https://gnosis-chiado.blockscout.com/address/0x846069a23ed1d36703ddffbea210a930548bd36c) |
+| Topic index | [`0x3146eeea538bd13912b4b72afc4dd270952c5715`](https://gnosis-chiado.blockscout.com/address/0x3146eeea538bd13912b4b72afc4dd270952c5715) |
 | TEST token | [`0xf6edbdb55c58f3fb2a4346bea561af3526119dca`](https://gnosis-chiado.blockscout.com/address/0xf6edbdb55c58f3fb2a4346bea561af3526119dca) |
-| Replacement authority | [`0xe0ef92c380a52680c877fc6ce2cad5d2d9272b26`](https://gnosis-chiado.blockscout.com/address/0xe0ef92c380a52680c877fc6ce2cad5d2d9272b26) |
+| Replacement authority | [`0x14885cd0e1fc2f403e8dc4d867fa6c1e5567c1e0`](https://gnosis-chiado.blockscout.com/address/0x14885cd0e1fc2f403e8dc4d867fa6c1e5567c1e0) |
 
 The [deployment configuration](../../deployments/chiado/deployment.json) includes
 the contract code hashes, guidelines identity and known moderation versions used
@@ -96,16 +89,26 @@ It authorizes exact moderation code and settings with a fixed **10-minute notice
 Earlier registered versions retain the ability to finish their existing cases.
 See the [persistent-registry interface](../../specs/persistent-registries.md).
 
-For a stake, case or listing at an earlier deployment, select its
-[existing-work profile](../../deployments/chiado/existing-work/README.md).
-Those profiles preserve the original source for completion, refunds, eligible
-withdrawals and discovery while blocking new payments and fresh staking in the
-matching clients. Approvals from the previous version of this family remain in its shared index.
-Approvals at separate earlier deployments remain at their original indexes.
+Earlier families retain their own stakes, cases, refunds and indexes. They were
+not retired by this release. Use the application and contract associated with
+that work; an old case number does not identify a case in the new family.
+The new family's index does not aggregate those older listings.
 
-Use the case's actual deadlines. Scheduling, block availability and the calls that
-advance a phase affect when actions become available. Full rules are in the
+Commitments are bound to the expected round. Eligibility widens independently
+for each committee. The current stake period must begin before that committee's
+seed block, even when selection reaches zero required bits. Withdrawal clears
+the period; restaking starts a new one.
+
+Committee A-to-B progression and reveal opening follow scheduled chain time
+without a separate closing transaction. If initial A closes with no commitments,
+it becomes unresolved with a publisher refund. With fewer than three commitments,
+B is skipped and A's voters retain a full scheduled reveal window. Outcome drawing,
+finalization, claims and refunds still require transactions. Full rules are in the
 [protocol reference](../../specs/protocol.md).
+
+Anyone can settle up to 32 supplied unrewarded votes from one terminal case using
+`settleUnrewarded`. Winning rewards remain available through `claim`. This reduces
+settlement work but does not guarantee that someone will pay its gas.
 
 The TEST contract has a public `faucet()` that mints 1,000 TEST to its caller.
 Operators can use it to fund test accounts or distribute TEST to participants.

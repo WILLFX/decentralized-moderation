@@ -10,7 +10,8 @@ These folders contain complete, checked-in browser builds:
 
 Each build contains `index.html`, its JavaScript wrapper, `.wasm.gz`,
 `MODERATION_GUIDELINES.md` and `asset-hashes.json`. Styles and startup code are
-already included in the HTML. Keep all five files together. The loader decompresses
+already included in the HTML. Keep the full directory together, including `swarm/`
+and Publisher's storage modules; verify all entries in `asset-hashes.json`. The loader decompresses
 the Wasm; serve `.wasm.gz` as a file without adding a `Content-Encoding: gzip` header.
 
 ## Run or upload
@@ -28,11 +29,13 @@ a `file://` URL.
 
 To deploy on Swarm, upload the contents of one site folder as a collection with
 `index.html` as its default document, using your Bee connection and postage batch.
-Do not upload the parent `sites/` folder as a single application. The same site
-folder can be served by a static HTTPS host.
+Do not upload the parent `sites/` folder as a single application. A static HTTPS
+host can also serve each complete directory. Secure, non-opaque browser contexts
+are required. Framed startup is allowed, but an unsandboxed same-origin parent
+can access application state; see the [content boundary](../OPERATORS.md#match-content-access).
 
-Use the websites' existing connection controls to select your deployment and
-services. Public testnet profiles and published Swarm links are in the
+The official deployment is bundled. Publisher's optional Bee settings do not
+replace contract pins. Published links and operator profile inputs are in the
 [release entry](../releases/TESTNET_MVP.md). Personal credentials, wallets and
 recovery files are not part of these builds.
 

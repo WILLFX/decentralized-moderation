@@ -1,7 +1,7 @@
 {
   "name": "Decentralized Moderation testnet MVP",
-  "publishedDate": "2026-12-07",
-  "sourceRevision": "4d23e3fa86a1eb6fa8fc9ae899391df755ef7e43",
+  "publishedDate": "2026-12-18",
+  "sourceRevision": "43c0d0abbe54fc25f356f015f344f1fb623f5ef2",
   "sourceRepository": "https://github.com/WILLFX/decentralized-moderation",
   "moderationChainId": 10200,
   "swarmNetworkId": 10,
@@ -10,13 +10,13 @@
   "sites": [
     {
       "role": "moderator",
-      "swarmReference": "9cdce3a4723fb150c0696b1dd5108d37403271d38f20ff9f8461d65228c76105",
-      "archiveSha256": "734dd6ba72d97227a6b806e6d860503f969ad422d3d8d245480701994ab00c17",
+      "swarmReference": "05aa9220d88f70b5e4e05d4c501477f77f96ef5d05311a5f7000f1c2b6881ffc",
+      "archiveSha256": "61cfd95f66d42bb4b0835d27c4f5fe965e439793b26157daf5ec6141bb44a6a6",
       "assets": [
         {
           "name": "index.html",
-          "sha256": "32e15c2624673340d7298450356182f2cfff7bb05dc8f9c1e8dc871f3e243b4c",
-          "bytes": 40633
+          "sha256": "cf283350aadafe1c18157a875d3995a2dd0e170d1ab3b1fea485792974e4a1a5",
+          "bytes": 42496
         },
         {
           "name": "MODERATION_GUIDELINES.md",
@@ -25,30 +25,70 @@
         },
         {
           "name": "swarm_moderator.js",
-          "sha256": "595414850053045e6b2fa8086917e20e164cd92a60d2b36876ee40c2c2577f9c",
-          "bytes": 43644
+          "sha256": "1b240529b32a38265c9390321ddd58aef22aab59568d4e46f86322a321e8eb3d",
+          "bytes": 48663
         },
         {
           "name": "swarm_moderator_bg.wasm.gz",
-          "sha256": "cf5beef8936d0f33b30c5b047925e2e611ea7662ffb251a4a51987040da2668e",
-          "bytes": 478529
+          "sha256": "51530bb213fc6f6cef400a0e79728c24881310dde75eca87cbd42fd14ad52cc1",
+          "bytes": 537928
+        },
+        {
+          "name": "swarm/read.js",
+          "sha256": "f2e4a132e5ccdc15b396943e4ea981972203e4941c35b64404872414ff690c8a",
+          "bytes": 3867
+        },
+        {
+          "name": "swarm/reader-worker.js",
+          "sha256": "d6e801f7635dd6f4b1546942cd65805be679d4cae8166e5772a73686b85365dc",
+          "bytes": 7665
+        },
+        {
+          "name": "swarm/peers.js",
+          "sha256": "e4bdd99f0416f23bae32fec22c5896f76520053a1c705fe25fde46ded73f046b",
+          "bytes": 1302
+        },
+        {
+          "name": "swarm/weeb_3.js",
+          "sha256": "32d9fa14e2a3488b4c5fe481fcd882f3d2a54b87043a8e4b67e5f9a6f9374904",
+          "bytes": 94270
+        },
+        {
+          "name": "swarm/weeb_3_bg.wasm.gz",
+          "sha256": "777e509b63adc97713bdcfa2480a281b580cef31c1873656bda269c289dc6a25",
+          "bytes": 1182599
+        },
+        {
+          "name": "swarm/LICENSE",
+          "sha256": "dbcebad61666da297172cd59b3f364c22f8f02f17082f047f93cf6c5b9e65904",
+          "bytes": 1071
+        },
+        {
+          "name": "swarm/snippets/web3-0742d85b024bb6f5/inline0.js",
+          "sha256": "e0bb201521f4b8f1376499755278783ad46f4cc7a86bc803fef2dc5b6d264ba9",
+          "bytes": 58
+        },
+        {
+          "name": "swarm/snippets/weeb_3-03f860286800ffdb/static/hls_loader.js",
+          "sha256": "7bfa3a1709a468b88171a801a0624b517d6767e998e096eec885b9640b7ca468",
+          "bytes": 1451
         },
         {
           "name": "asset-hashes.json",
-          "sha256": "527d530cb97b0a300d466dc4373d717f0dabfefe07b48d04f318e4a0fe021e29",
-          "bytes": 377
+          "sha256": "c722b79f29d78231757e57e46a2babc3ffeaf0e4318fc242f38cd242b08a1ae4",
+          "bytes": 1175
         }
       ]
     },
     {
       "role": "publisher",
-      "swarmReference": "9731817cb4db26f163b38fd0641a517d4c1744872ae9c1189239d35b3d5ec954",
-      "archiveSha256": "e96008ae8748bd3cf65d6151317cf8914e803ffa2998ebfdd1de3538f1e03373",
+      "swarmReference": "ea69b9685cd4768087a5608bc5ea8b0e1c7c00eb1df10441ae841cb00fb06a47",
+      "archiveSha256": "fa8b0003bbe901969fdcbe563f65efae02327bd6ddc7e04193c4514284d5694e",
       "assets": [
         {
           "name": "index.html",
-          "sha256": "91c11c28a6f6d143413206c00eb84309797f7effb967dc0d13357d90643220ca",
-          "bytes": 42460
+          "sha256": "579593c02191421d0866f34ffad4297b3e21253b80f17cd2ef1450c486339d84",
+          "bytes": 45350
         },
         {
           "name": "MODERATION_GUIDELINES.md",
@@ -57,30 +97,80 @@
         },
         {
           "name": "swarm_publisher.js",
-          "sha256": "67a0df9314afcfc01329a82e189ccd2c6cd9789b040b78faba525dd9bca98ae4",
-          "bytes": 47860
+          "sha256": "c2a46af75440fbd80812461a720612d705d7d089e1d232b336eddc8ec54f5784",
+          "bytes": 52702
         },
         {
           "name": "swarm_publisher_bg.wasm.gz",
-          "sha256": "1f25e3bfc29c9bbf6edd71bb0141d3372b4d15d28eb47ad76940bb4c52c5d778",
-          "bytes": 480797
+          "sha256": "1daf4b13e77176b382c4826fb552c532e06c1d226d6ef931fa4fb0ec434d2028",
+          "bytes": 537343
+        },
+        {
+          "name": "swarm/read.js",
+          "sha256": "f2e4a132e5ccdc15b396943e4ea981972203e4941c35b64404872414ff690c8a",
+          "bytes": 3867
+        },
+        {
+          "name": "swarm/reader-worker.js",
+          "sha256": "d6e801f7635dd6f4b1546942cd65805be679d4cae8166e5772a73686b85365dc",
+          "bytes": 7665
+        },
+        {
+          "name": "swarm/peers.js",
+          "sha256": "e4bdd99f0416f23bae32fec22c5896f76520053a1c705fe25fde46ded73f046b",
+          "bytes": 1302
+        },
+        {
+          "name": "swarm/weeb_3.js",
+          "sha256": "32d9fa14e2a3488b4c5fe481fcd882f3d2a54b87043a8e4b67e5f9a6f9374904",
+          "bytes": 94270
+        },
+        {
+          "name": "swarm/weeb_3_bg.wasm.gz",
+          "sha256": "777e509b63adc97713bdcfa2480a281b580cef31c1873656bda269c289dc6a25",
+          "bytes": 1182599
+        },
+        {
+          "name": "swarm/LICENSE",
+          "sha256": "dbcebad61666da297172cd59b3f364c22f8f02f17082f047f93cf6c5b9e65904",
+          "bytes": 1071
+        },
+        {
+          "name": "swarm/snippets/web3-0742d85b024bb6f5/inline0.js",
+          "sha256": "e0bb201521f4b8f1376499755278783ad46f4cc7a86bc803fef2dc5b6d264ba9",
+          "bytes": 58
+        },
+        {
+          "name": "swarm/snippets/weeb_3-03f860286800ffdb/static/hls_loader.js",
+          "sha256": "7bfa3a1709a468b88171a801a0624b517d6767e998e096eec885b9640b7ca468",
+          "bytes": 1451
+        },
+        {
+          "name": "storage.js",
+          "sha256": "4bb816bbb19fe4cf7efd78a145bcc13ed0a62a1bd0998356b07fcfc47a4aaa60",
+          "bytes": 57424
+        },
+        {
+          "name": "storage-vault.js",
+          "sha256": "d00bf8c44427e32b84b7cb20375815700ddc53dae93ecf015dc00fe927e09f76",
+          "bytes": 9406
         },
         {
           "name": "asset-hashes.json",
-          "sha256": "c7b6e13b9f3165a5db8cffc2f679fdfd04811f0bb232811d2652859a106a2250",
-          "bytes": 377
+          "sha256": "761659199fbd7f1bfd8e3aca4ccc39263aae8f8e826ffb452a20122438e175cd",
+          "bytes": 1349
         }
       ]
     },
     {
       "role": "search",
-      "swarmReference": "fd207db084d18e4034da4f90f478d0cd668ad3d6e136192ffa2f187e061e3c0e",
-      "archiveSha256": "3096644dfecae33318ed87a13a3ad50b0b78dba27982bfb6021eae3d62c4dfdc",
+      "swarmReference": "88da79b5d2825719cf38aa6b1878c11196db12e80cc06e11f413652ea7efb760",
+      "archiveSha256": "36d88c012b703fdeae49ad1d4c2a5b3b313bae20cf1d636915f45380496ba816",
       "assets": [
         {
           "name": "index.html",
-          "sha256": "b85c630a0fa54076763a14cc1d639ea5c25db26fc4c58fbfeec865e65b0cecd0",
-          "bytes": 21470
+          "sha256": "380609b66435a29106e486054366176ab3fc0586ba2ad3307fd80f55378257dc",
+          "bytes": 20089
         },
         {
           "name": "MODERATION_GUIDELINES.md",
@@ -89,26 +179,66 @@
         },
         {
           "name": "swarm_search.js",
-          "sha256": "581fddbc19f184f451507b68cb0d3e7880eb1ccadb5773c35e78a3cba3405ea0",
-          "bytes": 31765
+          "sha256": "60c7f9860bb3a0482acb64ff67e5e846a0bde4ecdd7d089cb87eb1f3e6bad935",
+          "bytes": 30568
         },
         {
           "name": "swarm_search_bg.wasm.gz",
-          "sha256": "65918279f116cf8e8de37ec3c6176687d8cd6bab093e74eee0058e79e0fe4b34",
-          "bytes": 353539
+          "sha256": "28c15ef6f7193e16cd535a99c00d7c5cfaf633f66dd982c48346abbfb4935616",
+          "bytes": 330489
+        },
+        {
+          "name": "swarm/read.js",
+          "sha256": "f2e4a132e5ccdc15b396943e4ea981972203e4941c35b64404872414ff690c8a",
+          "bytes": 3867
+        },
+        {
+          "name": "swarm/reader-worker.js",
+          "sha256": "d6e801f7635dd6f4b1546942cd65805be679d4cae8166e5772a73686b85365dc",
+          "bytes": 7665
+        },
+        {
+          "name": "swarm/peers.js",
+          "sha256": "e4bdd99f0416f23bae32fec22c5896f76520053a1c705fe25fde46ded73f046b",
+          "bytes": 1302
+        },
+        {
+          "name": "swarm/weeb_3.js",
+          "sha256": "32d9fa14e2a3488b4c5fe481fcd882f3d2a54b87043a8e4b67e5f9a6f9374904",
+          "bytes": 94270
+        },
+        {
+          "name": "swarm/weeb_3_bg.wasm.gz",
+          "sha256": "777e509b63adc97713bdcfa2480a281b580cef31c1873656bda269c289dc6a25",
+          "bytes": 1182599
+        },
+        {
+          "name": "swarm/LICENSE",
+          "sha256": "dbcebad61666da297172cd59b3f364c22f8f02f17082f047f93cf6c5b9e65904",
+          "bytes": 1071
+        },
+        {
+          "name": "swarm/snippets/web3-0742d85b024bb6f5/inline0.js",
+          "sha256": "e0bb201521f4b8f1376499755278783ad46f4cc7a86bc803fef2dc5b6d264ba9",
+          "bytes": 58
+        },
+        {
+          "name": "swarm/snippets/weeb_3-03f860286800ffdb/static/hls_loader.js",
+          "sha256": "7bfa3a1709a468b88171a801a0624b517d6767e998e096eec885b9640b7ca468",
+          "bytes": 1451
         },
         {
           "name": "asset-hashes.json",
-          "sha256": "917a31c4ac6c0dece94001737544144d112122256d0c834cbacb956ab6073a50",
-          "bytes": 371
+          "sha256": "fd46360c5837ba6690557e5141c62cf4c395d572df17ed71c09fa14fc43dbd49",
+          "bytes": 1169
         }
       ]
     }
   ],
   "governance": {
     "authority": {
-      "address": "0xe0ef92c380a52680c877fc6ce2cad5d2d9272b26",
-      "codeHash": "0x68c2f4a7d78c89538df44a24b6fa9f348150cf623c82d0e4e8488dd998f56b83"
+      "address": "0x14885cd0e1fc2f403e8dc4d867fa6c1e5567c1e0",
+      "codeHash": "0x849ea4497f6e47180d19b3c4d1d2cce0ba0ec39f3330dad706701a384fc2f779"
     },
     "authorizerSafe": "0x32d21b0ccc5e7d64ab47cc17359cfb05fe977c30",
     "ownerControl": "founder-controlled",

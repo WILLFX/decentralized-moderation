@@ -21,15 +21,15 @@ its standard local address. If you use an operator's gateway, open
 
 | Website | Open through a local Bee | Swarm reference |
 | --- | --- | --- |
-| Swarm Publish | [Open Publisher](http://127.0.0.1:1633/bzz/9731817cb4db26f163b38fd0641a517d4c1744872ae9c1189239d35b3d5ec954/) | `9731817cb4db26f163b38fd0641a517d4c1744872ae9c1189239d35b3d5ec954` |
-| Swarm Review | [Open Moderator](http://127.0.0.1:1633/bzz/9cdce3a4723fb150c0696b1dd5108d37403271d38f20ff9f8461d65228c76105/) | `9cdce3a4723fb150c0696b1dd5108d37403271d38f20ff9f8461d65228c76105` |
-| Swarm Search | [Open Reader](http://127.0.0.1:1633/bzz/fd207db084d18e4034da4f90f478d0cd668ad3d6e136192ffa2f187e061e3c0e/) | `fd207db084d18e4034da4f90f478d0cd668ad3d6e136192ffa2f187e061e3c0e` |
+| Swarm Publish | [Open Publisher](http://127.0.0.1:1633/bzz/ea69b9685cd4768087a5608bc5ea8b0e1c7c00eb1df10441ae841cb00fb06a47/) | `ea69b9685cd4768087a5608bc5ea8b0e1c7c00eb1df10441ae841cb00fb06a47` |
+| Swarm Review | [Open Moderator](http://127.0.0.1:1633/bzz/05aa9220d88f70b5e4e05d4c501477f77f96ef5d05311a5f7000f1c2b6881ffc/) | `05aa9220d88f70b5e4e05d4c501477f77f96ef5d05311a5f7000f1c2b6881ffc` |
+| Swarm Search | [Open Reader](http://127.0.0.1:1633/bzz/88da79b5d2825719cf38aa6b1878c11196db12e80cc06e11f413652ea7efb760/) | `88da79b5d2825719cf38aa6b1878c11196db12e80cc06e11f413652ea7efb760` |
 
 The same released references can also be opened through weeb-3's browser client:
 
 | Access route | Publisher | Moderator | Reader |
 | --- | --- | --- | --- |
-| weeb-3 - Swarm testnet | [Open Publisher](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/9731817cb4db26f163b38fd0641a517d4c1744872ae9c1189239d35b3d5ec954/) | [Open Moderator](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/9cdce3a4723fb150c0696b1dd5108d37403271d38f20ff9f8461d65228c76105/) | [Open Reader](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/fd207db084d18e4034da4f90f478d0cd668ad3d6e136192ffa2f187e061e3c0e/) |
+| weeb-3 - Swarm testnet | [Open Publisher](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/ea69b9685cd4768087a5608bc5ea8b0e1c7c00eb1df10441ae841cb00fb06a47/) | [Open Moderator](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/05aa9220d88f70b5e4e05d4c501477f77f96ef5d05311a5f7000f1c2b6881ffc/) | [Open Reader](https://lat-murmeldjur.github.io/weeb-3/testnet/bzz/88da79b5d2825719cf38aa6b1878c11196db12e80cc06e11f413652ea7efb760/) |
 
 The `/testnet/` path selects Swarm network 10. Publishing and moderation wallet
 transactions still use Chiado, as described below.

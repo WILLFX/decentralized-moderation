@@ -1,16 +1,16 @@
 {
   "chainId": 10200,
   "moderation": {
-    "address": "0xec77124452fd228ee5672e7557e0e086cfdf2b5d",
-    "codeHash": "0x9ebfae1562ef518a582d42c92b2af0ad9888fcccb233d57cedab1b84dc89a082"
+    "address": "0xfc4033d802c21123b7227d65ff479fddd8605c09",
+    "codeHash": "0xd0b59bb5a6431742a83db784d3e867d1e15b86c83718df7c9df9d886b33cf215"
   },
   "stakes": {
-    "address": "0xf6da05e8ed7340164a2e4ea78089df0c17478be8",
-    "codeHash": "0x3d87418938570a25496b2d9497f1b09c8824a2d10287f9953d2f3b8f04fc4e64"
+    "address": "0x846069a23ed1d36703ddffbea210a930548bd36c",
+    "codeHash": "0x792fca5824415c96ee5dd0841d050fd9d4e44c7d24be373a2907c079b7ff11e7"
   },
   "index": {
-    "address": "0x68eb54068ed1d6e980b2f69eb1dd0636adafc41c",
-    "codeHash": "0xd7bd433a11a3d93b96e274f5f6dbaac0dde30c9b009f6d25f56b9fcd3615eb80"
+    "address": "0x3146eeea538bd13912b4b72afc4dd270952c5715",
+    "codeHash": "0x4a67eca0149fc87332563f1ffd00de65f917c1ed491affd91bdf999e4295f1d0"
   },
   "token": {
     "address": "0xf6edbdb55c58f3fb2a4346bea561af3526119dca",
@@ -22,32 +22,20 @@
   },
   "persistent": {
     "authority": {
-      "address": "0xe0ef92c380a52680c877fc6ce2cad5d2d9272b26",
-      "codeHash": "0x68c2f4a7d78c89538df44a24b6fa9f348150cf623c82d0e4e8488dd998f56b83"
+      "address": "0x14885cd0e1fc2f403e8dc4d867fa6c1e5567c1e0",
+      "codeHash": "0x849ea4497f6e47180d19b3c4d1d2cce0ba0ec39f3330dad706701a384fc2f779"
     },
     "versions": [
       {
         "moderation": {
-          "address": "0x8e9a95205f038eef6d8e817c5b8780f8a7b7a69b",
-          "codeHash": "0xbe4dda889e57d03811dd32244dd6b7f8ab374b69eb2733f9b8f39f14ebc46f41"
+          "address": "0xfc4033d802c21123b7227d65ff479fddd8605c09",
+          "codeHash": "0xd0b59bb5a6431742a83db784d3e867d1e15b86c83718df7c9df9d886b33cf215"
         },
         "guidelines": {
           "version": 1,
           "hash": "0x780247619462ac3dcc846780bffd6e527329ff20673bafe0e33ffc6ecd23b00f"
         },
-        "rulesHash": "0x131d4cf41f5ef0b49fb555c85eb63dd3e30c6374a9a0d8668df1f488dfa88600",
-        "guidelinesUrl": "./MODERATION_GUIDELINES.md"
-      },
-      {
-        "moderation": {
-          "address": "0xec77124452fd228ee5672e7557e0e086cfdf2b5d",
-          "codeHash": "0x9ebfae1562ef518a582d42c92b2af0ad9888fcccb233d57cedab1b84dc89a082"
-        },
-        "guidelines": {
-          "version": 1,
-          "hash": "0x780247619462ac3dcc846780bffd6e527329ff20673bafe0e33ffc6ecd23b00f"
-        },
-        "rulesHash": "0xb8dd116b68efa0cc5f9be27d91db29b0528a15d3550239aa917d55b0fb703089",
+        "rulesHash": "0xb7b7b1146d70d7368edf265f580869078f62126418ca6b55ef85a428e36d4ff0",
         "guidelinesUrl": "./MODERATION_GUIDELINES.md"
       }
     ]

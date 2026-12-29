@@ -3,22 +3,37 @@
 Open the app, enter topics, select a result and open its content. The official
 source is supplied with the application. No wallet or Bee setup is required.
 
-Enter up to five topics, one per line, and search. Results match any entered topic
-and show which topics matched. There is no matching-mode selector or category file.
+Enter up to five topics, one per line. Search ranks literal matches first.
+Each verified listing appears in rank order while up to two descriptions
+load independently. Search checks related topics after the last exact match.
+Related cards follow all exact matches and fill free space on the last exact
+page. Both groups use the same pagination. Unknown terms still work literally.
+Search embeds the reviewed vocabulary in the application. Only its explicit
+paths and topic spellings can expand a query. Aliases of one concept count
+once for related ranking, and each card names the supporting listed topic.
 
-Ranking is global across pages at one canonical block: scan from the highest
+Each group ranks across pages at one canonical block. Scan from the highest
 possible match count down to one, exhausting each level before returning lower
 scores. Ties follow requested-topic and index order. Each claim appears once, from
 its first matching topic index. Topic overlap is authenticated on-chain, not
 inferred from descriptive text. This can reread indexes up to five times, but uses
 bounded memory rather than an accumulated result corpus.
 
-Collection continues automatically in sequential batches of at most 24 candidates
-until six results are ready or the search is exhausted. Progress shows the match
-level and scanned entries. Cancel stops collection; each completed batch retains
-its canonical checkpoint, so Resume search continues after cancellation or failure.
-Failed or cancelled batches cannot advance that checkpoint. Result controls are
-mounted after collection or explicit interruption, not rebuilt during each batch.
+Related discovery considers every distinct approved expression, counting
+indexes sequentially in groups of 24. Both groups use one ordered scan.
+Next appears only when a distinct listing for the next page is verified.
+Changing pages keeps the current page in place until its replacement is ready.
+Each batch reads up to 24 candidates and pauses after 192 contract calls,
+finishing the current candidate first. A 350 ms yield separates batches.
+Search retains unused page keys and continues at the verified cursor until
+it finds the next result or exhausts every rank. A failed transport read gets
+two automatic retries. If the connection stays down during discovery,
+Retry connection continues from the last verified batch in this tab.
+Changed source evidence blocks the snapshot. A cancelled or incomplete scan
+is marked as partial. The first 48 candidate scores can be reused in this snapshot.
+Opening a card always obtains new evidence. Editing the query invalidates
+both the foreground and background reads. Related cards append without
+replacing existing cards, their focus or their verification state.
 Previous-page cursors are retained for the most recent 64 pages. Ranking and match labels describe the search snapshot;
 a fresh search is required to rank changed listings again.
 Each listing's origin

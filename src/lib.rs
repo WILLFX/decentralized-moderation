@@ -53,14 +53,14 @@ compile_error!("Build one website at a time; use build.sh all for all three.");
 ))]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn main() -> Result<(), wasm_bindgen::JsValue> {
+    // The isolated build stays inert until the authenticated port handshake.
+    #[cfg(any(feature = "isolated-publisher", feature = "isolated-search"))]
+    return Ok(());
     #[cfg(feature = "moderator")]
     return moderator::start();
-    // Wait for the authenticated viewer handshake before starting Publisher.
-    #[cfg(feature = "isolated-publisher")]
-    return Ok(());
     #[cfg(all(feature = "publisher", not(feature = "isolated-publisher")))]
     return publisher::start_publisher();
-    #[cfg(feature = "search")]
+    #[cfg(all(feature = "search", not(feature = "isolated-search")))]
     return search::start_search();
 }
 

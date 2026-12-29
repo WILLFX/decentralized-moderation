@@ -637,6 +637,7 @@ dependencies = [
  "primitive-types",
  "serde",
  "serde_json",
+ "sha2",
  "swarm-core",
  "wasm-bindgen",
  "wasm-bindgen-futures",

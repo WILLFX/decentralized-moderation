@@ -8,12 +8,16 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-moderator = []
+moderator = ["web-sys/Range", "web-sys/DomRect", "web-sys/ResizeObserver"]
 publisher = ["dep:k256", "dep:primitive-types"]
 isolated-publisher = ["publisher", "web-sys/MessageEvent", "web-sys/MessagePort"]
-search = []
+search = ["dep:sha2"]
+isolated-search = ["search", "web-sys/MessageEvent", "web-sys/MessagePort"]
 model-a-release = []
-browser-check = ["dep:k256", "dep:primitive-types"]
+browser-check = ["moderator", "dep:k256", "dep:primitive-types", "dep:sha2"]
+
+[build-dependencies]
+sha2 = { version = "=0.10.9", optional = true }
 
 [dependencies]
 primitive-types = { version = "=0.12.2", default-features = false, optional = true }

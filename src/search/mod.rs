@@ -1,4 +1,5 @@
 //! Read-only reader journey. No wallet, transaction or private storage API.
+mod discovery;
 mod reader;
 mod setup;
 mod view;
@@ -6,7 +7,7 @@ use crate::browser::BrowserResult as Result;
 use reader::{Context, Reader};
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     rc::Rc,
 };
 use swarm_core::{
@@ -19,12 +20,20 @@ use wasm_bindgen::{closure::Closure, prelude::*, JsCast};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::Document;
 #[derive(Clone)]
+enum Description {
+    Queued,
+    Loading,
+    Ready(Rc<Metadata>),
+    Unavailable,
+}
+#[derive(Clone)]
 struct Row {
+    related: bool,
     entry: String,
     topic: String,
     binding: Binding,
     matched: Vec<String>,
-    metadata: Option<Metadata>,
+    description: Description,
     error: Option<&'static str>,
     link: Option<String>,
     checked: Option<(SourceBlock, f64)>,
@@ -38,6 +47,7 @@ struct Query {
 }
 #[derive(Clone, Copy)]
 struct RankCursor {
+    related: bool,
     matches: usize,
     offset: u64,
 }
@@ -53,15 +63,42 @@ struct Session {
     previous: VecDeque<(usize, RankCursor)>,
     rows: Vec<Row>,
     page: usize,
-    done: bool,
-    count: u64,
+    related: Rc<Vec<discovery::Topic>>,
+    // Unscored tail of one listedPage, starting at the related cursor.
+    pending_keys: VecDeque<String>,
+    // Scores at the pinned block only. Never store hydrated metadata or links here.
+    scores: BTreeMap<(usize, String), Option<Rc<Row>>>,
+    vocabulary_available: bool,
+    exact_count: u64,
+    related_count: Option<u64>,
     counts: Vec<u64>,
+}
+impl Session {
+    fn count(&self) -> u64 {
+        if self.cursor.related {
+            self.related_count.unwrap_or(0)
+        } else {
+            self.exact_count
+        }
+    }
+    fn exact_remaining(&self) -> bool {
+        !self.cursor.related && self.cursor.matches != 0
+    }
+    fn done(&self) -> bool {
+        self.cursor.matches == 0 && (self.cursor.related || self.related.is_empty())
+    }
+}
+enum Ahead {
+    Idle,
+    Reading,
+    Ready(Box<Session>),
+    Interrupted(Box<Session>),
+    Incomplete,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Task {
     Search,
     Page,
-    Metadata,
     Row(usize),
 }
 struct App {
@@ -72,9 +109,22 @@ struct App {
     session: Option<Session>,
     last_query: Option<Query>,
     busy: Option<Task>,
+    discovery_epoch: Rc<Cell<u64>>,
+    page_epoch: Rc<Cell<u64>>,
+    ahead: Ahead,
     row_callbacks: Vec<Closure<dyn FnMut(web_sys::Event)>>,
 }
 type Shared = Rc<RefCell<App>>;
+impl App {
+    fn stop_descriptions(&self) {
+        self.page_epoch.set(self.page_epoch.get().wrapping_add(1));
+    }
+    fn stop_discovery(&mut self, state: Ahead) {
+        self.discovery_epoch
+            .set(self.discovery_epoch.get().wrapping_add(1));
+        self.ahead = state;
+    }
+}
 fn element(app: &Shared, id: &str) -> web_sys::Element {
     app.borrow()
         .document
@@ -83,8 +133,12 @@ fn element(app: &Shared, id: &str) -> web_sys::Element {
 }
 fn invalidate(app: &Shared) {
     let mut a = app.borrow_mut();
+    a.stop_discovery(Ahead::Idle);
     a.generation.set(a.generation.get().wrapping_add(1));
+    a.stop_descriptions();
     a.session = None;
+    a.last_query = None;
+    a.row_callbacks.clear();
     a.busy = None;
     drop(a);
     element(app, "results").set_text_content(None);
@@ -94,6 +148,10 @@ fn invalidate(app: &Shared) {
 fn cancel(app: &Shared) {
     let mut a = app.borrow_mut();
     let task = a.busy;
+    // Page navigation keeps the old page and its lookahead until a successful swap.
+    if !matches!(task, Some(Task::Row(_) | Task::Page)) {
+        a.stop_discovery(Ahead::Incomplete);
+    }
     let next = a.generation.get().wrapping_add(1);
     a.generation.set(next);
     a.busy = None;
@@ -101,16 +159,14 @@ fn cancel(app: &Shared) {
         s.reader.expected = next;
     }
     drop(a);
-    if matches!(task, Some(Task::Search | Task::Page)) {
-        render_rows(app);
-    }
     refresh(app);
     text(
         app,
         "search-error",
-        "Read cancelled. Verified progress is kept; resume when ready.",
+        "Read cancelled. Only results already checked are shown.",
     );
     focus(app, "results-heading");
+    discover(app);
 }
 fn event<F>(app: &Shared, id: &str, name: &str, run: F) -> std::result::Result<(), JsValue>
 where
@@ -195,7 +251,7 @@ where
     if busy.is_some() && !matches!(busy, Some(Task::Row(_))) {
         return;
     }
-    if matches!(busy, Some(Task::Row(_))) || matches!(task, Task::Row(_)) {
+    if matches!(busy, Some(Task::Row(_))) || matches!(task, Task::Row(_) | Task::Page) {
         clear_listing_check(&app);
     }
     let focus_revision = app.borrow().focus_revision.get();
@@ -215,19 +271,16 @@ where
         app.borrow_mut().busy = None;
         if let Err(code) = result {
             show_failure(&app, task, code);
-            if matches!(task, Task::Search | Task::Page) {
-                render_rows(&app);
-            }
         }
         refresh(&app);
         let still_owns_focus = app.borrow().focus_revision.get() == focus_revision;
         if still_owns_focus
             && ((succeeded && matches!(task, Task::Search | Task::Page))
-                || matches!(task, Task::Metadata)
                 || app.borrow().session.as_ref().is_some_and(|s| s.blocked))
         {
             focus(&app, "results-heading");
         }
+        discover(&app);
     });
 }
 fn query(app: &Shared) -> Result<Query> {
@@ -291,6 +344,22 @@ fn launch_spec(app: Shared, q: Query) {
     text(&app, "applied-query", &q.label);
     start_work(app, Task::Search, move |a| begin(a, q));
 }
+async fn listed_count(reader: &Reader, ctx: &Context, topic: &str) -> Result<u64> {
+    let raw = reader
+        .call(
+            ctx,
+            &reader.profile.deployment.index.address,
+            "listedCount(bytes32)",
+            &topic[2..],
+        )
+        .await?;
+    Uint256::hex(&raw).and_then(|n| n.as_u64()).map_err(|e| e.0)
+}
+fn total(counts: &[u64]) -> Result<u64> {
+    counts.iter().try_fold(0u64, |sum, n| {
+        sum.checked_add(*n).ok_or("INVALID_SEARCH_LIMIT")
+    })
+}
 async fn begin(app: Shared, query: Query) -> Result<()> {
     let p = app.borrow().profile.clone().ok_or("LOAD_SEARCH_PROFILE")?;
     let generation = app.borrow().generation.clone();
@@ -303,25 +372,11 @@ async fn begin(app: Shared, query: Query) -> Result<()> {
     let ctx = reader.begin(None).await?;
     let mut counts = Vec::new();
     for topic in &query.topics {
-        counts.push(
-            Uint256::hex(
-                &reader
-                    .call(
-                        &ctx,
-                        &p.access.deployment.index.address,
-                        "listedCount(bytes32)",
-                        &topic[2..],
-                    )
-                    .await?,
-            )
-            .and_then(|n| n.as_u64())
-            .map_err(|e| e.0)?,
-        );
+        counts.push(listed_count(&reader, &ctx, topic).await?);
     }
-    let count = counts.iter().try_fold(0u64, |total, count| {
-        total.checked_add(*count).ok_or("INVALID_SEARCH_LIMIT")
-    })?;
+    let related = discovery::expand(&query);
     let cursor = RankCursor {
+        related: false,
         matches: counts.iter().filter(|n| **n > 0).count(),
         offset: 0,
     };
@@ -336,52 +391,193 @@ async fn begin(app: Shared, query: Query) -> Result<()> {
         previous: VecDeque::new(),
         rows: Vec::new(),
         page: 0,
-        done: false,
-        count,
+        vocabulary_available: related.is_some(),
+        related: Rc::new(related.unwrap_or_default()),
+        pending_keys: VecDeque::new(),
+        scores: BTreeMap::new(),
+        exact_count: total(&counts)?,
+        related_count: None,
         counts,
     };
-    fill_page(app, s, ctx).await
-}
-
-// A user starts a search or requests a page, not each internal scan batch.
-// Publish only verified checkpoints. Fetch awaits yield to browser input and
-// Reader checks cancellation around every RPC; one sequential batch is in flight.
-async fn fill_page(app: Shared, mut s: Session, ctx: Context) -> Result<()> {
-    s.done = s.cursor.matches == 0;
-    s.reader.finish(&ctx).await?;
-    s.reader.live()?;
-    element(&app, "results").set_text_content(None);
-    app.borrow_mut().row_callbacks.clear();
-    app.borrow_mut().session = Some(s.clone());
-    refresh(&app);
-    while !s.done && s.rows.len() < s.profile.page_size {
-        s.reader.live()?;
-        let (rows, next) = ranked_page(&s, &ctx).await?;
-        s.reader.finish(&ctx).await?;
-        s.reader.live()?;
-        s.rows = rows;
-        s.cursor = next;
-        s.done = next.matches == 0;
-        app.borrow_mut().session = Some(s.clone());
-        // Only progress text changes during collection. Result controls mount
-        // once at completion, or on explicit cancellation/failure.
-        refresh(&app);
-    }
-    hydrate(&mut s).await?;
     s.reader.finish(&ctx).await?;
     s.reader.live()?;
     app.borrow_mut().session = Some(s);
-    render_rows(&app);
     Ok(())
 }
-async fn read_rows(
+
+// Count every approved expression once, only after literal results. Empty
+// indexes cost one read but no per-claim checks. Keep the same source block.
+async fn begin_related(s: &mut Session, ctx: &Context) -> Result<()> {
+    let first = s.query.topics.len();
+    if s.related_count.is_none() {
+        while s.counts.len() - first < s.related.len() {
+            let start = s.counts.len() - first;
+            let mut batch = Vec::new();
+            for topic in s.related.iter().skip(start).take(SCAN_BATCH) {
+                batch.push(listed_count(&s.reader, ctx, &topic.key).await?);
+            }
+            s.reader.finish(ctx).await?;
+            s.counts.extend(batch);
+            if s.counts.len() - first < s.related.len() {
+                yield_discovery(&s.reader, ctx).await?;
+            }
+        }
+        s.related_count = Some(total(&s.counts[first..])?);
+    }
+    let mut interests = [false; 5];
+    for (topic, &count) in s.related.iter().zip(&s.counts[first..]) {
+        if count != 0 {
+            for (i, _) in &topic.reasons {
+                interests[*i] = true;
+            }
+        }
+    }
+    s.cursor = RankCursor {
+        related: true,
+        matches: interests.into_iter().filter(|x| *x).count(),
+        offset: 0,
+    };
+    Ok(())
+}
+
+// Finish a candidate atomically even if its evidence crosses this threshold.
+const CALL_BUDGET: usize = 192;
+const SCAN_BATCH: usize = 24;
+
+async fn yield_discovery(reader: &Reader, ctx: &Context) -> Result<()> {
+    loop {
+        reader.live()?;
+        reader::wait(350).await?;
+        reader.live()?;
+        if !web_sys::window()
+            .and_then(|w| w.document())
+            .is_some_and(|d| d.hidden())
+        {
+            ctx.calls.set(0);
+            return Ok(());
+        }
+    }
+}
+
+// A query owns this read, independent of the selected card. Keep at most
+// one unseen result. Never replace the foreground session with this clone.
+async fn look_ahead(s: &mut Session) -> Result<()> {
+    let ctx = s.ctx.clone();
+    ctx.calls.set(0);
+    while !s.done() {
+        s.reader.live()?;
+        if !s.cursor.related && !s.exact_remaining() {
+            begin_related(s, &ctx).await?;
+            continue;
+        }
+        // Never advance the saved cursor or consume its pending keys until
+        // the entire batch has passed the canonical-block check.
+        let mut batch = s.clone();
+        let (rows, cursor) = ranked_page(&mut batch, &ctx, 1).await?;
+        s.reader.finish(&ctx).await?;
+        s.reader.live()?;
+        if cursor.matches == s.cursor.matches && cursor.offset == s.cursor.offset {
+            return Err("INVALID_REGISTRY_PAGE");
+        }
+        batch.cursor = cursor;
+        batch.rows = rows;
+        *s = batch;
+        if !s.rows.is_empty() {
+            break;
+        }
+        if !s.done() {
+            yield_discovery(&s.reader, &ctx).await?;
+        }
+    }
+    Ok(())
+}
+
+impl Session {
+    fn advance(&mut self, next: Session) {
+        self.counts = next.counts;
+        self.related_count = next.related_count;
+        self.pending_keys = next.pending_keys;
+        self.scores = next.scores;
+        self.cursor = next.cursor;
+        self.rows.extend(next.rows);
+    }
+}
+
+fn discover(app: &Shared) {
+    let mut a = app.borrow_mut();
+    if matches!(a.busy, Some(Task::Search | Task::Page))
+        || a.session.as_ref().is_none_or(|s| s.blocked)
+    {
+        return;
+    }
+    if let Ahead::Ready(next) = &a.ahead {
+        let s = a.session.as_ref().unwrap();
+        if !next.rows.is_empty() && s.rows.len() == s.profile.page_size {
+            drop(a);
+            refresh_summary(app);
+            return;
+        }
+        let Ahead::Ready(next) = std::mem::replace(&mut a.ahead, Ahead::Idle) else {
+            unreachable!()
+        };
+        a.session.as_mut().unwrap().advance(*next);
+        drop(a);
+        append_rows(app);
+        load_descriptions(app);
+        a = app.borrow_mut();
+    }
+    if !matches!(a.ahead, Ahead::Idle) || a.session.as_ref().unwrap().done() {
+        return;
+    }
+    let mut next = a.session.as_ref().unwrap().clone();
+    next.rows.clear();
+    next.previous.clear();
+    next.reader.generation = a.discovery_epoch.clone();
+    next.reader.expected = a.discovery_epoch.get();
+    drop(a);
+    scan(app, next);
+}
+
+fn scan(app: &Shared, mut next: Session) {
+    app.borrow_mut().ahead = Ahead::Reading;
+    refresh_summary(app);
+    let app = app.clone();
+    spawn_local(async move {
+        let result = look_ahead(&mut next).await;
+        if next.reader.live().is_err() {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                app.borrow_mut().ahead = Ahead::Ready(Box::new(next));
+                discover(&app);
+            }
+            Err(code) => {
+                app.borrow_mut().ahead = if reader::transient(code) {
+                    Ahead::Interrupted(Box::new(next))
+                } else {
+                    Ahead::Incomplete
+                };
+                if source_changed(code) {
+                    clear_listing_check(&app);
+                    show_failure(&app, Task::Page, code);
+                    refresh(&app);
+                } else if app.borrow().busy.is_none() {
+                    refresh_summary(&app);
+                }
+            }
+        }
+    });
+}
+
+async fn read_keys(
     s: &Session,
     c: &Context,
     topic: &str,
     count: Uint256,
     offset: Uint256,
     limit: usize,
-) -> Result<Vec<Row>> {
+) -> Result<Vec<String>> {
     let args = format!(
         "{}{}{}",
         &topic[2..],
@@ -407,81 +603,153 @@ async fn read_rows(
     if end > count || (keys.len() != limit && end != count) || offset >= count && !keys.is_empty() {
         return Err("INVALID_REGISTRY_PAGE");
     }
-    let mut rows = Vec::new();
-    for key in keys {
-        let binding = persistent_binding(s, c, &key, topic).await?;
-        membership(s, c, &binding, topic).await?;
-        rows.push(Row {
-            entry: key,
-            topic: topic.into(),
-            binding,
-            matched: Vec::new(),
-            metadata: None,
-            error: None,
-            link: None,
-            checked: None,
-        });
+    Ok(keys)
+}
+
+async fn score(
+    s: &Session,
+    c: &Context,
+    index: usize,
+    key: &str,
+    topic: &str,
+) -> Result<Option<Row>> {
+    let binding = persistent_binding(s, c, key, topic).await?;
+    membership(s, c, &binding, topic).await?;
+    let mut matched = Vec::new();
+    let mut interests = [false; 5];
+    let exact = s.query.topics.len();
+    let keys = s
+        .query
+        .topics
+        .iter()
+        .chain(s.related.iter().map(|t| &t.key));
+    let limit = if s.cursor.related {
+        s.counts.len()
+    } else {
+        exact
+    };
+    for (i, other) in keys.take(limit).enumerate() {
+        // Earlier indexes own duplicates, including all literal results.
+        // Later indexes matter only if they can add a distinct interest.
+        if i != index {
+            if s.counts[i] == 0
+                || (s.cursor.related
+                    && i > index
+                    && s.related[i - exact]
+                        .reasons
+                        .iter()
+                        .all(|(interest, _)| interests[*interest]))
+            {
+                continue;
+            }
+            if !topic_matches(s, c, &binding, other).await? {
+                continue;
+            }
+            if i < index {
+                return Ok(None);
+            }
+        }
+        if s.cursor.related {
+            for (interest, reason) in &s.related[i - exact].reasons {
+                if !interests[*interest] {
+                    interests[*interest] = true;
+                    matched.push(reason.clone());
+                }
+            }
+        } else {
+            matched.push(s.query.names[i].clone());
+        }
     }
-    Ok(rows)
+    Ok(Some(Row {
+        related: s.cursor.related,
+        entry: key.into(),
+        topic: topic.into(),
+        binding,
+        matched,
+        description: Description::Queued,
+        error: None,
+        link: None,
+        checked: None,
+    }))
 }
 
 // Exhaust each higher score before emitting a lower score, across every page.
 // Ties follow topic/index order at the same canonical block. Repeated passes
-// avoid an unbounded result cache; each action examines at most 24 candidates.
-async fn ranked_page(s: &Session, c: &Context) -> Result<(Vec<Row>, RankCursor)> {
+// avoid an unbounded result cache; each batch examines at most 24 candidates.
+async fn ranked_page(s: &mut Session, c: &Context, limit: usize) -> Result<(Vec<Row>, RankCursor)> {
     let mut cursor = s.cursor;
-    let mut budget = 24usize;
+    let mut budget = SCAN_BATCH;
     let mut rows = s.rows.clone();
-    while cursor.matches > 0 && budget > 0 && rows.len() < s.profile.page_size {
+    while cursor.matches > 0 && budget > 0 && rows.len() < limit {
         let mut skip = cursor.offset;
-        for index in 0..s.query.topics.len() {
+        let exact = s.query.topics.len();
+        let range = if cursor.related {
+            exact..s.counts.len()
+        } else {
+            0..exact
+        };
+        for index in range {
             let count = s.counts[index];
             if skip >= count {
                 skip -= count;
                 continue;
             }
-            let topic = &s.query.topics[index];
-            while skip < count && budget > 0 && rows.len() < s.profile.page_size {
-                let take = (count - skip).min(budget.min(s.profile.page_size - rows.len()) as u64)
-                    as usize;
-                let candidates = read_rows(
-                    s,
-                    c,
-                    topic,
-                    Uint256::from_u64(count),
-                    Uint256::from_u64(skip),
-                    take,
-                )
-                .await?;
-                for mut row in candidates {
-                    cursor.offset = cursor.offset.checked_add(1).ok_or("INVALID_SEARCH_LIMIT")?;
-                    let mut duplicate = false;
-                    for (other_index, other) in s.query.topics.iter().enumerate() {
-                        if other_index == index
-                            || (s.counts[other_index] > 0
-                                && topic_matches(s, c, &row.binding, other).await?)
-                        {
-                            if other_index < index {
-                                duplicate = true;
-                                break;
-                            }
-                            row.matched.push(s.query.names[other_index].clone());
+            let topic = if cursor.related {
+                &s.related[index - exact].key
+            } else {
+                &s.query.topics[index]
+            };
+            while skip < count && budget > 0 && rows.len() < limit {
+                // A one-result lookahead should still read a page of keys.
+                // Advance only for candidates whose evidence has been checked.
+                let mut candidates = if !s.pending_keys.is_empty() {
+                    std::mem::take(&mut s.pending_keys)
+                } else {
+                    let take = (count - skip).min(budget as u64) as usize;
+                    read_keys(
+                        s,
+                        c,
+                        topic,
+                        Uint256::from_u64(count),
+                        Uint256::from_u64(skip),
+                        take,
+                    )
+                    .await?
+                    .into()
+                };
+                while let Some(key) = candidates.pop_front() {
+                    let cache_key = (index, key);
+                    let row = if let Some(hit) = s.scores.get(&cache_key) {
+                        hit.as_deref().cloned()
+                    } else {
+                        let row = score(s, c, index, &cache_key.1, topic).await?;
+                        if s.scores.len() < 48 {
+                            s.scores.insert(cache_key, row.clone().map(Rc::new));
                         }
-                    }
-                    // Each claim appears only in its first matching topic index.
-                    if !duplicate && row.matched.len() == cursor.matches {
+                        row
+                    };
+                    cursor.offset = cursor.offset.checked_add(1).ok_or("INVALID_SEARCH_LIMIT")?;
+                    budget -= 1;
+                    skip += 1;
+                    if let Some(row) = row.filter(|r| r.matched.len() == cursor.matches) {
                         rows.push(row);
                     }
+                    if rows.len() == limit || c.calls.get() >= CALL_BUDGET || budget == 0 {
+                        s.pending_keys = candidates;
+                        if cursor.offset == s.count() {
+                            cursor.matches -= 1;
+                            cursor.offset = 0;
+                        }
+                        return Ok((rows, cursor));
+                    }
                 }
-                budget -= take;
-                skip += take as u64;
             }
-            if budget == 0 || rows.len() == s.profile.page_size {
+            if budget == 0 || rows.len() == limit {
                 break;
             }
             skip = 0;
         }
-        if cursor.offset == s.count {
+        if cursor.offset == s.count() {
             cursor.matches -= 1;
             cursor.offset = 0;
         }
@@ -590,19 +858,20 @@ async fn membership(s: &Session, c: &Context, b: &Binding, topic: &str) -> Resul
     )
     .map_err(|e| e.0)
 }
-async fn read_metadata(s: &Session, b: &Binding) -> Result<Metadata> {
-    s.reader.live()?;
+async fn read_metadata(source: &Reader, b: &Binding, foreground: bool) -> Result<Metadata> {
+    source.live()?;
     if Uint256::hex(&b.content).map_err(|e| e.0)? == Uint256::ZERO
         || Uint256::hex(&b.metadata).map_err(|e| e.0)? == Uint256::ZERO
     {
         return Err("UNUSABLE_REFERENCES");
     }
-    let reader = s.reader.clone();
+    let reader = source.clone();
     let notice = web_sys::window()
+        .filter(|_| foreground)
         .and_then(|w| w.document())
         .and_then(|d| d.get_element_by_id("notice"));
     let data = crate::browser::transport::read_swarm_resource(
-        &s.profile.access,
+        &source.profile,
         &b.metadata,
         move || reader.live().is_ok(),
         move |message| {
@@ -612,82 +881,117 @@ async fn read_metadata(s: &Session, b: &Binding) -> Result<Metadata> {
         },
     )
     .await?;
-    s.reader.live()?;
+    source.live()?;
     parse_metadata(&data, &b.metadata, &b.topics).map_err(|e| e.0)
 }
-async fn hydrate(s: &mut Session) -> Result<()> {
-    let lo = 0;
-    let hi = (lo + s.profile.page_size).min(s.rows.len());
-    use futures_util::StreamExt;
-    let entries: Vec<_> = (lo..hi).map(|i| (i, s.rows[i].binding.clone())).collect();
-    let source = &*s;
-    let results = futures_util::stream::iter(entries)
-        .map(|(i, binding)| async move { (i, read_metadata(source, &binding).await) })
-        .buffer_unordered(2)
-        .collect::<Vec<_>>()
-        .await;
-    s.reader.live()?;
-    for (i, result) in results {
-        match result {
-            Ok(m) => {
-                s.rows[i].metadata = Some(m);
-                s.rows[i].error = None
-            }
-            Err("CANCELLED") => return Err("CANCELLED"),
-            Err(e) => {
-                s.rows[i].error = Some(e);
-                s.rows[i].metadata = None;
-                s.rows[i].link = None;
-                s.rows[i].checked = None
-            }
-        }
+// Descriptions use a separate page lifetime. A late description can only
+// populate its own card, never restore a link or replace a listing check.
+fn load_descriptions(app: &Shared) {
+    let mut a = app.borrow_mut();
+    let epoch = a.page_epoch.clone();
+    let Some(s) = a.session.as_mut() else { return };
+    if s.blocked {
+        return;
     }
-    Ok(())
+    let running = s
+        .rows
+        .iter()
+        .filter(|r| matches!(r.description, Description::Loading))
+        .count();
+    let mut reader = s.reader.clone();
+    reader.generation = epoch;
+    reader.expected = reader.generation.get();
+    for (i, row) in s
+        .rows
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, r)| matches!(r.description, Description::Queued))
+        .take(2usize.saturating_sub(running))
+    {
+        row.description = Description::Loading;
+        let app = app.clone();
+        let binding = row.binding.clone();
+        let reader = reader.clone();
+        spawn_local(async move {
+            let result = read_metadata(&reader, &binding, false).await;
+            if reader.live().is_err() {
+                return;
+            }
+            {
+                let mut state = app.borrow_mut();
+                let Some(s) = state.session.as_mut() else {
+                    return;
+                };
+                if s.blocked {
+                    return;
+                }
+                let Some(row) = s.rows.get_mut(i) else { return };
+                if row.binding != binding {
+                    return;
+                }
+                if matches!(row.description, Description::Loading) {
+                    row.description = match result {
+                        Ok(value) => Description::Ready(Rc::new(value)),
+                        Err(_) => Description::Unavailable,
+                    };
+                }
+            }
+            update_row(&app, i);
+            refresh_summary(&app);
+            load_descriptions(&app);
+        });
+    }
 }
+
 async fn page(app: Shared, forward: bool) -> Result<()> {
     let mut s = app.borrow().session.clone().ok_or("SEARCH_FIRST")?;
     if s.blocked {
         return Err("INCOMPLETE_SEARCH_RESULT");
     }
     let ctx = s.reader.begin(Some(&s.ctx)).await?;
+    s.reader.finish(&ctx).await?;
+    s.reader.live()?;
+    s.ctx = ctx;
+    s.rows.clear();
     if forward {
-        if s.done {
+        let mut a = app.borrow_mut();
+        if !matches!(&a.ahead, Ahead::Ready(next) if !next.rows.is_empty()) {
             return Err("NO_NEXT_PAGE");
         }
-        // Cancellation or a failed read resumes the same partial page.
-        if s.rows.len() == s.profile.page_size {
-            if s.previous.len() == 64 {
-                s.previous.pop_front();
-            }
-            s.previous.push_back((s.page, s.page_start));
-            s.page = s.page.checked_add(1).ok_or("INVALID_SEARCH_LIMIT")?;
-            s.page_start = s.cursor;
-            s.rows.clear();
+        if s.previous.len() == 64 {
+            s.previous.pop_front();
         }
+        s.previous.push_back((s.page, s.page_start));
+        s.page = s.page.checked_add(1).ok_or("INVALID_SEARCH_LIMIT")?;
+        s.page_start = s.cursor;
+        let Ahead::Ready(next) = std::mem::replace(&mut a.ahead, Ahead::Idle) else {
+            unreachable!()
+        };
+        s.advance(*next);
     } else {
         let (number, start) = s.previous.pop_back().ok_or("NO_PREVIOUS_PAGE")?;
         s.page = number;
         s.page_start = start;
         s.cursor = start;
-        s.rows.clear();
+        s.pending_keys.clear();
+        look_ahead(&mut s).await?;
+        if s.rows.is_empty() {
+            return Err("INVALID_REGISTRY_PAGE");
+        }
     }
-    fill_page(app, s, ctx).await
-}
-async fn retry(app: Shared) -> Result<()> {
-    let mut s = app.borrow().session.clone().ok_or("SEARCH_FIRST")?;
-    if s.blocked {
-        return Err("INCOMPLETE_SEARCH_RESULT");
+    {
+        let mut a = app.borrow_mut();
+        a.stop_discovery(Ahead::Idle);
+        a.stop_descriptions();
+        a.session = Some(s);
     }
-    s.reader.begin(Some(&s.ctx)).await?;
-    hydrate(&mut s).await?;
-    s.reader.finish(&s.ctx).await?;
-    s.reader.live()?;
-    app.borrow_mut().session = Some(s);
     render_rows(&app);
+    load_descriptions(&app);
     Ok(())
 }
+
 async fn open(app: Shared, index: usize) -> Result<()> {
-    let mut s = app.borrow().session.clone().ok_or("SEARCH_FIRST")?;
+    let s = app.borrow().session.clone().ok_or("SEARCH_FIRST")?;
     let row = s.rows.get(index).ok_or("INVALID_ROW")?.clone();
     if s.blocked {
         return Err("INCOMPLETE_SEARCH_RESULT");
@@ -701,13 +1005,13 @@ async fn open(app: Shared, index: usize) -> Result<()> {
         if error == "ENTRY_NO_LONGER_LISTED" {
             s.reader.finish(&ctx).await?;
             s.reader.live()?;
-            s.rows[index].checked = Some((ctx.source.clone(), js_sys::Date::now()));
-            app.borrow_mut().session = Some(s);
+            app.borrow_mut().session.as_mut().ok_or("CANCELLED")?.rows[index].checked =
+                Some((ctx.source.clone(), js_sys::Date::now()));
         }
         return Err(error);
     }
-    let metadata = read_metadata(&s, &b).await?;
-    let origin = crate::browser::application_origin()?;
+    let metadata = read_metadata(&s.reader, &b, true).await?;
+    let origin = content_origin()?;
     let link = separate_content_url(
         &s.profile.content_gateway,
         &s.profile.access.content_path,
@@ -717,17 +1021,41 @@ async fn open(app: Shared, index: usize) -> Result<()> {
     .map_err(|e| e.0)?;
     s.reader.finish(&ctx).await?;
     s.reader.live()?;
-    s.rows[index].metadata = Some(metadata);
-    s.rows[index].link = Some(link);
-    s.rows[index].error = None;
-    s.rows[index].checked = Some((ctx.source.clone(), js_sys::Date::now()));
-    app.borrow_mut().session = Some(s);
+    {
+        let mut a = app.borrow_mut();
+        let current = &mut a.session.as_mut().ok_or("CANCELLED")?.rows[index];
+        current.description = Description::Ready(Rc::new(metadata));
+        current.link = Some(link);
+        current.error = None;
+        current.checked = Some((ctx.source, js_sys::Date::now()));
+    }
     update_row(&app, index);
     Ok(())
 }
 
+fn content_origin() -> Result<String> {
+    #[cfg(feature = "isolated-search")]
+    return Ok(crate::browser::isolated::ORIGIN.into());
+    #[cfg(not(feature = "isolated-search"))]
+    crate::browser::application_origin()
+}
+
+#[cfg(feature = "isolated-search")]
+#[wasm_bindgen]
+pub fn start_isolated_search(
+    event: web_sys::MessageEvent,
+    rules: Vec<u8>,
+) -> std::result::Result<(), JsValue> {
+    crate::browser::isolated::verify(&event, "weeb3:search:read-v1", &rules)?;
+    mount()
+}
+
 pub fn start_search() -> std::result::Result<(), JsValue> {
     crate::browser::application_origin().map_err(JsValue::from_str)?;
+    mount()
+}
+
+fn mount() -> std::result::Result<(), JsValue> {
     let document = web_sys::window()
         .ok_or_else(|| JsValue::from_str("WINDOW_UNAVAILABLE"))?
         .document()
@@ -740,11 +1068,15 @@ pub fn start_search() -> std::result::Result<(), JsValue> {
         session: None,
         last_query: None,
         busy: None,
+        discovery_epoch: Rc::new(Cell::new(0)),
+        page_epoch: Rc::new(Cell::new(0)),
+        ahead: Ahead::Idle,
         row_callbacks: Vec::new(),
     }));
     bind_focus_intent(&app)?;
     button(&app, "search", launch_query)?;
     event(&app, "topic", "input", |a| {
+        invalidate(&a);
         text(&a, "topic-feedback", "");
         let _ = element(&a, "topic").remove_attribute("aria-invalid");
         refresh(&a);
@@ -767,9 +1099,26 @@ pub fn start_search() -> std::result::Result<(), JsValue> {
     button(&app, "next", |a| {
         start_work(a, Task::Page, |a| page(a, true))
     })?;
-    button(&app, "retry", |a| start_work(a, Task::Metadata, retry))?;
+    button(&app, "retry", |a| {
+        if let Some(s) = &mut a.borrow_mut().session {
+            for row in &mut s.rows {
+                if matches!(row.description, Description::Unavailable) {
+                    row.description = Description::Queued;
+                }
+            }
+        }
+        load_descriptions(&a);
+        refresh(&a);
+    })?;
     button(&app, "cancel", |a| cancel(&a))?;
     button(&app, "fresh", |a| {
+        if matches!(a.borrow().ahead, Ahead::Interrupted(_)) {
+            let paused = std::mem::replace(&mut a.borrow_mut().ahead, Ahead::Idle);
+            if let Ahead::Interrupted(next) = paused {
+                scan(&a, *next);
+                return;
+            }
+        }
         let query = a.borrow().last_query.clone();
         if let Some(q) = query {
             launch_spec(a, q);

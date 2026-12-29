@@ -46,16 +46,21 @@ pub(super) fn message(code: &str) -> String {
     };
     meaning.to_owned()
 }
-pub(super) fn show_failure(app: &Shared, task: Task, code: &'static str) {
-    let source_changed = matches!(
+pub(super) fn source_changed(code: &str) -> bool {
+    matches!(
         code,
         "SOURCE_BLOCK_CHANGED"
             | "SOURCE_CHAIN_CHANGED"
             | "DEPLOYMENT_MISMATCH_RUNTIME"
             | "DEPLOYMENT_MISMATCH_LINK"
             | "DEPLOYMENT_MISMATCH_GUIDELINES"
-    );
+    )
+}
+pub(super) fn show_failure(app: &Shared, task: Task, code: &'static str) {
+    let source_changed = source_changed(code);
     if source_changed {
+        app.borrow_mut().stop_discovery(Ahead::Incomplete);
+        app.borrow().stop_descriptions();
         if let Some(s) = &mut app.borrow_mut().session {
             s.blocked = true;
             for r in &mut s.rows {
@@ -84,6 +89,12 @@ pub(super) fn show_failure(app: &Shared, task: Task, code: &'static str) {
     }
 }
 pub(super) fn refresh(app: &Shared) {
+    refresh_summary(app);
+    for i in 0..app.borrow().row_callbacks.len() {
+        update_row(app, i);
+    }
+}
+pub(super) fn refresh_summary(app: &Shared) {
     let a = app.borrow();
     let busy = a.busy.is_some();
     let profile = a.profile.is_some();
@@ -101,21 +112,58 @@ pub(super) fn refresh(app: &Shared) {
     );
     hidden(app, "search-prerequisite", profile);
     disabled(app, "search", busy || !profile);
-    hidden(app, "cancel", !busy);
+    hidden(app, "cancel", !busy && !matches!(a.ahead, Ahead::Reading));
     disabled(app, "previous", busy);
     disabled(app, "next", busy);
     disabled(app, "retry", busy);
     disabled(app, "fresh", busy);
     hidden(app, "fresh", busy || a.last_query.is_none());
+    text(
+        app,
+        "fresh",
+        if matches!(a.ahead, Ahead::Interrupted(_)) {
+            "Retry connection"
+        } else {
+            "Refresh results"
+        },
+    );
     if let Some(s) = &a.session {
         text(app, "applied-query", &s.query.label);
         text(
             app,
             "ranking-progress",
-            &if s.done {
-                "Ranking complete. Results matching more topics come first.".into()
+            &if s.blocked {
+                String::new()
+            } else if matches!(a.ahead, Ahead::Interrupted(_)) {
+                "Connection interrupted. Results are incomplete. Retry to continue from the last verified position.".into()
+            } else if matches!(a.ahead, Ahead::Incomplete) {
+                "Search incomplete. Refresh results to check again.".into()
+            } else if matches!(a.ahead, Ahead::Reading) {
+                "Checking for more matches…".into()
+            } else if matches!(a.ahead, Ahead::Ready(_)) {
+                "More matches are available.".into()
+            } else if s.done() {
+                if s.cursor.related {
+                    "Finished checking the available related topics.".into()
+                } else if !s.vocabulary_available {
+                    "Related topics unavailable. Exact matches only.".into()
+                } else {
+                    "Exact topics checked.".into()
+                }
+            } else if s.exact_remaining() {
+                let unit = if s.cursor.matches == 1 {
+                    "topic"
+                } else {
+                    "topics"
+                };
+                format!(
+                    "Exact matches · {} of {} entries checked for matches to {} {unit}.",
+                    s.cursor.offset,
+                    s.count(),
+                    s.cursor.matches
+                )
             } else {
-                format!("Checking {}-topic matches: {} of {} entries read at this level. Higher matches come first across all pages.", s.cursor.matches, s.cursor.offset, s.count)
+                "Checking related topics…".into()
             },
         );
         text(
@@ -131,35 +179,29 @@ pub(super) fn refresh(app: &Shared) {
             }
         } else if s.blocked {
             "These results could not be verified. Search again before opening content."
-        } else if !s.done && s.rows.len() < s.profile.page_size {
-            "Search stopped before this page was complete. Resume search continues from the saved progress."
-        } else if s.rows.is_empty() && s.page > 0 {
-            "No more matches on this page. Earlier results remain available with Previous page."
+        } else if s.rows.is_empty() && !s.done() {
+            ""
         } else if s.rows.is_empty() {
-            "No listings found. Try another topic."
+            "No listings found for the topics checked. Try another topic."
         } else {
             "Select a result to check its current listing and open content."
         };
         text(app, "notice", summary);
         hidden(app, "previous", s.previous.is_empty() || s.blocked);
+        let more = matches!(&a.ahead, Ahead::Ready(n) if !n.rows.is_empty());
         hidden(
             app,
             "next",
-            s.done || s.blocked || (busy && s.rows.len() < s.profile.page_size),
-        );
-        text(
-            app,
-            "next",
-            if !s.done && s.rows.len() < s.profile.page_size {
-                "Resume search"
-            } else {
-                "Next page"
-            },
+            s.blocked || s.rows.len() < s.profile.page_size || !more,
         );
         hidden(
             app,
             "retry",
-            s.blocked || !s.rows.iter().any(|r| r.metadata.is_none()),
+            s.blocked
+                || !s
+                    .rows
+                    .iter()
+                    .any(|r| matches!(r.description, Description::Unavailable)),
         );
         let changed = query(app)
             .map(|q| q.signature != s.query.signature)
@@ -173,9 +215,6 @@ pub(super) fn refresh(app: &Shared) {
                 ""
             },
         );
-        for i in 0..s.rows.len() {
-            update_row(app, i);
-        }
     } else {
         text(app, "range", "");
         text(app, "ranking-progress", "");
@@ -205,14 +244,15 @@ fn time(ms: f64) -> String {
         + " UTC"
 }
 pub(super) fn render_rows(app: &Shared) {
-    let Some(s) = app.borrow().session.clone() else {
-        return;
-    };
     let root = element(app, "results");
     root.set_text_content(None);
     app.borrow_mut().row_callbacks.clear();
-    let lo = 0;
-    let hi = (lo + s.profile.page_size).min(s.rows.len());
+    append_rows(app);
+}
+pub(super) fn append_rows(app: &Shared) {
+    let root = element(app, "results");
+    let lo = app.borrow().row_callbacks.len();
+    let hi = app.borrow().session.as_ref().map_or(0, |s| s.rows.len());
     for i in lo..hi {
         let article = app.borrow().document.create_element("details").unwrap();
         article.set_id(&format!("result-{i}"));
@@ -241,6 +281,7 @@ pub(super) fn render_rows(app: &Shared) {
                     clear_listing_check(&a);
                     let _ = card.remove_attribute("open");
                     refresh(&a);
+                    discover(&a);
                     return;
                 }
                 let _ = card.set_attribute("open", "");
@@ -268,7 +309,7 @@ pub(super) fn render_rows(app: &Shared) {
         app.borrow_mut().row_callbacks.push(cb);
         update_row(app, i);
     }
-    refresh(app);
+    refresh_summary(app);
 }
 pub(super) fn update_row(app: &Shared, i: usize) {
     let a = app.borrow();
@@ -284,19 +325,26 @@ pub(super) fn update_row(app: &Shared, i: usize) {
     {
         return;
     }
-    let position = s.page * s.profile.page_size + i + 1;
-    let title = r
-        .metadata
-        .as_ref()
-        .map(|m| m.title.as_str())
-        .unwrap_or("Metadata not verified");
+    let position = format!("{} on page {}", i + 1, s.page + 1);
+    let fallback;
+    let title = match &r.description {
+        Description::Ready(m) => m.title.as_str(),
+        _ => {
+            fallback = format!("Publication · Case {}", r.binding.case_id.to_decimal());
+            &fallback
+        }
+    };
     text(app, &format!("title-{i}"), title);
     text(
         app,
         &format!("matched-{i}"),
-        &format!("Matched at search time: {}", r.matched.join(", ")),
+        &if r.related {
+            format!("Related at search time: {}", r.matched.join(" · "))
+        } else {
+            format!("Matched at search time: {}", r.matched.join(", "))
+        },
     );
-    if let Some(m) = &r.metadata {
+    if let Description::Ready(m) = &r.description {
         text(
             app,
             &format!("description-{i}"),
@@ -378,10 +426,12 @@ pub(super) fn update_row(app: &Shared, i: usize) {
         }
     } else if let Some((_, at)) = &r.checked {
         format!("Still listed · Checked {}.", time(*at))
-    } else if r.metadata.is_some() {
+    } else if matches!(r.description, Description::Ready(_)) {
         "Select this result to check its current listing.".into()
-    } else {
+    } else if matches!(r.description, Description::Unavailable) {
         "Description unavailable. Retry to verify this item.".into()
+    } else {
+        "Listing found. Checking its description…".into()
     };
     text(app, &format!("row-status-{i}"), &status);
     element(app, &format!("row-status-{i}")).set_class_name(if busy {
@@ -410,17 +460,15 @@ pub(super) fn update_row(app: &Shared, i: usize) {
     }
     let collection = element(app, &format!("collection-{i}"));
     let collection_url = if r.link.is_some() && actionable {
-        crate::browser::application_origin()
+        content_origin().ok().and_then(|origin| {
+            separate_content_url(
+                &s.profile.content_gateway,
+                "bzz",
+                &r.binding.content,
+                &origin,
+            )
             .ok()
-            .and_then(|origin| {
-                separate_content_url(
-                    &s.profile.content_gateway,
-                    "bzz",
-                    &r.binding.content,
-                    &origin,
-                )
-                .ok()
-            })
+        })
     } else {
         None
     };

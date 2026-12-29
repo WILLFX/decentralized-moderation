@@ -1,0 +1,82 @@
+id|source|label|aliases|topics|parents|extended|decision
+c001|computing:distributed-system|Distributed systems|distributed system|distributed systems,distributed system|||Stop before computer systems and machines.
+c002|computing:distributed-storage-system|Distributed storage|distributed storage system,distributed storage systems|distributed storage,distributed storage system,distributed storage systems|c001||Storage across nodes is a concrete distributed systems topic.
+c003|computing:decentralized-storage|Decentralized storage|decentralised storage|decentralized storage,decentralised storage|c002|c002>c001|The systems reading applies through both levels. Exclude generic peer-to-peer.
+c004|economics:swarm-storage|Swarm storage|swarm-storage|swarm storage,swarm-storage|c003|c003>c002,c003>c002>c001|Swarm as a storage system fits the whole storage path. Bare swarm stays exact.
+c005|economics:distributed-ledger|Distributed ledgers|distributed ledger|distributed ledger,distributed ledgers|||Keep ledger technology distinct from general information.
+c006|economics:blockchain|Blockchain|blockchains|blockchain,blockchains|c005||Use the ledger sense only. Drop list and hash chain.
+c007|economics:ethereum|Ethereum||ethereum|c006|c006>c005|The network fits both technology queries. ETH and ether are separate.
+c008|economics:bitcoin-network|Bitcoin network||bitcoin network|c006|c006>c005|Include the network only. Bitcoin alone can denote the currency.
+c009|economics:sidechain|Sidechains|sidechain|sidechain,sidechains|c006|c006>c005|An auxiliary blockchain still concerns ledger design.
+c010|core:computer-science|Computer science||computer science|||Keep a discipline boundary. CS has several meanings.
+c011|computing:information-retrieval|Information retrieval||information retrieval|c010||Retrieval is a computing discipline. IR is ambiguous.
+c012|computing:software-engineering|Software engineering||software engineering|c010,c020||The field belongs in both discipline searches.
+c013|computing:human-computer-interaction|Human-computer interaction|human computer interaction,hci|human-computer interaction,human computer interaction|c010||HCI is a reader shorthand only.
+c014|ai:artificial-intelligence|Artificial intelligence|ai|artificial intelligence|c010||AI can express query intent. Do not infer the meaning of a short publication tag.
+c015|ai:machine-learning|Machine learning||machine learning|c010||Keep the shipped sibling relationship to artificial intelligence.
+c016|ai:automated-reasoning|Automated reasoning||automated reasoning|c014||Keep specialist AI methods out of broad computer science expansion.
+c017|ai:knowledge-representation|Knowledge representation||knowledge representation|c014||Use the explicit AI branch only.
+c018|ai:natural-language-processing|Natural language processing|nlp|natural language processing|c014||NLP as a publication tag can mean neuro-linguistic programming.
+c019|ai:swarm-intelligence|Swarm intelligence||swarm intelligence|c014||The collective intelligence field has no storage relationship.
+c020|core:engineering|Engineering||engineering|||Offer specific engineering disciplines without inheriting every artifact.
+c021|space:aerospace-engineering|Aerospace engineering||aerospace engineering|c020||Use the discipline. Aircraft as objects need not concern engineering.
+c022|computing:telecommunications-engineering|Telecommunications engineering||telecommunications engineering|c020||Engineering focus excludes general phone and media topics.
+c023|computing:computer-network|Computer networks|computer network|computer networks,computer network|||Networking can refer to meeting people.
+c024|computing:local-area-network|Local area networks|local area network,lan|local area network,local area networks|c023||LAN is only an input shorthand.
+c025|computing:wide-area-network|Wide area networks|wide area network,wan|wide area network,wide area networks|c023||WAN is only an input shorthand.
+c026|computing:virtual-private-network|Virtual private networks|virtual private network,vpn|virtual private network,virtual private networks,vpn|c023||VPN is a conventional network topic in its own right.
+c027|core:database|Databases|database|database,databases|||Database publications are more specific than information.
+c028|geography:spatial-database|Spatial databases|spatial database|spatial database,spatial databases|c027||Use the technology rather than inferring geography from every database.
+c029|computing:immutable-database|Immutable databases|immutable database|immutable database,immutable databases|c027||Exclude versioned databases since revisions do not guarantee immutability.
+c030|core:mathematics|Mathematics|math,maths|mathematics,math,maths|||Use familiar regional abbreviations.
+c031|mathematics:algebra|Algebra||algebra|c030||Include the subject without assuming every formula concerns algebra.
+c032|mathematics:linear-algebra|Linear algebra||linear algebra|c031|c031>c030|Linear algebra directly serves both subject searches.
+c033|mathematics:geometry|Geometry||geometry|c030||Shape alone is insufficient evidence of geometry.
+c034|mathematics:number-theory|Number theory||number theory|c030||Direct mathematical discipline.
+c035|mathematics:probability-theory|Probability theory||probability theory|c030||General likelihood is not necessarily a mathematical topic.
+c036|computing:graph-theory|Graph theory||graph theory|c030||Avoid graph as a synonym because it also means a chart.
+c040|core:biology|Biology||biology|||Keep life sciences broader than biology and outside the alias list.
+c041|biology:genetics|Genetics||genetics|c040||Use the field without inferring it from every gene name.
+c042|biology:molecular-biology|Molecular biology||molecular biology|c040||Direct biological discipline.
+c043|biology:microbiology|Microbiology||microbiology|c040||Microbes are subjects of study rather than interchangeable terms.
+c044|biology:botany|Botany|plant biology|botany,plant biology|c040||Plant biology is an alternative field name. Gardening stays separate.
+c045|biology:ecology|Ecology||ecology|c040||Environment and environmental policy are broader topics.
+c046|biology:zoology|Zoology||zoology|c040||Do not treat every animal publication as zoology.
+c047|space:astrobiology|Astrobiology||astrobiology|c040,c050||Study of life in the universe serves both biology and astronomy.
+c050|core:astronomy|Astronomy||astronomy|||Space travel and space as a place are not automatic matches.
+c051|space:astrophysics|Astrophysics||astrophysics|c050||Use the explicit astronomy relationship only.
+c052|space:observational-astronomy|Observational astronomy||observational astronomy|c050||Direct observational discipline.
+c053|space:planetary-science|Planetary science|planetary sciences|planetary science,planetary sciences|c050||Do not infer the discipline from a planet name.
+c054|space:solar-physics|Solar physics||solar physics|c050,c060||Study of the Sun is relevant to both fields.
+c055|space:celestial-mechanics|Celestial mechanics||celestial mechanics|c050||Orbital dynamics as an astronomical discipline.
+c060|core:physics|Physics||physics|||Keep physical objects outside the subject hierarchy.
+c061|physics:quantum-mechanics|Quantum mechanics||quantum mechanics|c060||A specific branch of physics.
+c062|physics:thermodynamics|Thermodynamics||thermodynamics|c060||A specific branch of physics.
+c063|physics:nuclear-physics|Nuclear physics||nuclear physics|c060||Nuclear policy is a separate subject.
+c064|physics:particle-physics|Particle physics||particle physics|c060||Use the discipline without naming individual particles.
+c065|physics:electromagnetism|Electromagnetism||electromagnetism|c060||Direct physical field.
+c070|core:earth-science|Earth science|earth sciences|earth science,earth sciences|||Do not infer scientific coverage from Earth as a place.
+c071|geography:geology|Geology||geology|c070||Direct study of the Earth.
+c072|geography:geophysics|Geophysics||geophysics|c060,c071|c071>c070|Physical study of the Earth supports both routes.
+c073|geography:geochemistry|Geochemistry||geochemistry|c071,c080|c071>c070|Chemical study of the Earth supports both routes.
+c074|core:meteorology|Meteorology||meteorology|c070||Exclude everyday forecasts without the scientific topic.
+c075|geography:oceanography|Oceanography||oceanography|c070||A marine science rather than a synonym for the ocean.
+c076|geography:atmospheric-science|Atmospheric science|atmospheric sciences|atmospheric science,atmospheric sciences|c070||Include the discipline and its plural spelling.
+c080|core:chemistry|Chemistry||chemistry|||Avoid inferring chemistry from substance names.
+c081|chemistry:organic-chemistry|Organic chemistry||organic chemistry|c080||Organic food is not a chemistry tag.
+c082|chemistry:inorganic-chemistry|Inorganic chemistry||inorganic chemistry|c080||Direct chemical discipline.
+c083|chemistry:physical-chemistry|Physical chemistry||physical chemistry|c080||Retain the explicit chemistry parent.
+c084|chemistry:electrochemistry|Electrochemistry||electrochemistry|c080||Electricity alone is not interchangeable.
+c090|core:humanities|Humanities||humanities|||Offer disciplines and exclude publication formats.
+c091|core:linguistics|Linguistics||linguistics|c090||Use the humanities route without inferring this from individual languages.
+c092|core:philosophy|Philosophy||philosophy|c090||Retain the subject rather than every statement of opinion.
+c093|core:history|History||history|c090||Keep historical subjects separate from account or transaction history.
+c094|core:music|Music||music|||Music is a useful subject boundary without inheriting information.
+c095|core:jazz|Jazz||jazz|c094||Music genre.
+c096|core:folk-music|Folk music||folk music|c094||Music genre.
+c097|core:pop-music|Pop music||pop music|c094||Avoid the ambiguous shorthand pop.
+c098|core:photography|Photography||photography|||Search for photographic practice without classifying it as a service.
+c099|geography:aerial-photography|Aerial photography||aerial photography|c098||Explicit photographic practice. The subject need not be geography.
+c100|space:astrophotography|Astrophotography||astrophotography|c098||A photographic practice. Astronomy remains an independent tag.
+c101|core:education|Education||education|||Use education as a topic without inheriting services.
+c102|core:teaching|Teaching||teaching|c101||Teaching directly concerns education. Exclude generic course and training.

@@ -56,6 +56,14 @@ async function walk(base, prefix = '') {
   return names.sort();
 }
 
+export async function verifySearchVocabulary(wasm) {
+  const source = join(root, 'src', 'search', 'vocabulary');
+  const vocabulary = await safeRead(source, 'v1.json');
+  const pin = (await safeRead(source, 'v1.sha256')).toString('ascii').trim();
+  if (!vocabulary.length || hash(vocabulary) !== pin || !wasm.includes(vocabulary))
+    fail('SEARCH_VOCABULARY_MISMATCH');
+}
+
 export async function collect(base, role = 'moderator') {
   const assets = assetsFor(role);
   base ??= staticDirectory(role);
@@ -79,6 +87,10 @@ export async function collect(base, role = 'moderator') {
       try { wasm = gunzipSync(bytes, { maxOutputLength: maxAssetBytes }); }
       catch { fail('INVALID_WASM_GZIP'); }
       if (!WebAssembly.validate(wasm)) fail('INVALID_WASM');
+      // A release can be collected from static/ without invoking packagePreview.
+      // Archived snapshots retain their own historical asset hashes.
+      if (name === 'swarm_search_bg.wasm.gz' && resolve(base) === staticDirectory('search'))
+        await verifySearchVocabulary(wasm);
       if (WebAssembly.Module.exports(new WebAssembly.Module(wasm)).some(item =>
         /^(?:(?:encrypt_test|decrypt_test|encrypt_recovery_for_test|decrypt_recovery_for_test)$|(?:__wbg_)?lifecyclevault(?:_|$))/u.test(item.name))) {
         fail('TEST_HARNESS_IN_PUBLIC_COLLECTION');
@@ -156,6 +168,8 @@ export async function packagePreview(role = 'moderator') {
   });
   const manifest = {};
   const bindings = bindingsDirectory(process.env.CARGO_TARGET_DIR, role);
+  // Refuse stale Search bindings before replacing any preview assets.
+  if (role === 'search') await verifySearchVocabulary(await safeRead(bindings, 'swarm_search_bg.wasm'));
   for (const name of assets) {
     let bytes;
     if (name === 'index.html') bytes = html;

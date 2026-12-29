@@ -34,10 +34,11 @@ impl WalletRequest {
         self.records.last().unwrap()
     }
 
-    fn save(&self) -> bool {
+    async fn save(&self) -> bool {
         let saved = self
             .journal
             .save(&self.profile, &self.account, &self.records)
+            .await
             .is_ok();
         // Retain the wallet result even when its durable save fails.
         if let Some(pending) = self.journal.pending.borrow_mut().as_mut() {
@@ -46,25 +47,28 @@ impl WalletRequest {
         saved
     }
 
-    pub fn failed(&mut self, error: &str) {
-        self.records.last_mut().unwrap()["state"] = json!(if error == "WALLET_REJECTED" {
+    pub async fn failed(&mut self, error: &str) {
+        self.records.last_mut().unwrap()["state"] = json!(if matches!(
+            error,
+            "WALLET_REJECTED" | "WALLET_NOT_DISPATCHED"
+        ) {
             "rejected"
         } else {
             "unknown"
         });
-        self.save();
+        self.save().await;
     }
 
-    pub fn broadcast(&mut self, hash: &str) -> bool {
+    pub async fn broadcast(&mut self, hash: &str) -> bool {
         let record = self.records.last_mut().unwrap();
         record["state"] = json!("unchecked");
         record["hash"] = json!(hash);
-        self.save()
+        self.save().await
     }
 
-    pub fn observed_nonce(&mut self, nonce: String) -> bool {
+    pub async fn observed_nonce(&mut self, nonce: String) -> bool {
         self.records.last_mut().unwrap()["nonce"] = json!(nonce);
-        self.save()
+        self.save().await
     }
 }
 
@@ -146,7 +150,7 @@ impl Journal {
         }
     }
 
-    pub fn reserve(
+    pub async fn reserve(
         self: &Rc<Self>,
         p: &ModeratorProfile,
         who: &str,
@@ -155,7 +159,7 @@ impl Journal {
     ) -> Result<WalletRequest> {
         self.ensure_room(p, who, &reservation)?;
         records.push(reservation);
-        if let Err(error) = self.save(p, who, &records) {
+        if let Err(error) = self.save(p, who, &records).await {
             let reserved = records.pop().ok_or("INVALID_HISTORY")?;
             self.cancel_unsent(p, who, &reserved);
             return Err(error);
@@ -177,6 +181,7 @@ pub(super) fn key(p: &ModeratorProfile, who: &str) -> String {
         who.to_ascii_lowercase()
     )
 }
+#[cfg(not(feature = "isolated-publisher"))]
 fn storage() -> Result<web_sys::Storage> {
     web_sys::window()
         .unwrap()
@@ -470,6 +475,11 @@ fn merge_retaining(base: &[Value], updates: &[Value]) -> Result<Vec<Value>> {
     Ok(result)
 }
 fn disk(p: &ModeratorProfile, who: &str) -> Result<ledger::Ledger> {
+    #[cfg(feature = "isolated-publisher")]
+    let raw = isolated::read(&key(p, who))
+        .map_err(|_| "HISTORY_UNAVAILABLE")?
+        .unwrap_or_else(|| "[]".into());
+    #[cfg(not(feature = "isolated-publisher"))]
     let raw = storage()?
         .get_item(&key(p, who))
         .map_err(|_| "HISTORY_UNAVAILABLE")?
@@ -558,13 +568,15 @@ impl Journal {
         entry.cached = Some(records);
         entry.fault = true;
     }
-    fn persist_with(
+    pub async fn persist(
         &self,
         p: &ModeratorProfile,
         who: &str,
         mut store: ledger::Ledger,
-        write: impl FnOnce(&str) -> Result<()>,
     ) -> Result<()> {
+        if !self.write_lock.get() {
+            return Err("HISTORY_COORDINATION_UNAVAILABLE");
+        }
         let k = key(p, who);
         self.stage(&k, store.records.clone());
         store.reconcile();
@@ -573,24 +585,20 @@ impl Journal {
             .checked_add(1)
             .ok_or("HISTORY_REVISION_LIMIT")?;
         let raw = store.encode(p, who)?;
-        write(&raw)?;
+        #[cfg(feature = "isolated-publisher")]
+        isolated::save(&k, &raw)
+            .await
+            .map_err(|_| "HISTORY_SAVE_FAILED")?;
+        #[cfg(not(feature = "isolated-publisher"))]
+        storage()?
+            .set_item(&k, &raw)
+            .map_err(|_| "HISTORY_SAVE_FAILED")?;
         let mut entry = self.entry(&k);
         entry.base = store.records;
         entry.fault = false;
         Ok(())
     }
-    pub fn persist(&self, p: &ModeratorProfile, who: &str, store: ledger::Ledger) -> Result<()> {
-        if !self.write_lock.get() {
-            return Err("HISTORY_COORDINATION_UNAVAILABLE");
-        }
-        let k = key(p, who);
-        self.persist_with(p, who, store, |raw| {
-            storage()?
-                .set_item(&k, raw)
-                .map_err(|_| "HISTORY_SAVE_FAILED")
-        })
-    }
-    pub fn save(&self, p: &ModeratorProfile, who: &str, records: &[Value]) -> Result<()> {
+    pub async fn save(&self, p: &ModeratorProfile, who: &str, records: &[Value]) -> Result<()> {
         let k = key(p, who);
         let cached = self
             .entries
@@ -605,7 +613,7 @@ impl Journal {
         let mut store = disk(p, who)?;
         let base = self.entry(&k).base.clone();
         store.records = merge_cache(&store.records, &base, &incoming)?;
-        self.persist(p, who, store)
+        self.persist(p, who, store).await
     }
 }
 fn rebase_checked(base: &mut Vec<Value>, disk: &[Value], id: &str) {
@@ -617,7 +625,7 @@ fn rebase_checked(base: &mut Vec<Value>, disk: &[Value], id: &str) {
 // Only the canonical receipt checker calls this after its final context checks.
 // Rebase that one checked identity; unrelated dirty rows still undergo conflict checks.
 impl Journal {
-    pub fn save_checked(
+    pub async fn save_checked(
         &self,
         p: &ModeratorProfile,
         who: &str,
@@ -636,7 +644,7 @@ impl Journal {
             &current.records,
             &recovery::identity(checked),
         );
-        self.save(p, who, records)
+        self.save(p, who, records).await
     }
     pub fn ensure_room(&self, p: &ModeratorProfile, who: &str, reservation: &Value) -> Result<()> {
         self.load_store(p, who)?.room(reservation)
@@ -713,7 +721,7 @@ fn related_submissions(records: &[Value], action: &str) -> Vec<Value> {
         .cloned()
         .collect()
 }
-pub(super) fn guard_family(
+pub(super) async fn guard_family(
     a: &Rc<RefCell<App>>,
     p: &ModeratorProfile,
     who: &str,
@@ -726,6 +734,7 @@ pub(super) fn guard_family(
         guard_family_state(a, p, who, records, action, intent, caseid)?,
         action,
     )
+    .await
 }
 pub(super) fn guard_family_state(
     a: &Rc<RefCell<App>>,
@@ -759,8 +768,29 @@ pub(super) fn guard_family_state(
     }
     guard_state(&all, action, intent, caseid)
 }
-fn confirm_resubmission(repeated: bool, action: &str) -> Result<()> {
-    if repeated && !web_sys::window().unwrap().confirm_with_message(if action == "remove" { "A removal of this exact approval already has a confirmed submission. Request another review deliberately and pay another fee?" } else { "This exact publication already has a confirmed submission. Submit it again deliberately?" }).map_err(|_|"CONFIRMATION_FAILED")? {return Err("RESUBMISSION_CANCELLED");}
+async fn confirm_resubmission(repeated: bool, action: &str) -> Result<()> {
+    if !repeated {
+        return Ok(());
+    }
+    let message = if action == "remove" {
+        "Removal of this approval was already submitted. Request another review and pay again?"
+    } else {
+        "This publication was already submitted. Start another review and pay the fee again?"
+    };
+    #[cfg(feature = "isolated-publisher")]
+    let accepted = isolated::confirm_repeat(message)
+        .await
+        .map_err(|_| "CONFIRMATION_FAILED")?
+        .as_bool()
+        == Some(true);
+    #[cfg(not(feature = "isolated-publisher"))]
+    let accepted = web_sys::window()
+        .unwrap()
+        .confirm_with_message(message)
+        .map_err(|_| "CONFIRMATION_FAILED")?;
+    if !accepted {
+        return Err("RESUBMISSION_CANCELLED");
+    }
     Ok(())
 }
 pub(super) fn record(
@@ -841,6 +871,22 @@ pub(super) fn receipt_record_index(
 }
 
 // Serialize all journal writers across tabs. A busy lock refuses instead of queuing a send.
+// The isolated provider reloads the account's saved rows when granting
+// the history lease. Never save or prompt from this read-only operation.
+pub(super) async fn refresh_current(a: &Rc<RefCell<App>>) -> Result<()> {
+    #[cfg(feature = "isolated-publisher")]
+    return with_lock(a, |state| async move {
+        let (p, who, _) = context(&state)?;
+        journal(&state).load_current(&p, &who).map(|_| ())
+    })
+    .await;
+    #[cfg(not(feature = "isolated-publisher"))]
+    {
+        let (p, who, _) = context(a)?;
+        journal(a).load_current(&p, &who).map(|_| ())
+    }
+}
+
 pub(super) async fn coordinated(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
     if !action.writes_history() {
         return run(a, action).await;

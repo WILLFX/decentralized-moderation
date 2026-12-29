@@ -4,6 +4,30 @@ use swarm_core::moderator::{
     decode_outcome_recovery, decode_schedule, CaseInfo, OutcomeRecovery, PairSchedule,
 };
 
+#[derive(Clone)]
+pub(super) struct Target {
+    pub key: String,
+    pub case_id: Option<String>,
+}
+
+// Both entry points carry the request identity, never a case number alone.
+pub(super) fn bind_target(button: &Element, record: &Value) {
+    button
+        .set_attribute("data-publication", &recovery::identity(record))
+        .unwrap();
+    if let Some(id) = receipt::case_id(record) {
+        button.set_attribute("data-verified-case", id).unwrap();
+    } else {
+        let _ = button.remove_attribute("data-verified-case");
+    }
+}
+
+pub(super) fn title(draft: Option<&Draft>, record: &Value) -> Option<String> {
+    let draft = draft.filter(|d| progress::matches(record, d))?;
+    let metadata = serde_json::from_slice::<Value>(&draft.bytes).ok()?;
+    metadata["title"].as_str().map(str::to_owned)
+}
+
 pub(super) fn validate(record: &Value) -> Result<()> {
     if let Some(hint) = record.get("caseHint").filter(|v| !v.is_null()) {
         if !history::submission(record) {
@@ -45,14 +69,14 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
         if state.borrow().busy {
             return;
         }
-        let Some(key) = event
-            .target()
-            .and_then(|e| e.dyn_into::<Element>().ok())
-            .and_then(|e| e.get_attribute("data-publication"))
-        else {
+        let Some(button) = event.target().and_then(|e| e.dyn_into::<Element>().ok()) else {
             return;
         };
-        state.borrow_mut().publication_target = Some(key);
+        let Some(key) = button.get_attribute("data-publication") else {
+            return;
+        };
+        let case_id = button.get_attribute("data-verified-case");
+        state.borrow_mut().publication_target = Some(Target { key, case_id });
         dispatch(state.clone(), Action::OpenPublication);
     });
     el("publication-list")
@@ -62,10 +86,46 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
     handler.forget();
     Ok(())
 }
+// Invalidate the old display before lock acquisition, even if open() never runs.
+pub(super) fn begin_open(a: &Rc<RefCell<App>>) {
+    historical(a);
+    let same = {
+        let s = a.borrow();
+        s.journey
+            .publication
+            .as_ref()
+            .zip(s.publication_target.as_ref())
+            .is_some_and(|(p, t)| {
+                p.key.as_ref() == Some(&t.key) && t.case_id.as_ref() == Some(&p.id)
+            })
+    };
+    if !same {
+        journey::clear_publication(a);
+    }
+    text(
+        "case",
+        "Checking the selected submission. Current case evidence is unavailable.",
+    );
+}
+
 pub(super) fn render(a: &Rc<RefCell<App>>) -> Result<()> {
     let (p, who, _) = context(a)?;
     let records = journal(a).load_current(&p, &who)?;
-    el("publication-list").set_text_content(None);
+    let list = el("publication-list");
+    let expanded = list
+        .query_selector_all("details[open][data-saved-key]")
+        .unwrap();
+    let open_keys: std::collections::BTreeSet<_> = (0..expanded.length())
+        .filter_map(|i| {
+            expanded
+                .item(i)?
+                .dyn_into::<Element>()
+                .ok()?
+                .get_attribute("data-saved-key")
+        })
+        .collect();
+    list.set_text_content(None);
+    let draft = a.borrow().draft.clone();
     let mut count = 0;
     let submissions = records
         .iter()
@@ -75,7 +135,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) -> Result<()> {
     let pages = submissions.len().div_ceil(ledger::PAGE).max(1);
     let current = a.borrow().publication_page.min(pages - 1);
     a.borrow_mut().publication_page = current;
-    text("publication-page",&format!("Publication page {} of {pages}; {} saved submission records, including archived history.",current+1,submissions.len()));
+    journey::hidden("publication-pagination", pages <= 1);
     for (id, on) in [
         ("publicationprev", current > 0),
         ("publicationnext", current + 1 < pages),
@@ -95,48 +155,59 @@ pub(super) fn render(a: &Rc<RefCell<App>>) -> Result<()> {
         let card = doc().create_element("article").unwrap();
         card.set_class_name("request-card");
         let heading = doc().create_element("h3").unwrap();
-        let id = r["caseEvidence"]["caseId"].as_str();
-        heading.set_text_content(Some(
-            &id.map(|id| {
-                format!(
-                    "{}Case {id}",
-                    if r["action"] == "remove" {
-                        "Removal request: "
-                    } else {
-                        ""
-                    }
-                )
-            })
-            .unwrap_or_else(|| {
-                if r["action"] == "remove" {
-                    "Removal awaiting receipt verification".into()
-                } else {
-                    "Submission awaiting receipt verification".into()
-                }
-            }),
-        ));
+        let state = receipt::Submission::from_record(r);
+        let removal = r["action"] == "remove";
+        let check = a.borrow().receipt_checks.status(r);
+        let historical = a.borrow().receipt_checks.historical(r);
+        let name = title(draft.as_ref(), r);
+        heading.set_text_content(Some(&state.heading(removal, name.as_deref())));
         card.append_child(&heading).unwrap();
         let status = doc().create_element("p").unwrap();
-        status.set_text_content(Some(&if let Some(id)=id {
-            format!("Submitted for moderation · Case {id}. View the case for its current outcome.")
-        } else if !r["caseHint"].is_null() {
-            format!("Imported case hint: {}. This is not verified case identity. Check the actual submission receipt before opening a case.",r["caseHint"].as_str().unwrap_or(""))
-        } else {format!("Saved submission state: {}. A broadcast or approval alone does not verify a submitted case.",r["state"].as_str().unwrap_or(""))}));
+        let message = if let Some(reason) = state.explanation() {
+            reason.to_owned()
+        } else if let Some(check) = check {
+            check.message()
+        } else if let Some(problem) = historical {
+            problem.message().to_owned()
+        } else if matches!(state, receipt::Submission::Verified(_)) {
+            card.set_class_name("request-card verified-submission");
+            if removal {
+                "Removal submission verified. Open the case to check its effect on the index."
+            } else {
+                "Submission verified. View the case for the moderation outcome and current listing."
+            }
+            .to_owned()
+        } else if let Some(hint) = r["caseHint"].as_str() {
+            format!("Imported hint: Case {hint}. Verify the receipt before relying on this number.")
+        } else if receipt::submission_hash(r).is_none() {
+            "No transaction hash saved. Check wallet activity and recover this request before paying again.".into()
+        } else {
+            "Check the saved payment to verify the case. This will not resend it.".into()
+        };
+        status.set_text_content(Some(&message));
         card.append_child(&status).unwrap();
         let refs = doc().create_element("details").unwrap();
+        let saved_key = recovery::identity(r);
+        refs.set_attribute("data-saved-key", &saved_key).unwrap();
+        if open_keys.contains(&saved_key) {
+            refs.set_attribute("open", "").unwrap();
+        }
         let summary = doc().create_element("summary").unwrap();
         summary.set_text_content(Some("Saved publication references"));
         refs.append_child(&summary).unwrap();
         let body = doc().create_element("pre").unwrap();
         body.set_text_content(Some(&format!(
-            "Content: {}\nMetadata: {}\nSubmission transaction: {}",
+            "Content: {}\nMetadata: {}\n{}: {}",
             r["intent"]["contentHash"].as_str().unwrap_or(""),
             r["intent"]["metaHash"].as_str().unwrap_or(""),
-            r["caseEvidence"]["transactionHash"]
-                .as_str()
-                .or(r["candidateHash"].as_str())
-                .or(r["hash"].as_str())
-                .unwrap_or("No hash returned")
+            if historical.is_some() {
+                "Saved case transaction"
+            } else if receipt::case_id(r).is_some() {
+                "Verified case transaction"
+            } else {
+                "Transaction to check"
+            },
+            receipt::submission_hash(r).unwrap_or("No hash returned")
         )));
         if r["action"] == "remove" {
             let target = doc().create_element("p").unwrap();
@@ -148,24 +219,26 @@ pub(super) fn render(a: &Rc<RefCell<App>>) -> Result<()> {
             card.append_child(&target).unwrap();
         }
         refs.append_child(&body).unwrap();
-        card.append_child(&refs).unwrap();
-        if !["failed", "cancelled", "rejected"].contains(&r["state"].as_str().unwrap_or(""))
-            && (!r["hash"].is_null() || !r["candidateHash"].is_null())
+        if let Some(label) = state
+            .action()
+            .filter(|_| receipt::submission_hash(r).is_some())
         {
             let button = doc().create_element("button").unwrap();
             button.set_attribute("type", "button").unwrap();
-            button
-                .set_attribute("data-publication", &recovery::identity(r))
-                .unwrap();
-            button.set_text_content(Some(
-                &id.map(|id| format!("View case {id}"))
-                    .unwrap_or_else(|| "Check payment and view case".into()),
-            ));
-            if a.borrow().busy {
+            bind_target(&button, r);
+            button.set_text_content(Some(if check == Some(receipt::Status::Checking) {
+                "Checking payment…"
+            } else if historical.is_some() {
+                "Recheck receipt and view case"
+            } else {
+                &label
+            }));
+            if a.borrow().busy || check == Some(receipt::Status::Checking) {
                 button.set_attribute("disabled", "").unwrap();
             }
             card.append_child(&button).unwrap();
         }
+        card.append_child(&refs).unwrap();
         if !history::resolved(r) {
             let recovery = doc().create_element("button").unwrap();
             recovery.set_class_name("secondary");
@@ -184,10 +257,14 @@ pub(super) fn render(a: &Rc<RefCell<App>>) -> Result<()> {
     text(
         "publication-list-note",
         if count == 0 {
-            "No saved submissions for this account and deployment. Import public history if a submission is missing."
+            "No saved submissions for this account and deployment."
         } else {
-            "These are saved submission records for this account and deployment. Use a card to refresh its status; you do not need to copy a case ID or scan the global queue."
+            ""
         },
+    );
+    text(
+        "publication-page",
+        &format!("Page {} of {pages}", current + 1),
     );
     Ok(())
 }
@@ -215,7 +292,7 @@ pub(super) async fn refresh_background(
             .iter()
             .find(|r| recovery::identity(r) == *key && history::submission(r))
             .ok_or("SAVED_REQUEST_NOT_FOUND")?;
-        let hash = history::recovery_hash(record)
+        let hash = receipt::submission_hash(record)
             .ok_or("REQUEST_HASH_REQUIRED")?
             .to_owned();
         let intent = record["intent"].clone();
@@ -227,10 +304,13 @@ pub(super) async fn refresh_background(
                 if !owner.current(&state) {
                     return Err("CONTEXT_CHANGED");
                 }
-                recovery::check_for(&state, hash, Some(key), false).await
+                recovery::check_for(&state, hash, Some(key), false, Some(&id.to_decimal())).await
             }
         })
         .await?;
+        if receipt.pending {
+            return Err("SUBMISSION_NOT_VERIFIED");
+        }
         if receipt.submission != Some(id) {
             return Err("PUBLICATION_RECEIPT_CHANGED");
         }
@@ -242,44 +322,38 @@ pub(super) async fn refresh_background(
 }
 
 pub(super) async fn open(a: &Rc<RefCell<App>>) -> Result<()> {
-    historical(a);
-    if a.borrow()
-        .journey
-        .publication
-        .as_ref()
-        .and_then(|p| p.key.as_ref())
-        != a.borrow().publication_target.as_ref()
-    {
-        journey::clear_publication(a);
-    }
-
-    text("case","Current case evidence has not been read for this saved request. Its submission receipt must be verified first.");
-    a.borrow_mut().refund_ready = false;
     let (p, who, epoch) = context(a)?;
-    let key = a
+    let target = a
         .borrow()
         .publication_target
         .clone()
         .ok_or("SAVED_REQUEST_NOT_FOUND")?;
+    let key = target.key;
     let records = journal(a).load_current(&p, &who)?;
     let record = records
         .iter()
         .find(|r| recovery::identity(r) == key && history::submission(r))
         .ok_or("SAVED_REQUEST_NOT_FOUND")?
         .clone();
-    let hash = record["caseEvidence"]["transactionHash"]
-        .as_str()
-        .or(record["candidateHash"].as_str())
-        .or(record["resolution"]["hash"].as_str())
-        .or(record["hash"].as_str())
-        .ok_or("INVALID_RECEIPT_HASH")?;
-    input("txhash").set_value(hash);
-    a.borrow_mut().recovery_target = Some(key);
-    let id = recovery::check(a)
-        .await?
-        .submission
-        .ok_or("SUBMISSION_NOT_VERIFIED")?;
+    let hash = receipt::submission_hash(&record).ok_or("INVALID_RECEIPT_HASH")?;
+    let outcome = recovery::check_for(
+        a,
+        hash.to_owned(),
+        Some(key),
+        false,
+        target.case_id.as_deref(),
+    )
+    .await?;
     active(a, epoch)?;
+    let id = outcome.submission.ok_or(if outcome.pending {
+        "SUBMISSION_NOT_VERIFIED"
+    } else {
+        "SUBMISSION_NOT_CREATED"
+    })?;
+    text(
+        "read-label",
+        &format!("Case {id} · Receipt verified. Checking moderation and current listings…"),
+    );
     read_case(a, id, Some(&record["intent"])).await
 }
 pub(super) fn matches(case: &CaseInfo, topics: &[String], intent: &Value, who: &str) -> bool {
@@ -396,7 +470,10 @@ pub(super) async fn read_case(
     expected: Option<&Value>,
 ) -> Result<()> {
     let key = if expected.is_some() {
-        a.borrow().publication_target.clone()
+        a.borrow()
+            .publication_target
+            .as_ref()
+            .map(|t| t.key.clone())
     } else {
         None
     };
@@ -429,6 +506,7 @@ async fn read_case_inner(
     text("case", "Reading current case evidence…");
     let (p, who, epoch) = context(a)?;
     let ctx = io::begin(&p).await?;
+    active(a, epoch)?;
     let (case, owed, topics) = io::case(&p, &ctx, id).await?;
     if expected.is_some_and(|intent| !matches(&case, &topics, intent, &who)) {
         return Err("SUBMISSION_MISMATCH");
@@ -510,6 +588,7 @@ async fn read_case_inner(
     } else {
         None
     };
+    active(a, epoch)?;
     io::finish(&p, &ctx).await?;
     wallet::check(p.deployment.chain_id, &who).await?;
     active(a, epoch)?;
@@ -557,7 +636,7 @@ async fn read_case_inner(
         format!("\nRemoval target: {target} / Case {}.{ownership} Current membership is not a count of rows deleted by this removal.",case.target_case_id)
     }).unwrap_or_default();
     let body=format!("Case {id}\n{}\n{phase}{when}{draw}{completed}\n{} outcome: {decision}\nCurrent index membership: {listed} of {} submitted topics listed.{target_note}\nRefund owed: {refund}; recipient {}.\n{next}\nSource: block {height}, {}. Refresh for current evidence.\nContent: {}\nMetadata: {}",
-        crate::browser::presentation::question(&case),if case.phase==5 {"Final"} else {"Preliminary"},case.topic_count,case.submitter,time(now),case.content_hash,case.meta_hash);
+        crate::browser::presentation::question(&case),match case.phase {5=>"Final",4=>"Preliminary",_=>"No final"},case.topic_count,case.submitter,time(now),case.content_hash,case.meta_hash);
     if owner.is_some_and(|owner| !owner.current(a)) {
         return Err("CONTEXT_CHANGED");
     }
@@ -566,17 +645,21 @@ async fn read_case_inner(
         .borrow()
         .draft
         .as_ref()
-        .filter(|d| d.meta_hash == case.meta_hash && d.content_hash == case.content_hash)
+        .filter(|d| {
+            case.action_type == 0
+                && d.meta_hash == case.meta_hash
+                && d.content_hash == case.content_hash
+        })
         .and_then(|d| serde_json::from_slice::<Value>(&d.bytes).ok())
         .and_then(|m| m["title"].as_str().map(str::to_owned));
     a.borrow_mut().journey.publication = Some(journey::Publication {
         key: publication_key,
         id: id.to_decimal(),
         title,
-        phase: if case.phase < 4 {
-            phase.to_owned()
-        } else {
+        phase: if matches!(case.phase, 4 | 5) {
             format!("{phase}: {decision}")
+        } else {
+            phase.to_owned()
         },
         membership: format!(
             "Listed topics: {listed} of {} submitted topics.{target_note}",

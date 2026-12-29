@@ -1,14 +1,18 @@
 //! Publisher UI: exact metadata bytes, pinned reads and explicit wallet actions.
 mod archive;
+mod assets;
 mod authoring;
 mod content;
 mod history;
 mod io;
+#[cfg(feature = "isolated-publisher")]
+mod isolated;
 mod journey;
 mod ledger;
 mod presentation;
 mod progress;
 mod publications;
+mod receipt;
 mod recovery;
 mod removal;
 mod setup;
@@ -46,6 +50,8 @@ enum Action {
     PublicationNext,
     SelectVersion,
     SelectContent,
+    UseReference,
+    UseSavedFile,
     ApplyBee,
     UploadContent,
     CheckContent,
@@ -58,6 +64,9 @@ enum Action {
     CheckSubmissionReceipt,
     PreviewDraft,
     LoadGuidelines,
+    PublishDescription,
+    RepublishDescription,
+    CheckDescription,
     Approve,
     Submit,
     ReadCase,
@@ -85,6 +94,8 @@ impl Action {
         matches!(
             self,
             Self::SelectContent
+                | Self::UseReference
+                | Self::UseSavedFile
                 | Self::ApplyBee
                 | Self::UploadContent
                 | Self::CheckContent
@@ -100,6 +111,8 @@ impl Action {
             Self::ApproveRemoval
                 | Self::SubmitRemoval
                 | Self::CheckRemovalReceipt
+                | Self::PublishDescription
+                | Self::RepublishDescription
                 | Self::Approve
                 | Self::Submit
                 | Self::Refund
@@ -115,15 +128,15 @@ impl Action {
     }
     fn working_message(self) -> &'static str {
         match self {
+            Self::PublishDescription | Self::RepublishDescription=>"Checking the fee and storage before publishing the reviewed description…",
+            Self::CheckDescription=>"Looking for this exact description on Swarm…",
             Self::PreviewDraft => "Preparing your review… Your content reference is kept.",
             Self::ReadFunds => "Checking fee, balance and allowance… No payment is being made.",
             Self::Approve => "Checking reviewed publication details and the exact spending permission before opening your wallet…",
             Self::Submit => "Checking the publication and fee before asking your wallet to submit…",
-            Self::Refund
-            | Self::CheckReceipt
-            | Self::ReadHistory
-            | Self::OpenPublication => "Working… Check the saved request and wallet status below.",
-            Self::Connect => "Working… Review the open wallet request in wallet.",
+            Self::OpenPublication=>"Verifying the receipt, then checking the case and its listings…",
+            Self::Refund | Self::CheckReceipt | Self::ReadHistory => "Checking the saved request and wallet status…",
+            Self::Connect=>"Confirm the account and Chiado network in your wallet. No payment requested.",
             _ => "Working… Wait for this check to finish.",
         }
     }
@@ -131,8 +144,7 @@ impl Action {
         match self {
             Self::ReadFunds => "Current minimum fee, token balance and allowance refreshed below. Your chosen fee was kept.",
             Self::UseMinimum => "The chosen fee now equals the current minimum. Review its readable amount and exact base units below.",
-            Self::LoadGuidelines => "Pinned guidelines verified. Open the guidelines text and review it with the exact metadata before acknowledging.",
-            Self::Connect => "Wallet account connected on the selected chain. Continue with the publisher prerequisites.",
+            Self::Connect=>"Payment account verified on Chiado.",
             _ => "",
         }
     }
@@ -159,29 +171,43 @@ impl From<&'static str> for ActionFailure {
 
 type ActionResult<T = Outcome> = std::result::Result<T, ActionFailure>;
 
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Description {
+    #[default]
+    New,
+    Check,
+    Retry,
+    Mismatch,
+    Verified,
+}
+
 #[derive(Default)]
 struct App {
     journey: journey::State,
     wallet_subscriptions: wallet::Subscriptions,
 
+    receipt_checks: receipt::Checks,
     journal: Rc<history::Journal>,
     profile: Option<ModeratorProfile>,
     upload: Option<Value>,
     account: Option<String>,
     draft: Option<Draft>,
-    uploaded: bool,
+    description: Description,
     guidelines: bool,
     epoch: u64,
     busy: bool,
+    read_sequence: u64,
+    checking: Option<(u64, Action, &'static str)>,
     recovery_target: Option<String>,
     authoring_storage_blocked: bool,
     authoring_saved: Option<String>,
     format_chosen: bool,
-    publication_target: Option<String>,
+    publication_target: Option<publications::Target>,
     refund_ready: bool,
     removal: Option<removal::Target>,
     funding: Option<progress::FundingRead>,
     content: content::ContentState,
+    assets: assets::Assets,
     validation_shown: bool,
     wallet_chain: Option<u64>,
     wallet_refresh_pending: bool,
@@ -202,7 +228,13 @@ fn el(id: &str) -> Element {
     doc().get_element_by_id(id).unwrap()
 }
 fn text(id: &str, v: &str) {
-    el(id).set_text_content(Some(v));
+    let node = el(id);
+    if v.is_empty() {
+        let _ = node.remove_attribute("data-tone");
+    }
+    if node.text_content().as_deref() != Some(v) {
+        node.set_text_content(Some(v));
+    }
 }
 fn input(id: &str) -> HtmlInputElement {
     el(id).dyn_into().unwrap()
@@ -261,9 +293,27 @@ fn invalidate(a: &Rc<RefCell<App>>) {
         authoring::restore_upload(a, false);
     }
 }
+// Editing the publication invalidates its approval, not the wallet, fee
+// snapshot, saved requests, removal work or deployment-bound guidelines.
 fn invalidate_review(a: &Rc<RefCell<App>>) {
-    a.borrow_mut().draft = None;
-    invalidate_authorization(a);
+    let mut s = a.borrow_mut();
+    s.draft = None;
+    s.description = Description::New;
+    s.epoch = s.epoch.wrapping_add(1);
+    s.journey.readiness = journey::ReviewState::default();
+    drop(s);
+    input("ack").set_checked(false);
+    input("resubmit").set_checked(false);
+    for id in [
+        "prepare-feedback",
+        "description-feedback",
+        "completion-feedback",
+        "draft-feedback",
+        "transaction-feedback",
+        "notice",
+    ] {
+        text(id, "");
+    }
 }
 fn invalidate_payment_wallet(a: &Rc<RefCell<App>>) {
     {
@@ -284,6 +334,9 @@ fn invalidate_payment_wallet(a: &Rc<RefCell<App>>) {
 }
 fn invalidate_authorization(a: &Rc<RefCell<App>>) {
     let mut s = a.borrow_mut();
+    s.receipt_checks = receipt::Checks::default();
+    text("history-sync", "");
+    let _ = el("submissionreceipt").remove_attribute("aria-busy");
     s.journal.context_changed();
     s.archive_candidate = None;
     s.history_page = 0;
@@ -295,8 +348,14 @@ fn invalidate_authorization(a: &Rc<RefCell<App>>) {
     s.removal = None;
     input("removal-ack").set_checked(false);
     s.epoch = s.epoch.wrapping_add(1);
-    s.uploaded = false;
+    if s.description == Description::Verified {
+        s.description = Description::Check;
+    }
+    text("notice", "");
+    text("description-feedback", "");
     s.guidelines = false;
+    text("guideline-sections", "");
+    text("completion-feedback", "");
     input("ack").set_checked(false);
     input("resubmit").set_checked(false);
     text("archive-feedback","Archive context cleared. Existing transaction records are retained; prepare a new backup in the intended context.");
@@ -346,8 +405,119 @@ fn bind(a: &Rc<RefCell<App>>, id: &str, action: Action, event: &str) {
         .unwrap();
     cb.forget();
 }
+// Invalidate evidence before releasing the UI. A receipt reconciliation owns
+// the journal lock until it finishes, including any save already in progress.
+fn cancel_read(a: &Rc<RefCell<App>>, timeout: bool) {
+    let Some((_, action, feedback)) = a.borrow_mut().checking.take() else {
+        return;
+    };
+    let epoch = a.borrow().epoch;
+    a.borrow_mut().epoch = epoch.wrapping_add(1);
+    let review = matches!(action, Action::PreviewDraft | Action::LoadGuidelines);
+    if action == Action::PreviewDraft {
+        text("draft", "Review publication");
+    }
+    if action == Action::ReadFunds || (review && a.borrow().guidelines) {
+        text(
+            "funds-feedback",
+            "Fee check stopped. Refresh before payment.",
+        );
+    }
+    let message = if timeout {
+        "Check timed out. Retry when the connection is ready."
+    } else {
+        "Check stopped. Retry when ready."
+    };
+    if review {
+        let status = if a.borrow().guidelines {
+            "Guidelines verified. Refresh fees before payment."
+        } else if timeout {
+            "Guideline check timed out. Your draft is kept. Retry guidelines."
+        } else {
+            "Guideline check stopped. Your draft is kept. Retry when ready."
+        };
+        text("draft-feedback", status);
+    } else {
+        text(feedback, message);
+        text("notice", message);
+    }
+    if action == Action::OpenPublication {
+        text(
+            "read-label",
+            "Stopping after the current receipt operation…",
+        );
+        journey::hidden("stop-read", true);
+    } else {
+        journey::hidden("read-status", true);
+        presentation::busy(a, None);
+        progress::render(a);
+        refresh_wallet_after_event(a);
+    }
+}
+
 fn dispatch(a: Rc<RefCell<App>>, action: Action) {
     if a.borrow().busy {
+        if action == Action::DownloadContent {
+            if let Err(code) = content::download(&a) {
+                text("inspection-feedback", &content::help(code));
+            }
+        }
+        if action == Action::ExportDraft {
+            if authoring::export(&a).is_err() {
+                text(
+                    "authoring-note",
+                    "Could not export the draft. Keep this tab open.",
+                );
+            }
+        }
+        return;
+    }
+    if action == Action::CheckSubmissionReceipt && journey::check_submission(&a) {
+        journey::focus("payment-state");
+        return;
+    }
+    if matches!(
+        action,
+        Action::Connect
+            | Action::Approve
+            | Action::Submit
+            | Action::PublishDescription
+            | Action::RepublishDescription
+    ) && doc()
+        .get_element_by_id("browser-storage")
+        .is_some_and(|p| p.has_attribute("aria-busy"))
+    {
+        text(
+            "transaction-feedback",
+            "Finish the storage request before changing networks or paying.",
+        );
+        return;
+    }
+    if action == Action::PreviewDraft && !validation::check(&a, true) {
+        return;
+    }
+    if action == Action::PreviewDraft && a.borrow().journey.view == journey::View::Editor {
+        // Busy controls lose focus before the async transition opens Review.
+        a.borrow_mut().journey.editor_focus =
+            doc()
+                .active_element()
+                .and_then(|node| match node.id().as_str() {
+                    "draft" => Some("draft"),
+                    "editor-next" => Some("editor-next"),
+                    _ => None,
+                });
+    }
+    if matches!(
+        action,
+        Action::CheckDescription | Action::PublishDescription | Action::RepublishDescription
+    ) {
+        text("transaction-feedback", "");
+    }
+
+    if action == Action::CheckDescription && a.borrow().draft.is_none() {
+        return;
+    }
+    if action == Action::SelectContent && a.borrow().journey.reference_route {
         return;
     }
     // Rendering syncs the preset from the exact type. Preserve this user's
@@ -364,35 +534,161 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
         s.journey.revision = s.journey.revision.wrapping_add(1);
     }
     let navigation_revision = a.borrow().journey.revision;
+    // History can start the same verification as Review. Keep a receipt
+    // failure with its card, separate from a later case-detail read failure.
+    let opening = if action == Action::OpenPublication {
+        publications::begin_open(&a);
+        let checking = a
+            .borrow()
+            .publication_target
+            .as_ref()
+            .is_some_and(|t| a.borrow().receipt_checks.checking_id(&t.key));
+        if checking {
+            let feedback = presentation::task_feedback(action, a.borrow().journey.view);
+            text(feedback,"This payment is still being checked. The previous case is closed. Retry when verification finishes.");
+            progress::render(&a);
+            return;
+        }
+        progress::opening_request(&a)
+    } else {
+        None
+    };
     let feedback = presentation::task_feedback(action, a.borrow().journey.view);
     {
         let mut state = a.borrow_mut();
         state.journey.notice_view = state.journey.view;
     }
-    presentation::busy(&a, true);
+    presentation::busy(&a, Some(action));
     progress::render(&a);
-    text("notice", "Working… Wait for this action to finish.");
-    text(feedback, action.working_message());
+    text("notice", "");
+    let check = match action {
+        Action::PreviewDraft => Some("Preparing your publication for review…"),
+        Action::CheckDescription => {
+            Some("Checking the exact description on Swarm. No upload or payment…")
+        }
+        Action::CheckContent | Action::UseReference | Action::UseSavedFile => {
+            Some("Reading Swarm and checking the exact content reference…")
+        }
+        Action::OpenPublication => Some("Checking the saved receipt and case number…"),
+        Action::ReadCase => Some("Checking case status and current listings…"),
+        Action::LoadGuidelines => Some("Verifying the guidelines against this deployment…"),
+        Action::ReadFunds => Some("Checking the Chiado fee, balance and allowance…"),
+        _ => None,
+    };
+    let sequence = {
+        let mut state = a.borrow_mut();
+        state.read_sequence = state.read_sequence.wrapping_add(1);
+        let id = state.read_sequence;
+        state.checking = check.map(|_| (id, action, feedback));
+        id
+    };
+    let _ = el(feedback).remove_attribute("data-tone");
+    if check.is_some() {
+        let position = if matches!(action, Action::PreviewDraft | Action::LoadGuidelines) {
+            text("draft-feedback", "");
+            let _ = el("draft-feedback").remove_attribute("data-tone");
+            journey::hidden("loadguidelines", true);
+            "draft-feedback"
+        } else {
+            feedback
+        };
+        let target = el(position);
+        if let Some(parent) = target.parent_element() {
+            let _ = parent.insert_before(&el("read-status"), Some(&target));
+        }
+        text(feedback, "");
+    } else {
+        text(feedback, action.working_message());
+    }
     if action == Action::PreviewDraft {
         text("draft", "Preparing review…");
     }
     spawn_local(async move {
+        let window = web_sys::window().unwrap();
+        let weak = Rc::downgrade(&a);
+        let timeout = Closure::<dyn FnMut()>::new(move || {
+            if let Some(state) = weak.upgrade() {
+                if state.borrow().checking.is_some_and(|c| c.0 == sequence) {
+                    cancel_read(&state, true);
+                }
+            }
+        });
+        let timer = check.and_then(|message| {
+            let selected = if action == Action::OpenPublication {
+                a.borrow()
+                    .publication_target
+                    .as_ref()
+                    .and_then(|t| t.case_id.clone())
+            } else {
+                None
+            };
+            text(
+                "read-label",
+                &selected
+                    .map(|id| format!("Case {id} · Checking the saved receipt…"))
+                    .unwrap_or_else(|| message.into()),
+            );
+            journey::hidden("read-status", false);
+            journey::hidden("stop-read", false);
+            window
+                .set_timeout_with_callback_and_timeout_and_arguments_0(
+                    timeout.as_ref().unchecked_ref(),
+                    60000,
+                )
+                .ok()
+        });
         let result = history::coordinated(&a, action).await;
+        if let Some(timer) = timer {
+            window.clear_timeout_with_handle(timer);
+        }
+        if check.is_some() {
+            if a.borrow().read_sequence != sequence {
+                return;
+            }
+            journey::hidden("read-status", true);
+            if a.borrow_mut().checking.take().is_none() {
+                if action == Action::OpenPublication {
+                    presentation::busy(&a, None);
+                    progress::render(&a);
+                    refresh_wallet_after_event(&a);
+                }
+                return;
+            }
+        }
+        let mut receipt_problem = false;
+        if let Some((epoch, request)) = opening {
+            if active(&a, epoch).is_ok() {
+                let status = result.as_ref().err().and_then(|err| {
+                    progress::opening_request(&a)
+                        .filter(|(_, current)| current == &request)
+                        .map(|_| receipt::Status::from_error(err.code))
+                });
+                if let Some(status) = status {
+                    a.borrow_mut().receipt_checks.note(&request, status);
+                    receipt_problem = true;
+                }
+            }
+        }
         let succeeded = result.is_ok();
+        // Once prepared, Review owns the result even if the editor initiated it.
+        let feedback = if action == Action::PreviewDraft && a.borrow().draft.is_some() {
+            "draft-feedback"
+        } else {
+            feedback
+        };
         let wallet_selection_required =
             matches!(&result, Err(error) if error.code == "WALLET_SELECTION_REQUIRED");
-        presentation::busy(&a, false);
+        presentation::busy(&a, None);
         if action == Action::PreviewDraft {
             text("draft", "Review publication");
         }
         match result {
             Err(error) => {
                 let code = error.code;
-                if action == Action::Connect
-                    && a.borrow().wallet_error != Some("WALLET_DISCONNECTED")
-                {
+                if action == Action::Connect && a.borrow().account.is_none() {
                     a.borrow_mut().wallet_error = Some(code);
                 }
+                let specific = error.message.is_some();
                 let message = if let Some(message) = error.message {
                     message
                 } else if action == Action::ImportHistory && code == "FILE_REQUIRED" {
@@ -406,6 +702,8 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
                         action,
                         Action::ApproveRemoval
                             | Action::SubmitRemoval
+                            | Action::CheckApprovalReceipt
+                            | Action::CheckSubmissionReceipt
                             | Action::CheckRemovalReceipt
                             | Action::Approve
                             | Action::Submit
@@ -422,9 +720,34 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
                 } else {
                     code.to_owned()
                 };
-                let message = progress::explain(&a, code, &message);
-                text("notice", &message);
-                text(feedback, &message);
+                let message = if specific {
+                    message
+                } else {
+                    progress::explain(&a, code, &message)
+                };
+                if action == Action::Connect && a.borrow().account.is_none() {
+                    text("wallet", "Chiado connection not verified.");
+                }
+                let _ = el(feedback).set_attribute("data-tone", "error");
+                let message=match (action,code) {
+                    (Action::OpenPublication,"HISTORY_BUSY_IN_ANOTHER_TAB")=>receipt::switch_message(a.borrow().publication_target.as_ref().and_then(|target|target.case_id.as_deref())),
+                    (Action::OpenPublication,"TIMEOUT"|"RPC_ERROR"|"RPC_READ_FAILED"|"RPC_HTTP_ERROR"|"RESOURCE_READ_FAILED"|"RESOURCE_UNAVAILABLE"|"HTTP_ERROR")=>
+                        "Current case status unavailable. Retry the case check. No new payment is needed.".into(),
+                    _=>message,
+                };
+                if !matches!(
+                    action,
+                    Action::CheckSubmissionReceipt
+                        | Action::CheckApprovalReceipt
+                        | Action::OpenPublication
+                ) {
+                    text("notice", &message);
+                }
+                if receipt_problem && code != "HISTORY_BUSY_IN_ANOTHER_TAB" {
+                    text(feedback, "");
+                } else {
+                    text(feedback, &message);
+                }
                 if a.borrow().journey.revision == navigation_revision {
                     validation::action_error(action, code);
                 }
@@ -436,6 +759,16 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
                 }
             }
             Ok(outcome) => {
+                if matches!(
+                    action,
+                    Action::PublishDescription
+                        | Action::CheckDescription
+                        | Action::RepublishDescription
+                        | Action::CheckContent
+                        | Action::UploadContent
+                ) {
+                    let _ = el(feedback).set_attribute("data-tone", "success");
+                }
                 if action == Action::Connect && a.borrow().account.is_some() {
                     a.borrow_mut().wallet_error = None;
                 }
@@ -455,13 +788,17 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
                         "{}\nBlock {height} snapshot. Rechecked before payment.",
                         journey::review_cost(&s)
                     )
-                } else if action == Action::ApplyBee && feedback == "bee-feedback" {
-                    "Local Bee settings applied. Inspect content again before reviewing.".into()
                 } else {
                     outcome.message
                 };
-                text(feedback, &message);
-                text("notice", outcome.notice.as_deref().unwrap_or(&message));
+                if action == Action::Submit {
+                    // The journal owns broadcast, pending and confirmed messaging.
+                    text(feedback, "");
+                    text("notice", outcome.notice.as_deref().unwrap_or(""));
+                } else {
+                    text(feedback, &message);
+                    text("notice", outcome.notice.as_deref().unwrap_or(&message));
+                }
             }
         }
         presentation::pending(&a);
@@ -475,9 +812,7 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
         }
         progress::render(&a);
         let same_workspace = a.borrow().journey.revision == navigation_revision;
-        if action == Action::PreviewDraft && same_workspace {
-            validation::focus_first();
-        }
+
         if same_workspace && action.is_archive() {
             let _ = el("archive-feedback")
                 .dyn_into::<web_sys::HtmlElement>()
@@ -503,11 +838,11 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
                 .focus();
         }
         if same_workspace
-            && (succeeded || action != Action::ApplyBee)
+            && (action != Action::ApplyBee
+                || (succeeded && a.borrow().journey.view == journey::View::Source))
             && matches!(
                 action,
                 Action::ApplyBee
-                    | Action::ReadFunds
                     | Action::ReadHistory
                     | Action::SaveHistory
                     | Action::ImportHistory
@@ -523,6 +858,10 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
     });
 }
 async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
+    #[cfg(feature = "isolated-publisher")]
+    if matches!(action, Action::ApplyBee) {
+        return Err("ISOLATED_READ_ONLY".into());
+    }
     let mut outcome = Outcome {
         message: action.success_message().into(),
         notice: None,
@@ -565,7 +904,10 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
         Action::ExportHistory | Action::ImportHistory | Action::SaveHistory => {
             outcome.message = transfers::transfer(a, action).await?
         }
-        Action::SelectContent => outcome.message = content::selected(a),
+        Action::SelectContent => outcome.message = content::selected(a).await?,
+        Action::UseReference | Action::UseSavedFile => {
+            outcome.message = content::use_reference(a, action == Action::UseSavedFile).await?
+        }
         Action::ApplyBee => outcome.message = content::apply_bee(a)?,
         Action::UploadContent => outcome.message = content::upload(a).await?,
         Action::CheckContent => outcome.message = content::check(a).await?,
@@ -580,22 +922,36 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             let requested = wallet::account(&wallet::read("eth_requestAccounts").await?)?;
             let account = read_payment_wallet(a, Some(&requested)).await?;
             let epoch = a.borrow().epoch;
-            text("wallet", &format!("Connected: {account}"));
+            text("wallet", &format!("Chiado · {account}"));
             a.borrow_mut().account = Some(account);
             clear_old_wallet_notice();
-            if a.borrow().draft.is_some() {
-                if let Err(code) = load_guidelines(a).await {
-                    active(a, epoch)?;
-                    text(
-                        "draft-feedback",
-                        &format!(
-                            "Guidelines could not be verified. Retry in Review. Details: {code}"
-                        ),
-                    );
-                }
+            text(
+                "setup-feedback",
+                "Chiado connected. Checking publication requirements…",
+            );
+            progress::render(a);
+            if progress::completed(a) {
+                return Ok(outcome);
             }
+            let verified = if a.borrow().draft.is_some() {
+                match load_guidelines(a).await {
+                    Ok(pin) => Some(pin),
+                    Err(code) => {
+                        active(a, epoch)?;
+                        text(
+                            "draft-feedback",
+                            &format!(
+                                "Guidelines unavailable. Retry before payment. Details: {code}"
+                            ),
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             active(a, epoch)?;
-            match progress::refresh_funds(a).await {
+            match progress::refresh_funds_at(a, true, verified).await {
                 Ok(()) => {
                     active(a, epoch)?;
                     if value("fee").trim().is_empty() {
@@ -611,38 +967,82 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
         Action::ReadFunds => {
             progress::refresh_funds(a).await?;
         }
-        Action::LoadGuidelines => {
-            load_guidelines(a).await?;
-        }
-        Action::PreviewDraft => {
-            if !validation::check(a, true) {
+        Action::PreviewDraft | Action::LoadGuidelines => {
+            if action == Action::PreviewDraft {
+                let draft = authoring::current_draft()?;
+                let unchanged = a.borrow().draft.as_ref().is_some_and(|old| {
+                    old.meta_hash == draft.meta_hash
+                        && old.content_hash == draft.content_hash
+                        && old.topic_keys == draft.topic_keys
+                });
+                if !unchanged {
+                    invalidate_review(a);
+                }
+                a.borrow_mut().draft = Some(draft);
+                let origin = a.borrow().journey.view;
+                if origin == journey::View::Editor {
+                    a.borrow_mut().journey.notice_view = journey::View::Review;
+                    journey::show(a, journey::View::Review, false);
+                }
+            } else if a.borrow().draft.is_none() {
                 return Err("AUTHOR_FIELDS_INVALID".into());
             }
-            let draft = authoring::current_draft()?;
-            let unchanged = a.borrow().draft.as_ref().is_some_and(|old| {
-                old.meta_hash == draft.meta_hash
-                    && old.content_hash == draft.content_hash
-                    && old.topic_keys == draft.topic_keys
-            });
-            if !unchanged {
-                invalidate_review(a);
+            progress::render(a);
+            if progress::completed(a) {
+                return Ok(outcome);
             }
-            a.borrow_mut().draft = Some(draft);
-            let guidelines = if a.borrow().guidelines {
-                Ok(())
+            let epoch = a.borrow().epoch;
+            let verified = if a.borrow().guidelines {
+                None
             } else {
-                load_guidelines(a).await
+                text(
+                    "read-label",
+                    "Checking the deployment and its guidelines… No upload or payment.",
+                );
+                let result = load_guidelines(a).await;
+                active(a, epoch)?;
+                match result {
+                    Ok(pin) => Some(pin),
+                    Err(code) => {
+                        let reason = match code {
+                            "GUIDELINES_HASH_MISMATCH" => {
+                                "The document does not match this deployment."
+                            }
+                            "RESOURCE_READ_FAILED" | "HTTP_ERROR" | "RPC_READ_FAILED" => {
+                                "The read failed or timed out."
+                            }
+                            _ => "The deployment or document could not be authenticated.",
+                        };
+                        return Err(ActionFailure {
+                            code,
+                            message: Some(format!("Could not verify the guidelines. {reason} Your draft is kept. Retry before publishing.")),
+                        });
+                    }
+                }
             };
-            match guidelines {
-                Ok(()) => outcome.message = "Review the publication and guidelines, then confirm your review below.".into(),
-                Err(code) => outcome.message = format!("Publication prepared. Guidelines could not be verified; use Retry guidelines before continuing. Details: {code}"),
-            }
-            if context(a).is_ok() {
-                match progress::refresh_funds(a).await {
+            outcome.message = "Guidelines verified for this deployment.".into();
+            text("draft-feedback", &outcome.message);
+            progress::render(a);
+            if context(a).is_ok() && a.borrow().funding.is_none() {
+                text(
+                    "read-label",
+                    "Checking the fee, balance and allowance… No payment.",
+                );
+                let result = progress::refresh_funds_at(a, true, verified).await;
+                active(a, epoch)?;
+                match result {
                     Ok(()) => { if value("fee").trim().is_empty() { progress::minimum(a)?; } }
                     Err(code) => text("funds-feedback", &format!("Publication prepared, but fee information is unavailable. Retry the fee check before paying. Details: {code}")),
                 }
             }
+        }
+        Action::CheckDescription => {
+            verify_description(a).await?;
+            outcome.message = "Description verified. No upload or payment was sent.".into();
+        }
+        Action::PublishDescription | Action::RepublishDescription => {
+            publish_description(a, action == Action::RepublishDescription).await?;
+            outcome.message = "Description published and verified. No wallet payment sent.".into();
         }
         Action::Approve
         | Action::Submit
@@ -681,8 +1081,14 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
                 .map_err(|e| e.0)?;
             if action != Action::Refund && !removing {
                 content::require(a)?;
-                if let Err(code) = prepare_metadata(a, action).await {
-                    return Err(ActionFailure { code, message: Some(format!("Publication details could not be prepared and verified. This attempt did not open a new wallet request. Your photo and draft are kept. Any details already sent to Swarm remain public; check recovery before retrying an uncertain payment. {}",progress::explain(a,code,&presentation::error(code)))) });
+                if let Err(code) = verify_description(a).await {
+                    return Err(ActionFailure {
+                        code,
+                        message: Some(format!(
+                            "No new wallet request opened. {}",
+                            progress::explain(a, code, &presentation::error(code))
+                        )),
+                    });
                 }
             }
             a.borrow_mut().funding = None;
@@ -757,7 +1163,7 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             } else {
                 let d = {
                     let s = a.borrow();
-                    if !s.uploaded {
+                    if s.description != Description::Verified {
                         return Err("METADATA_UPLOAD_REQUIRED".into());
                     }
                     if !s.guidelines || !input("ack").checked() {
@@ -778,6 +1184,9 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
                 if amount < min {
                     return Err("FEE_TOO_LOW".into());
                 }
+                if balance < amount {
+                    return Err("INSUFFICIENT_BALANCE".into());
+                }
                 if action == Action::Approve {
                     if allowance >= amount {
                         return Err("APPROVAL_NOT_NEEDED".into());
@@ -788,9 +1197,6 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
                             .map_err(|e| e.0)?,
                     )
                 } else {
-                    if balance < amount {
-                        return Err("INSUFFICIENT_BALANCE".into());
-                    }
                     if allowance < amount {
                         return Err("INSUFFICIENT_ALLOWANCE".into());
                     }
@@ -824,12 +1230,13 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             } else {
                 String::new()
             };
-            history::guard_family(a, &p, &who, &records, request, &intent, &caseid)?;
+            history::guard_family(a, &p, &who, &records, request, &intent, &caseid).await?;
+            active(a, epoch)?;
             wallet::check(p.deployment.chain_id, &who).await?;
             active(a, epoch)?;
             let mut reservation = history::record(&p, &who, request, &to, &data, intent, caseid);
             reservation["anchor"] = json!({"number":c.source["number"],"hash":c.source["hash"]});
-            let mut pending = journal(a).reserve(&p, &who, records, reservation)?;
+            let mut pending = journal(a).reserve(&p, &who, records, reservation).await?;
             a.borrow_mut().recovery_target = Some(recovery::identity(pending.record()));
             journal(a).begin_wallet(pending.record(), p.display.clone());
             input("resubmit").set_checked(false);
@@ -849,11 +1256,11 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             let hash = match result {
                 Ok(hash) => hash,
                 Err(e) => {
-                    pending.failed(e);
+                    pending.failed(e).await;
                     return Err(e.into());
                 }
             };
-            let mut journal_saved = pending.broadcast(&hash);
+            let mut journal_saved = pending.broadcast(&hash).await;
             presentation::pending(a);
             // Preserve public hash even when wallet context changed while the prompt was open.
             input("txhash").set_value(&hash);
@@ -868,7 +1275,7 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             // The hash is already retained. A single optional read captures the actual nonce;
             // never predict or force a nonce before opening the wallet.
             if let Ok(nonce) = recovery::observe(&p, pending.record()).await {
-                journal_saved &= pending.observed_nonce(nonce);
+                journal_saved &= pending.observed_nonce(nonce).await;
             }
             if !journal_saved {
                 outcome.notice = Some(
@@ -885,6 +1292,13 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             let (p, who, epoch) = context(a)?;
             wallet::check(p.deployment.chain_id, &who).await?;
             active(a, epoch)?;
+            let refreshed = history::refresh_current(a).await;
+            active(a, epoch)?;
+            if let Err(code) = refreshed {
+                text("history-sync", "Saved requests could not be refreshed. The displayed history may be out of date.");
+                return Err(code.into());
+            }
+            text("history-sync", "");
             let records = journal(a).load_current(&p, &who)?;
             outcome.message = format!("{} retained records for this context. Read the paged recovery cards below; export saves the displayed page.",records.len());
             text("transaction", &outcome.message);
@@ -953,12 +1367,16 @@ fn positive(s: &str) -> Result<Uint256> {
     }
     Ok(n)
 }
-// Called only from an explicit approval/submission action. Publishing consumes
-// prepaid storage; the action's visible disclosure covers this write. A restored
-// upload is read back instead of uploaded again. Wallet sending remains separate.
-async fn prepare_metadata(a: &Rc<RefCell<App>>, action: Action) -> Result<()> {
-    if a.borrow().uploaded {
-        return Ok(());
+// This operation has upload consent only. It cannot request a wallet send.
+async fn publish_description(a: &Rc<RefCell<App>>, retry: bool) -> Result<()> {
+    content::require(a)?;
+    let expected = if retry {
+        Description::Retry
+    } else {
+        Description::New
+    };
+    if a.borrow().description != expected {
+        return Err("CHECK_PREVIOUS_UPLOAD");
     }
     let (p, who, epoch) = context(a)?;
     wallet::check(p.deployment.chain_id, &who).await?;
@@ -973,21 +1391,26 @@ async fn prepare_metadata(a: &Rc<RefCell<App>>, action: Action) -> Result<()> {
         )
     };
     let amount = progress::amount(a)?;
-    let request = if action == Action::Approve {
-        "approve"
+    if !retry && authoring::previous_upload(&draft) {
+        return Err("CHECK_PREVIOUS_UPLOAD");
+    }
+    let action = if a.borrow().journey.readiness.has_allowance {
+        Action::Submit
     } else {
-        "submit"
+        Action::Approve
     };
-    let intent = if action == Action::Submit {
-        json!({"contentHash":draft.content_hash,"metaHash":draft.meta_hash,"topics":draft.topic_keys,"fee":amount.to_decimal()})
-    } else {
-        Value::Null
-    };
+
+    let intent = json!({"contentHash":draft.content_hash,"metaHash":draft.meta_hash,"topics":draft.topic_keys,"fee":amount.to_decimal()});
     if journal(a).has_fault(&p, &who) {
         return Err("HISTORY_SAVE_REQUIRED");
     }
     let records = journal(a).load_current(&p, &who)?;
-    history::guard_family_state(a, &p, &who, &records, request, &intent, "")?;
+    // Publishing spends postage only. Repeat payment confirmation belongs to submission.
+    if history::guard_family_state(a, &p, &who, &records, "submit", &intent, "")?
+        && !input("resubmit").checked()
+    {
+        return Err("CHECK_PRIOR_TRANSACTION_BEFORE_RESENDING");
+    }
     let c = io::begin(&p).await?;
     crate::browser::versioning::require_active(&p, &c.pin).await?;
     let (minimum, balance, allowance) = io::funds(&p, &c, &who).await?;
@@ -1006,66 +1429,132 @@ async fn prepare_metadata(a: &Rc<RefCell<App>>, action: Action) -> Result<()> {
     io::finish(&p, &c).await?;
     active(a, epoch)?;
     wallet::check(p.deployment.chain_id, &who).await?;
-    text("transaction-feedback", "Publishing and verifying your reviewed description before opening the wallet. This uses your selected prepaid storage.");
-    if authoring::previous_upload(&draft) {
-        io::verify_upload(&upload, &draft.bytes, &draft.meta_hash).await?;
-    } else {
-        io::upload(&upload, &draft).await?;
+    active(a, epoch)?;
+    content::require(a)?;
+    if authoring::current_draft()?.bytes != draft.bytes || !input("ack").checked() {
+        return Err("CONTEXT_CHANGED");
     }
+    text(
+        "description-feedback",
+        "Publishing the reviewed description to Swarm…",
+    );
+    let result = io::upload(&upload, &draft, retry).await;
+    active(a, epoch)?;
+    if let Err(code) = result {
+        match code {
+            "UPLOAD_CONTENT_MISMATCH" => a.borrow_mut().description = Description::Mismatch,
+            "BROWSER_UPLOAD_NOT_SENT"
+            | "STORAGE_LOCKED"
+            | "STORAGE_PAYMENT_REQUIRED"
+            | "STORAGE_BATCH_REQUIRED" => {}
+            _ => a.borrow_mut().description = Description::Check,
+        }
+        return Err(code);
+    }
+    a.borrow_mut().description = Description::Verified;
+    authoring::remember_upload(&draft).await;
     active(a, epoch)?;
     wallet::check(p.deployment.chain_id, &who).await?;
-    active(a, epoch)?;
-    a.borrow_mut().uploaded = true;
-    authoring::remember_upload(&draft);
-    text(
-        "transaction-feedback",
-        "Publication details verified. Checking the payment again before opening your wallet.",
-    );
-    Ok(())
+    active(a, epoch)
 }
 
-async fn load_guidelines(a: &Rc<RefCell<App>>) -> Result<()> {
+// Read-only even on a wallet action. An unavailable read never grants upload consent.
+async fn verify_description(a: &Rc<RefCell<App>>) -> Result<()> {
+    let (draft, upload, epoch) = {
+        let s = a.borrow();
+        (
+            s.draft.clone().ok_or("DRAFT_REQUIRED")?,
+            s.upload.clone().ok_or("UPLOAD_CONFIG_REQUIRED")?,
+            s.epoch,
+        )
+    };
+    if authoring::current_draft()?.bytes != draft.bytes {
+        return Err("CONTEXT_CHANGED");
+    }
+    let result = io::verify_upload(&upload, &draft.bytes, &draft.meta_hash).await;
+    active(a, epoch)?;
+    match result {
+        Ok(()) => {
+            a.borrow_mut().description = Description::Verified;
+            if !authoring::previous_upload(&draft) {
+                authoring::remember_upload(&draft).await;
+            }
+            active(a, epoch)
+        }
+        Err(code) => {
+            let mismatch = code == "UPLOAD_CONTENT_MISMATCH";
+            a.borrow_mut().description = if mismatch {
+                Description::Mismatch
+            } else {
+                Description::Retry
+            };
+            text("description-feedback", "");
+            Err(if mismatch {
+                code
+            } else {
+                "READBACK_UNAVAILABLE"
+            })
+        }
+    }
+}
+
+async fn load_guidelines(a: &Rc<RefCell<App>>) -> Result<io::Context> {
     let p = a.borrow().profile.clone().ok_or("PROFILE_REQUIRED")?;
     let epoch = a.borrow().epoch;
     let c = io::begin(&p).await?;
-    let url = if p.guidelines_url == "./MODERATION_GUIDELINES.md" {
-        let loc = web_sys::window()
-            .unwrap()
-            .location()
-            .href()
-            .map_err(|_| "INVALID_LOCATION")?;
-        web_sys::Url::new_with_base(&p.guidelines_url, &loc)
-            .map_err(|_| "INVALID_LOCATION")?
-            .href()
-    } else {
-        p.guidelines_url.clone()
+    active(a, epoch)?;
+    #[cfg(feature = "isolated-publisher")]
+    let bytes = isolated::guidelines()?;
+    #[cfg(not(feature = "isolated-publisher"))]
+    let bytes = {
+        let url = if p.guidelines_url == "./MODERATION_GUIDELINES.md" {
+            let loc = web_sys::window()
+                .unwrap()
+                .location()
+                .href()
+                .map_err(|_| "INVALID_LOCATION")?;
+            web_sys::Url::new_with_base(&p.guidelines_url, &loc)
+                .map_err(|_| "INVALID_LOCATION")?
+                .href()
+        } else {
+            p.guidelines_url.clone()
+        };
+        crate::browser::transport::fetch(
+            &url,
+            &web_sys::RequestInit::new(),
+            swarm_core::review::MAX_REVIEW_BYTES,
+        )
+        .await?
     };
-    let bytes = crate::browser::transport::fetch(
-        &url,
-        &web_sys::RequestInit::new(),
-        swarm_core::review::MAX_REVIEW_BYTES,
-    )
-    .await?;
+    active(a, epoch)?;
     let body = swarm_core::review::verify_guideline_bytes(&bytes, &p.deployment.guidelines.hash)
         .map_err(|e| e.0)?;
     io::finish(&p, &c).await?;
     active(a, epoch)?;
-    text("guidelines", &body);
+    presentation::guidelines(&body);
     a.borrow_mut().guidelines = true;
-    Ok(())
+    Ok(c)
 }
 
 pub fn start_publisher() -> std::result::Result<(), JsValue> {
     crate::browser::application_origin().map_err(JsValue::from_str)?;
+    mount()
+}
+fn mount() -> std::result::Result<(), JsValue> {
     el("app").set_inner_html(include_str!("view.html"));
     let a = Rc::new(RefCell::new(App::default()));
+    #[cfg(not(feature = "isolated-publisher"))]
     let discovery_app = a.clone();
+    #[cfg(not(feature = "isolated-publisher"))]
     let _ = wallet::discover(Rc::new(move || progress::render(&discovery_app)));
     bind_wallet_picker(&a)?;
     setup::official(&a).map_err(JsValue::from_str)?;
     authoring::restore_tab(&a);
     content::bind(&a)?;
-    validation::bind_topics(&a)?;
+    let state = a.clone();
+    let stop = Closure::<dyn FnMut()>::new(move || cancel_read(&state, false));
+    el("stop-read").add_event_listener_with_callback("click", stop.as_ref().unchecked_ref())?;
+    stop.forget();
     let wrong_draft = Closure::<dyn FnMut()>::new(move || {
         let wrong = input("draftfile")
             .files()
@@ -1108,6 +1597,8 @@ pub fn start_publisher() -> std::result::Result<(), JsValue> {
         ("publicationnext", Action::PublicationNext, "click"),
         ("profile-version", Action::SelectVersion, "change"),
         ("contentfile", Action::SelectContent, "change"),
+        ("use-reference", Action::UseReference, "click"),
+        ("use-saved-file", Action::UseSavedFile, "click"),
         ("applybee", Action::ApplyBee, "click"),
         ("checkcontent", Action::CheckContent, "click"),
         ("downloadcontent", Action::DownloadContent, "click"),
@@ -1119,6 +1610,13 @@ pub fn start_publisher() -> std::result::Result<(), JsValue> {
         ("mimechoice", Action::UseMimeType, "change"),
         ("approvalreceipt", Action::CheckApprovalReceipt, "click"),
         ("submissionreceipt", Action::CheckSubmissionReceipt, "click"),
+        ("publish-description", Action::PublishDescription, "click"),
+        (
+            "republish-description",
+            Action::RepublishDescription,
+            "click",
+        ),
+        ("check-description", Action::CheckDescription, "click"),
         ("draft", Action::PreviewDraft, "click"),
         ("loadguidelines", Action::LoadGuidelines, "click"),
         ("approve", Action::Approve, "click"),
@@ -1143,7 +1641,6 @@ pub fn start_publisher() -> std::result::Result<(), JsValue> {
     }
     removal::bind(&a)?;
     for id in [
-        "reference",
         "entrytype",
         "title",
         "description",
@@ -1154,21 +1651,20 @@ pub fn start_publisher() -> std::result::Result<(), JsValue> {
     ] {
         let state = a.clone();
         let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            if state
+                .borrow()
+                .checking
+                .is_some_and(|(_, op, _)| op != Action::OpenPublication)
+            {
+                cancel_read(&state, false);
+            }
             if !state.borrow().busy {
-                if id == "reference" {
-                    content::clear(&state);
-                } else {
-                    content::description_changed(&state);
-                }
+                content::description_changed(&state);
                 if id == "contenttype" {
                     state.borrow_mut().format_chosen = true;
                 }
                 invalidate_review(&state);
                 authoring::save_tab(&state);
-                let validation_shown = state.borrow().validation_shown;
-                if validation_shown {
-                    validation::check(&state, false);
-                }
                 if context(&state).is_ok() {
                     let _ = presentation::render_history(&state);
                 }
@@ -1213,36 +1709,26 @@ pub fn start_publisher() -> std::result::Result<(), JsValue> {
         el(id).add_event_listener_with_callback("input", cb.as_ref().unchecked_ref())?;
         cb.forget();
     }
-    for id in [
-        "beeendpoint",
-        "beebatch",
-        "beeauth",
-        "contentgateway",
-        "contentcollection",
-    ] {
+    for id in ["beeendpoint", "beebatch", "beeauth", "contentgateway"] {
         let state = a.clone();
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+        let cb = Closure::<dyn FnMut()>::new(move || {
             if state.borrow().busy {
                 return;
             }
-            if ["beeendpoint", "beebatch", "beeauth"].contains(&id) {
+            validation::field(id, None);
+            if id == "contentgateway" {
+                content::gateway_changed(&state);
+            } else {
+                // Never use the old credentials with an edited endpoint.
                 state.borrow_mut().upload = None;
+                text(
+                    "bee-feedback",
+                    "Apply the changed Bee settings before uploading.",
+                );
             }
-            if id != "contentcollection" {
-                validation::field(id, None);
-            }
-            content::clear(&state);
-            invalidate_review(&state);
             progress::render(&state);
         });
-        el(id).add_event_listener_with_callback(
-            if id == "contentcollection" {
-                "change"
-            } else {
-                "input"
-            },
-            cb.as_ref().unchecked_ref(),
-        )?;
+        el(id).add_event_listener_with_callback("input", cb.as_ref().unchecked_ref())?;
         cb.forget();
     }
     for id in ["contentack", "resubmit"] {
@@ -1317,6 +1803,10 @@ fn install_events(a: &Rc<RefCell<App>>) -> Result<()> {
             return;
         }
         invalidate_payment_wallet(&state);
+        #[cfg(not(feature = "isolated-publisher"))]
+        if let Ok(change) = web_sys::Event::new("publisher-wallet-changed") {
+            let _ = doc().dispatch_event(&change);
+        }
         {
             let mut s = state.borrow_mut();
             s.wallet_refresh_pending = event != "disconnect" && s.wallet_events_ready;
@@ -1377,11 +1867,15 @@ fn refresh_wallet_after_event(a: &Rc<RefCell<App>>) {
                         clear_old_wallet_notice();
                         text("wallet", &format!("Connected: {account}"));
                         text("setup-feedback", "Payment account verified on the required network. No transaction was sent.");
-                        if a.borrow().draft.is_some() {
-                            let _ = load_guidelines(&a).await;
-                        }
-                        if active(&a, epoch).is_ok() {
-                            if let Err(code) = progress::refresh_funds(&a).await {
+                        progress::render(&a);
+                        let verified = if a.borrow().draft.is_some() && !progress::completed(&a) {
+                            load_guidelines(&a).await.ok()
+                        } else {
+                            None
+                        };
+                        if active(&a, epoch).is_ok() && !progress::completed(&a) {
+                            if let Err(code) = progress::refresh_funds_at(&a, true, verified).await
+                            {
                                 if active(&a, epoch).is_ok() {
                                     text("funds-feedback", &progress::explain(&a, code, code));
                                 }

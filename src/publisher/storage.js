@@ -4,7 +4,6 @@ const CHAIN = '0xaa36a7'; // Sepolia, Swarm testnet storage chain.
 const RPC = 'https://ethereum-sepolia-rpc.publicnode.com';
 const POSTAGE = '0xcdfdc3752caaa826fe62531e0000c40546ec56a6';
 const TOKEN = '0x543ddb01ba47acb11de34891cd86b675f04840db';
-const DEPTH = 18;
 const BUCKET = 16;
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const word = value => {
@@ -64,8 +63,8 @@ async function rpc(method, params) {
   return body.result;
 }
 
-export async function install(bindings) {
-  const custody = vault(bindings);
+export async function install(bindings, isolated) {
+  const custody = vault(bindings, isolated?.postage);
   let quote;
   let busy = false;
   let volatileRequest;
@@ -79,8 +78,34 @@ export async function install(bindings) {
   let checkedFile;
   let checkedReference;
   let uploadedFile;
+  let description;
+  const waiting = {action:'wait', reason:'Checking postage for this description…'};
+  let descriptionState = waiting;
+  const notify = () => document.dispatchEvent(new Event('publisher-storage-state'));
+  Object.defineProperty(globalThis, 'swarmDescriptionState', {value(reference, bytes, retry) {
+    if (reference !== description?.reference || (reference && retry !== description.retry)) {
+      description = reference ? {reference, bytes, retry} : undefined;
+      descriptionState = waiting;
+      ++stateRead;
+      queueMicrotask(refreshUploadState);
+    }
+    if (!description || busy) return waiting;
+    return descriptionState.previous && descriptionState.action !== "verify" && !description.retry ? {...descriptionState,action:"previous"} : descriptionState;
+  }});
+  let walletVersion = 0;
+  let checkingStorage;
+  let transferring = false;
   let checkedUntil = 0;
   let stateRead = 0;
+  let retryFile;
+  function storageSetup(backedUp, reason) {
+    if (!backedUp) return element('saved').disabled
+      ? { action: 'setup', reason: 'Download your encrypted storage backup. Save the draft and original file separately.', target: 'postage-backup' }
+      : { action: 'setup', reason: 'Check that the backup is saved before confirming. You can download it again.', target: 'postage-saved' };
+    if (quote && Date.now()-quote.created < 60000 && !element('authorization').disabled && !element('pay').disabled)
+      return { action:'setup', reason:'Check the Sepolia amount and gas before authorizing.', target:'postage-pay' };
+    return {action:'setup', reason, target:isolated && !isolated.onSepolia() ? 'postage-wallet' : 'postage-quote'};
+  }
   let refreshTimer;
   const selectedFile = () => document.getElementById('contentfile').files?.[0];
   const browserRoute = () => document.getElementById('content-upload-actions').dataset.browserStorage === 'true'
@@ -90,24 +115,46 @@ export async function install(bindings) {
     uploadState = value;
     document.dispatchEvent(new Event('publisher-storage-state'));
   };
-  async function refreshUploadState() {
+  // Let an in-progress read release the custody lock before starting a write.
+  function refreshUploadState() {
+    if (busy || transferring) return;
+    const previous = checkingStorage;
+    const generation = ++stateRead;
+    checkingStorage = Promise.resolve(previous).then(() => {
+      if (generation === stateRead && !busy && !transferring) return inspectStorage();
+    });
+    return checkingStorage;
+  }
+  async function inspectStorage() {
     const read = ++stateRead;
     clearTimeout(refreshTimer);
     const file = selectedFile();
     checkedFile = undefined;
     checkedReference = undefined;
     checkedUntil = 0;
-    const hasFile = Boolean(file && browserRoute());
-    if (hasFile) publishState({ action: 'wait', reason: 'Checking storage for this file. No content is being sent…', target: 'postage-status' });
-    const current = () => read === stateRead && file === selectedFile() && (!hasFile || browserRoute());
-    let next;
+    const target = description;
+    const hasFile = Boolean(!target && file && browserRoute());
+    if (target) { descriptionState = waiting; notify(); }
+    if (hasFile && file!==uploadedFile) publishState({ action: 'wait', reason: 'Checking storage for this file. No content is being sent…', target: 'postage-status' });
+    const current = () => target === description && read === stateRead && file === selectedFile() && (!hasFile || browserRoute());
+    let next, bytes, reference;
+    let backedUp = false;
     try {
+      if (isolated && hasFile && file.size === 0) {
+        publishState({ action: 'invalid', reason: 'Choose a non-empty file. This viewer cannot verify an empty upload.', target: 'contentfile' });
+        return;
+      }
       if (hasFile && file.size > 262144) {
         publishState({ action: 'invalid', reason: 'This file exceeds the 256 KiB browser-upload limit. Use an existing reference for larger content.', target: 'contentfile' });
         return;
       }
       const status = await custody.status();
       if (!current()) return;
+      if (status === 'unlocked' && hasFile) {
+        bytes = new Uint8Array(await file.arrayBuffer());
+        if (!current()) return;
+        reference = bindings.storageChunks(bytes).at(-1)[0];
+      }
       element('create').hidden = status !== 'missing';
       element('password-section').hidden = status === 'unlocked';
       element('unlock').hidden = status !== 'locked';
@@ -116,54 +163,102 @@ export async function install(bindings) {
       element('saved').closest('label').hidden = status !== 'unlocked';
       panel.querySelector('.storage-funding').hidden = status !== 'unlocked';
       element('check').closest('details').hidden = status !== 'unlocked';
-      if (element('return').parentElement.id !== 'review-wallet-slot') element('return').hidden = status !== 'unlocked';
-      if (status === 'missing') next = { action: 'setup', reason: 'Set up a storage account and prepaid storage before uploading.', target: 'postage-password' };
-      else if (status === 'locked') next = { action: 'unlock', reason: 'Your saved storage account is locked.', target: 'postage-password' };
+      if (isolated) element('return').hidden = true;
+      else if (element('return').parentElement.id !== 'review-wallet-slot') element('return').hidden = status !== 'unlocked';
+      element('restore').closest('details').hidden = status !== 'missing';
+      panel.dataset.custody = status;
+      const review = document.querySelector('#review-storage > summary');
+      review.textContent = status === 'locked' ? 'Unlock storage to publish the description'
+        : status === 'missing' ? 'Set up storage for the description' : 'Publishing storage · unlocked';
+      if (status !== 'unlocked') element('account-details').open = true;
+      if (status === 'missing') next = { action: 'setup', reason: 'Choose a storage passphrase or use your encrypted storage backup. Creating an account is free.', target: 'postage-password' };
+      else if (status === 'locked') next = { action: 'unlock', reason: 'Unlock storage with your storage passphrase. MetaMask cannot unlock it.', target: 'postage-password' };
       else next = await custody.run(async state => {
+        if (target) target.previous = Boolean(state.uploads?.[target.reference]);
         element('saved').disabled = !backupDownloaded && state.backupExported !== true; element('backup-ack').disabled = element('saved').disabled;
         element('backup').textContent = state.batches.length ? 'Save updated storage backup' : 'Save encrypted storage backup';
-        const quoteHost = element(state.batches.length ? 'manage-new' : 'new-slot');
+        const hasBatch = state.batches.length > 0;
+        element('manage-new').parentElement.hidden = !hasBatch;
+        const funding = panel.querySelector('.storage-funding');
+        // Existing credit does not require another wallet request.
+        if (funding.dataset.hasBatch !== String(hasBatch)) {
+          funding.open = !hasBatch && state.backupSaved;
+          funding.dataset.hasBatch = String(hasBatch);
+        }
+        element('credit-label').textContent = hasBatch ? 'Manage storage credit · Sepolia' : 'Storage credit · Sepolia';
+        element('backup-kind').textContent = hasBatch
+          ? 'I saved my storage key and can recover its passphrase. Download a fresh copy after changes.'
+          : 'I saved the downloaded backup and can recover its passphrase.';
+        const quoteHost = element(hasBatch ? 'manage-new' : 'new-slot');
         if (element('quote').parentElement !== quoteHost) quoteHost.append(element('quote'));
         const request = pending(state);
         if (request || volatileRequest) {
           if (request) watchPayment(request);
-          return { action: 'payment', reason: request?.hash ? 'Storage payment submitted. Checking confirmation automatically; no second payment will be sent.' : 'Storage payment outcome is uncertain. Check its saved request before continuing.', target: 'postage-check' };
+          funding.open = true;
+          element('check').closest('details').open = true;
+          return { action: 'payment', reason: request?.hash ? (paymentAttempts >= 12 ? 'Confirmation still unknown. Check storage payment.' : 'Storage payment submitted. Checking confirmation automatically. No second payment will be sent.') : 'Storage payment outcome is uncertain. Check its saved request before continuing.', target: 'postage-check' };
         }
         clearTimeout(paymentTimer);
-        if (!state.batches.length) return state.backupSaved
-          ? { action: 'setup', reason: 'No prepaid storage batch is saved. Review storage costs before uploading.', target: 'postage-quote' }
-          : { action: 'setup', reason: 'Save your encrypted storage backup and acknowledge it before reviewing storage costs.', target: 'postage-backup' };
+        backedUp = state.backupSaved && element('saved').checked;
+        // Recovery reads need neither a live batch nor a fresh allocation.
+        if (reference && state.uploads?.[reference] && file !== retryFile) {
+          return {action:'verify', reason:'Check the earlier upload first. Reading it uses no new postage.', target:'postage-status'};
+        }
+        if (!state.batches.length) return storageSetup(backedUp, 'No prepaid storage batch is saved. Review storage costs before uploading.');
         return null;
       });
+      if (!current()) return;
+      element('next').textContent = next?.reason || 'Storage unlocked. Each upload checks available postage before sending.';
+      if (target) {
+        if (target.previous && !target.retry && next?.action !== 'payment') next = {action:'verify',reason:'Check your earlier upload.'};
+        if (!next) {
+          const previous = await upload(target.bytes, target.reference, true, undefined, 'description');
+          if (!current()) return;
+          next = {action:previous[0] ? 'verify':'upload', reason:'Prepaid storage checked for these bytes.'};
+        }
+        if (target.previous && next.action !== 'upload') next.previous = true;
+        descriptionState = next;
+        notify();
+        return;
+      }
       if (!hasFile) return;
-      if (file === uploadedFile && current()) {
+      if (file === uploadedFile && document.getElementById('reference').value && current()) {
         publishState({ action: 'uploaded', reason: 'Uploaded to Swarm. Exact bytes were read back and verified.', target: 'postage-status' });
         return;
       }
-      if (!next && current()) {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        if (!current()) return;
-        const chunks = bindings.storageChunks(bytes);
-        const reference = chunks[chunks.length - 1][0];
-        const result = await upload(bytes, reference, true);
+      if ((!next || next.action === 'verify') && reference && current()) {
+        const retry = file === retryFile;
+        if (!next) {
+          const result = await upload(bytes, reference, true, undefined, 'file', retry);
+          next = result[0] && !retry
+            ? { action: 'verify', reason: 'An earlier upload of these bytes is saved. Check its readback before sending again.', target:'postage-status' }
+            : retry
+              ? { action:'retry', reason:'Readback was unavailable. Retry only if you want to send these same bytes again.', target:'postage-status' }
+              : { action:'upload', reason:'Storage is ready for this file. Upload publishes it publicly using prepaid storage.', target:'postage-status' };
+        }
         if (!current() || !custody.isUnlocked()) return;
         checkedFile = file;
         checkedReference = reference;
         checkedUntil = Date.now() + 60000;
-        next = result[0] === 1
-          ? { action: 'verify', reason: 'An earlier upload of these bytes is saved. Check its readback before sending again.', target: 'postage-status' }
-          : { action: 'upload', reason: 'Storage is ready for this file. Upload publishes it publicly using prepaid storage.', target: 'postage-status' };
         refreshTimer = setTimeout(() => { if (!document.hidden && !busy) void refreshUploadState(); }, 45000);
       }
     } catch (error) {
       const setup = ['STORAGE_BATCH_EXPIRED', 'STORAGE_BATCH_REQUIRED'].includes(error?.code);
       next = error?.code === 'STORAGE_PAYMENT_REQUIRED'
         ? { action: 'payment', reason: 'A storage payment needs checking before continuing. Do not buy again while it is unresolved.', target: 'postage-check' }
-        : { action: setup ? 'setup' : 'retry-check', reason: setup
-        ? String(error.message)
-        : 'Could not verify storage for this file. No content was sent by this check; retry without buying storage again.', target: setup ? 'postage-quote' : 'postage-status' };
+        : setup ? storageSetup(backedUp, String(error.message))
+          : { action:'retry-check', reason:'Could not verify storage for this upload. No content was sent by this check; retry without buying storage again.', target:'postage-status' };
     }
-    if (current() && next && hasFile) publishState(next);
+    if (current() && next) {
+      element('next').textContent = next.reason;
+      if (target) {
+        descriptionState = {...next, previous:target.previous};
+        notify();
+      }
+      if (hasFile) {
+        publishState(next);
+      }
+    }
   }
   Object.defineProperty(globalThis, 'swarmStorageState', { value: () => {
     if (busy) return { action: 'wait', reason: 'Finish the current storage action first. Your file is kept.', target: 'postage-status' };
@@ -173,18 +268,19 @@ export async function install(bindings) {
     return uploadState;
   } });
   Object.defineProperty(globalThis, 'swarmStorageAction', { value: () => {
-    if (globalThis.swarmStorageState().action === 'retry-check') { void refreshUploadState(); return; }
-    if (uploadState.action === 'payment') {
+    const action = description ? descriptionState : globalThis.swarmStorageState();
+    if (action.action === 'retry-check') { void refreshUploadState(); return; }
+    if (action.action === 'payment' && !description) {
       void perform(async () => {
         let id;
         await custody.run(async state => { id = pending(state)?.id || volatileRequest?.id; requests(state); if (id) element('request').value = id; });
         await reconcile(id || null);
       }, 'check'); return;
     }
-    const details = document.getElementById('content-storage-inline');
+    const details = document.getElementById(description ? 'review-storage' : 'content-storage-inline');
     details.hidden = false;
     details.open = true;
-    const target = document.getElementById(uploadState.target) || element('status');
+    const target = document.getElementById(action.target) || element('status');
     for (let parent = target.parentElement; parent; parent = parent.parentElement) {
       if (parent.tagName === 'DETAILS') parent.open = true;
     }
@@ -193,9 +289,20 @@ export async function install(bindings) {
   } });
   const element = id => document.getElementById(`postage-${id}`);
   const tell = message => { element(feedback).textContent = message; };
+  function invalidateQuote() {
+    clearTimeout(quoteTimer);
+    quote = undefined;
+    element('pay').disabled = true;
+    element('authorization').disabled = true;
+    if (uploadState.target === 'postage-pay' || descriptionState.target === 'postage-pay') {
+      if (description) { descriptionState = waiting; notify(); }
+      else publishState({action:'wait', reason:'Checking storage requirements…', target:'postage-status'});
+    }
+    void refreshUploadState();
+  }
   function expireQuote() {
     if (busy || !quote || Date.now() - quote.created < 60000) return;
-    element('pay').disabled = true; element('authorization').disabled = true;
+    invalidateQuote();
     element('pay').textContent = 'Storage quote expired';
     element('checkout-status').textContent = 'This quote expired. Refresh the storage cost before authorizing anything.';
   }
@@ -203,28 +310,46 @@ export async function install(bindings) {
     if (!request || (!request.hash && !(volatileRequest?.id === request.id && volatileRequest.hash))) return;
     if (paymentWatch !== request.id) { paymentWatch = request.id; paymentAttempts = 0; }
     clearTimeout(paymentTimer);
-    if (paymentAttempts >= 12) return;
+    if (paymentAttempts >= 12) {
+      element('checkout-status').textContent = 'Automatic checks stopped. Use Check storage payment before paying again.';
+      return;
+    }
     paymentTimer = setTimeout(async () => {
-      if (busy || document.hidden || !custody.isUnlocked()) return;
+      if (busy || transferring || document.hidden || !custody.isUnlocked()) return;
+      busy = true;
       paymentAttempts++;
       feedback = 'checkout-status';
       try { await reconcile(request.id); } catch { element('checkout-status').textContent = 'Storage payment is still pending or could not be verified. No second payment will be sent.'; }
+      busy = false;
       await refreshUploadState();
     }, 5000);
   }
-  const signature = text => bindings.storageHash(new TextEncoder().encode(text)).slice(0, 10);
-  const data = (name, args = []) => signature(name) + args.join('');
+  const encode = (op, first = '', second = '') => bindings.storageCall(op, first, second);
+  const matchesBatch = (fields, owner) =>
+    fields.join('').toLowerCase() === bindings.storageTerms(word(address(owner)));
   function intentData(kind, q) {
-    if (!/^(0|[1-9][0-9]{0,77})$/.test(q.total) || !/^(0|[1-9][0-9]{0,77})$/.test(q.initial) ||
-        BigInt(q.total) !== BigInt(q.initial) * (1n << BigInt(DEPTH))) throw new Error('Invalid saved storage amount.');
-    if (kind === 'approve') return data('approve(address,uint256)', [word(BigInt(POSTAGE)), word(q.total)]);
+    if (!/^(0|[1-9][0-9]{0,77})$/.test(q.total) || !/^(0|[1-9][0-9]{0,77})$/.test(q.initial))
+      throw new Error('Invalid saved storage amount.');
+    const intent = (subject, nonce = '') => bindings.storageIntent(kind, subject, q.initial, q.total, nonce);
+    if (kind === 'approve') return intent(word(POSTAGE));
     if (kind !== q.kind) throw new Error('Invalid saved storage action.');
-    if (kind === 'topup') return data('topUp(bytes32,uint256)', [hash(q.batch).slice(2), word(q.initial)]);
+    if (kind === 'topup') return intent(hash(q.batch).slice(2));
     if (kind !== 'create' || !/^[0-9a-f]{64}$/.test(q.nonce)) throw new Error('Invalid saved storage purchase.');
-    return data('createBatch(address,uint256,uint8,uint8,bytes32,bool)', [word(BigInt(address(q.owner))), word(q.initial), word(DEPTH), word(BUCKET), q.nonce, word(1)]);
+    return intent(word(address(q.owner)), q.nonce);
   }
-  const call = async (target, name, args, pin, count = 1) => words(
-    await rpc('eth_call', [{ to: target, data: data(name, args) }, pin]), count);
+  const call = async (pin, target, data, count = 1) => words(
+    await rpc('eth_call', [{ to: target, data }, pin]), count);
+  async function funding(pin, days) {
+    const [price] = await call(pin, POSTAGE, encode('price'));
+    const [minimum] = await call(pin, POSTAGE, encode('minimum'));
+    const [initial, total, daily] = bindings.storageFunding(price, minimum, days).map(BigInt);
+    if (initial <= 0n) throw new Error('Storage price is unavailable.');
+    return { initial, total, daily };
+  }
+  async function needsApproval(pin, payer, total) {
+    const [allowance] = await call(pin, TOKEN, encode('allowance', word(payer), word(POSTAGE)));
+    return BigInt('0x' + allowance) < total;
+  }
   async function source() {
     if (BigInt(await rpc('eth_chainId', [])) !== BigInt(CHAIN)) throw new Error('Wrong storage chain.');
     const raw = await rpc('eth_getBlockByNumber', ['latest', false]);
@@ -235,7 +360,7 @@ export async function install(bindings) {
     return { block, pin: { blockHash: block.hash, requireCanonical: true } };
   }
   async function identity(pin) {
-    const [token] = await call(POSTAGE, 'bzzToken()', [], pin);
+    const [token] = await call(pin, POSTAGE, encode('token'));
     if (abiAddress(token) !== TOKEN) throw new Error('Storage token linkage changed.');
     const result = [];
     for (const target of [POSTAGE, TOKEN]) {
@@ -246,6 +371,7 @@ export async function install(bindings) {
     return result;
   }
   async function wallet() {
+    if (isolated && !isolated.onSepolia()) throw Error('Connect MetaMask on Sepolia to check storage costs. No payment requested.');
     const provider = bindings.storageProvider();
     if (BigInt(await provider.request({ method: 'eth_chainId' })) !== BigInt(CHAIN)) throw new Error('Use the selected wallet on Sepolia for storage payments.');
     const accounts = await provider.request({ method: 'eth_accounts' });
@@ -255,17 +381,16 @@ export async function install(bindings) {
   }
   async function batchState(batch, owner, pin) {
     hash(batch.id);
-    const fields = await call(POSTAGE, 'batches(bytes32)', [batch.id.slice(2)], pin, 6);
+    const fields = await call(pin, POSTAGE, encode('batch', batch.id.slice(2)), 6);
     if (abiAddress(fields[0]) === '0x' + '0'.repeat(40)) {
       const expired = new Error('Storage batch expired. Review a new storage purchase.');
       expired.code = 'STORAGE_BATCH_EXPIRED';
       throw expired;
     }
-    if (abiAddress(fields[0]) !== owner || BigInt('0x' + fields[1]) !== BigInt(DEPTH) ||
-        BigInt('0x' + fields[2]) !== BigInt(BUCKET) || BigInt('0x' + fields[3]) !== 1n) {
+    if (!matchesBatch(fields.slice(0, 4), owner)) {
       throw new Error('Storage batch is expired or does not match this storage account.');
     }
-    const [remaining] = await call(POSTAGE, 'remainingBalance(bytes32)', [batch.id.slice(2)], pin);
+    const [remaining] = await call(pin, POSTAGE, encode('remaining', batch.id.slice(2)));
     if (BigInt('0x' + remaining) === 0n) {
       const expired = new Error('Storage batch expired. Review a new storage purchase.');
       expired.code = 'STORAGE_BATCH_EXPIRED';
@@ -298,6 +423,24 @@ export async function install(bindings) {
     batches.value = state.batches.some(batch => batch.id === chosen) ? chosen : state.batches.at(-1)?.id || '';
   }
   async function prepare(kind = 'create') {
+    const version = walletVersion;
+    const deadline = AbortSignal.timeout(60000);
+    const current = () => {
+      if (deadline.aborted) throw Error('Storage quote timed out. Retry the check.');
+      if (version !== walletVersion) throw Error('Wallet changed. Review the storage cost again.');
+    };
+    try {
+      await Promise.race([
+        readCost(kind, current),
+        new Promise((_,reject) => deadline.addEventListener('abort',
+          () => reject(Error('Storage quote timed out. Retry the check.')), {once:true}))
+      ]);
+    } finally {
+      if (element('cost').textContent === 'Reading the current storage cost…')
+        element('cost').textContent = 'No current quote. Check the Sepolia account and retry.';
+    }
+  }
+  async function readCost(kind, current) {
     const previous = quote;
     quote = undefined;
     clearTimeout(quoteTimer);
@@ -305,34 +448,38 @@ export async function install(bindings) {
     element('cost').textContent = 'Reading the current storage cost…';
     const chosenBatch = element('batch').value;
     const { payer } = await wallet();
+    current();
     const days = Number(element('days').value);
     if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error('Choose 1 to 365 days.');
     return custody.run(async (state, save, live) => {
+      current();
       if (state.requests.some(request => request.state === 'prepared' && request.imported !== true)) {
         for (const request of state.requests) if (request.state === 'prepared' && request.imported !== true) request.state = 'not-sent';
         await save(); // The send boundary always persists "unknown" before calling the wallet.
       }
+      current();
       requests(state);
       if (!state.backupSaved || !element('saved').checked) throw new Error('Save your encrypted storage backup and acknowledge it before paying.');
       if (pending(state)) throw new Error('Check the pending storage payment before preparing another one.');
       const { block, pin } = await source();
+      current();
       const codes = await identity(pin);
-      const [paused] = await call(POSTAGE, 'paused()', [], pin);
-      const [minimumBucket] = await call(POSTAGE, 'minimumBucketDepth()', [], pin);
+      current();
+      const [paused] = await call(pin, POSTAGE, encode('paused'));
+      const [minimumBucket] = await call(pin, POSTAGE, encode('bucket'));
       if (BigInt('0x' + paused) !== 0n || BigInt('0x' + minimumBucket) > BigInt(BUCKET)) throw new Error('The storage contract is paused or its supported batch parameters changed. No payment was prepared.');
-      const [price] = await call(POSTAGE, 'lastPrice()', [], pin);
-      const [minimum] = await call(POSTAGE, 'minimumInitialBalancePerChunk()', [], pin);
-      const [decimals] = await call(TOKEN, 'decimals()', [], pin);
+      const { initial, total, daily } = await funding(pin, days);
+      current();
+      const [decimals] = await call(pin, TOKEN, encode("decimals"));
       const digits = Number(BigInt('0x' + decimals));
       if (digits > 24) throw new Error('Unsupported storage token display.');
-      let initial = BigInt('0x' + price) * 7200n * BigInt(days);
-      if (initial < BigInt('0x' + minimum)) initial = BigInt('0x' + minimum);
-      if (initial <= 0n) throw new Error('Storage price is unavailable.');
-      const total = initial * (1n << BigInt(DEPTH));
-      word(total);
-      const [balance] = await call(TOKEN, 'balanceOf(address)', [word(BigInt(payer))], pin);
-      const [allowance] = await call(TOKEN, 'allowance(address,address)', [word(BigInt(payer)), word(BigInt(POSTAGE))], pin);
+      const [balance] = await call(pin, TOKEN, encode('balance', word(payer)));
+      const approval = await needsApproval(pin, payer, total);
+      current();
+      live();
       if (BigInt('0x' + balance) < total) {
+        if ((await wallet()).payer !== payer) throw Error('Account changed. Check the cost again.');
+        current();
         element('cost').textContent = `You have ${amount(BigInt('0x' + balance), digits)} sBZZ; need ${amount(total, digits)} sBZZ; shortfall ${amount(total - BigInt('0x' + balance), digits)} sBZZ. Sepolia ETH for network gas is separate.`;
         element('pay').textContent = 'Storage funding needed';
         throw new Error('Fund the selected wallet, then refresh this storage cost. No approval or purchase was requested.');
@@ -343,13 +490,17 @@ export async function install(bindings) {
         await batchState(batch, state.owner, pin);
       }
       live();
+      if ((await wallet()).payer !== payer)
+        throw Error('Payment account changed. Check the cost again.');
+      current();
+      live();
       if (Number(element('days').value) !== days || (kind === 'topup' && element('batch').value !== chosenBatch)) throw new Error('Storage choices changed. Review the cost again.');
       const nonce = hex(crypto.getRandomValues(new Uint8Array(32)));
       quote = { kind, payer, owner: state.owner, codes, initial: initial.toString(), total: total.toString(),
         days, nonce, batch: kind === 'topup' ? batch.id : null, block, created: Date.now(),
-        approval: BigInt('0x' + allowance) < total };
-      const estimatedDays = BigInt('0x' + price) > 0n ? Number(initial * 100n / BigInt('0x' + price) / 7200n) / 100 : days;
-      element('cost').textContent = `${kind === 'topup' ? 'Extend storage' : 'New reusable storage batch'}: ${amount(total, digits)} sBZZ on Sepolia, plus wallet-shown gas. Approximately ${estimatedDays} days at the current price; duration changes if the storage price changes. The Chiado moderation fee is separate. No automatic renewal.`;
+        approval };
+      const estimatedDays = daily > 0n ? Number(initial * 100n / daily) / 100 : days;
+      element('cost').textContent = `Account ${payer} · ${amount(BigInt('0x' + balance), digits)} sBZZ available. ${kind === 'topup' ? 'Extend storage' : 'New reusable storage batch'}: ${amount(total, digits)} sBZZ on Sepolia, plus wallet-shown gas. Approximately ${estimatedDays} days at the current price; duration changes if the storage price changes. The Chiado moderation fee is separate. No automatic renewal.`;
       element('pay').textContent = quote.approval ? 'Approve exact storage amount in wallet' : kind === 'topup' ? 'Extend storage in wallet' : 'Buy storage in wallet';
       element('pay').disabled = false; element('authorization').disabled = false;
       quoteTimer = setTimeout(expireQuote, 60000);
@@ -366,13 +517,9 @@ export async function install(bindings) {
       if (state.owner !== reviewed.owner || !state.backupSaved || !element('saved').checked || pending(state)) throw new Error('Storage state changed. Check recovery before paying.');
       const { block, pin } = await source();
       if (JSON.stringify(await identity(pin)) !== JSON.stringify(reviewed.codes)) throw new Error('Storage contract code changed.');
-      const [price] = await call(POSTAGE, 'lastPrice()', [], pin);
-      const [minimum] = await call(POSTAGE, 'minimumInitialBalancePerChunk()', [], pin);
-      let current = BigInt('0x' + price) * 7200n * BigInt(reviewed.days);
-      if (current < BigInt('0x' + minimum)) current = BigInt('0x' + minimum);
-      if (current !== BigInt(reviewed.initial)) throw new Error('Storage price changed. Refresh and review the new quote.');
-      const [allowance] = await call(TOKEN, 'allowance(address,address)', [word(BigInt(payer)), word(BigInt(POSTAGE))], pin);
-      const approve = BigInt('0x' + allowance) < BigInt(reviewed.total);
+      const current = await funding(pin, reviewed.days);
+      if (current.initial !== BigInt(reviewed.initial) || current.total !== BigInt(reviewed.total)) throw new Error('Storage price changed. Refresh and review the new quote.');
+      const approve = await needsApproval(pin, payer, current.total);
       if (approve !== reviewed.approval) throw new Error('Allowance changed. Refresh the quote to review the applicable action.');
       const target = approve ? TOKEN : POSTAGE;
       const calldata = intentData(approve ? 'approve' : reviewed.kind, reviewed);
@@ -390,6 +537,7 @@ export async function install(bindings) {
         const checked = await wallet();
         if (checked.provider !== provider || checked.payer !== payer) throw new Error('Wallet context changed. Refresh the quote.');
         request.state = 'unknown';
+        isolated?.stageStorage(request, false);
         await save();
         const finalContext = await wallet();
         if (finalContext.provider !== provider || finalContext.payer !== payer) throw new Error('Wallet context changed. Refresh the quote.');
@@ -405,6 +553,11 @@ export async function install(bindings) {
         request.state = 'sent';
         volatileRequest = structuredClone(request);
       } catch (error) {
+        if (isolated && error?.notSent===true) {
+          request.state = 'not-sent';
+          await save();
+          throw error;
+        }
         request.state = error?.code === 4001 ? 'rejected' : 'unknown';
         await save();
         throw new Error(request.state === 'rejected' ? 'Storage payment declined. No retry was sent.' : 'The storage payment outcome is uncertain. Check it before another payment.');
@@ -485,8 +638,7 @@ export async function install(bindings) {
             log.topics[0]?.toLowerCase() === event && log.topics[1]?.toLowerCase() === batchId);
           if (logs.length !== 1) throw new Error('Storage batch receipt does not match the reviewed purchase.');
           const values = words(logs[0].data, 6);
-          if (BigInt('0x' + values[0]) !== BigInt(q.total) || abiAddress(values[2]) !== state.owner ||
-              BigInt('0x' + values[3]) !== BigInt(DEPTH) || BigInt('0x' + values[4]) !== BigInt(BUCKET) || BigInt('0x' + values[5]) !== 1n) {
+          if (BigInt('0x' + values[0]) !== BigInt(q.total) || !matchesBatch(values.slice(2), state.owner)) {
             throw new Error('Storage batch parameters do not match the approved purchase.');
           }
           const { pin } = await source();
@@ -514,6 +666,10 @@ export async function install(bindings) {
       } else if (request.state === 'confirmed') {
         element('pay').textContent = request.kind === 'create' ? 'Storage purchased' : 'Storage renewed';
         element('backup').textContent = 'Save updated storage backup';
+        if (request.kind === 'create' && wasUnresolved) {
+          element('account-details').open = true;
+          element('backup-status').textContent = 'Your earlier backup predates this batch. Save an updated copy before leaving.';
+        }
         tell(`${request.kind === 'create' ? 'Storage purchased' : 'Storage renewed'}. Save an updated backup containing the batch, using the same passphrase. Your selected file is kept; upload readiness is checked next.`);
       } else tell(`Storage transaction ${request.state}. No automatic replacement purchase was made.`);
       return request.state;
@@ -538,8 +694,11 @@ export async function install(bindings) {
           request.data !== intentData(request.kind, request.quote)) throw new Error('Saved storage request does not match its purchase intent.');
       const nonce = quantity(request.nonce);
       if (quantity(await rpc('eth_getTransactionCount', [payer, 'latest'])) > nonce) throw new Error('This nonce is already used. Find its transaction hash in your wallet and check that receipt.');
-      if (!confirm(`Replace the transaction at nonce ${nonce} for ${payer}? This sends 0 ETH to the same account and costs Sepolia gas. It may replace the original ${request.kind} request. Check its status first if you want that payment to complete.`)) return;
+      const approved = isolated ? await isolated.confirmCancel(request) :
+        confirm(`Replace the transaction at nonce ${nonce} for ${payer}? This sends 0 ETH to the same account and costs Sepolia gas. It may replace the original ${request.kind} request. Check its status first if you want that payment to complete.`);
+      if (!approved) return;
       request.cancelAttempted = true;
+      isolated?.stageStorage(request, true);
       await save();
       const checked = await wallet();
       if (checked.provider !== provider || checked.payer !== payer) throw new Error('Wallet context changed. No cancellation was sent.');
@@ -554,13 +713,24 @@ export async function install(bindings) {
       tell(`Cancellation submitted: ${replacement}. Check storage payment after confirmation. The original payment may have won the race; no new purchase is allowed yet.`);
     });
   }
-  async function upload(bytes, reference, checkOnly = false, dispatch = () => {}) {
-    const contentAttempt = checkedReference === reference && checkedFile === selectedFile();
+  async function upload(bytes, reference, checkOnly = false, dispatch = () => {}, kind = 'file', retry = false) {
+    const file = selectedFile();
+    const contentAttempt = kind === 'file' && checkedReference === reference && checkedFile === file;
+    if (isolated && bytes.length === 0) throw Error('An empty upload cannot be verified.');
     if (!(bytes instanceof Uint8Array) || bytes.length > 262144) throw new Error('File exceeds the browser upload limit.');
     const chunks = [...new Map(bindings.storageChunks(bytes)).entries()];
     if (chunks.at(-1)[0] !== hash(reference)) throw new Error('Upload bytes do not match the prepared reference.');
-    return custody.run(async (state, save, live) => {
-      if (checkOnly && (pending(state) || volatileRequest)) throw Object.assign(new Error('Check the saved storage payment before continuing.'), { code: 'STORAGE_PAYMENT_REQUIRED' });
+    return custody.run(async (state, save, unlocked) => {
+      const live = () => {
+        unlocked();
+        if (contentAttempt && file !== selectedFile()) throw Error('File selection changed. Check the original file before retrying.');
+      };
+      if (pending(state) || volatileRequest) throw Object.assign(new Error('Check the saved storage payment before continuing.'), { code: 'STORAGE_PAYMENT_REQUIRED' });
+      if (checkOnly && kind === 'file' && !retry && state.uploads?.[reference]) return Uint8Array.of(1);
+      // Check again under the allocation lock. A different tab may have sent
+      // these bytes since the last readiness check.
+      if (!checkOnly && state.uploads?.[reference] && !retry)
+        throw Object.assign(Error('Check the earlier upload first.'), {code:'CHECK_PREVIOUS_UPLOAD'});
       const { pin } = await source();
       const codes = await identity(pin);
       let batch = state.batches.findLast(candidate => chunks.every(([address]) => candidate.stamps?.[address]));
@@ -603,14 +773,17 @@ export async function install(bindings) {
       }
       // A readiness check uses a freshly decrypted copy only: no stamp allocation
       // is saved, no content is pushed and no wallet provider is requested.
-      if (checkOnly) { live(); return Uint8Array.of(state.uploads?.[reference] ? 1 : 0); }
+      live();
+      if (checkOnly) return Uint8Array.of(state.uploads?.[reference] ? 1 : 0);
       state.uploads ??= {};
       state.uploads[reference] = { batch: batch.id, state: 'prepared' };
+      isolated?.stageUpload(batch.id, chunks.map(([address]) => [address, ...batch.stamps[address]]));
       await save(); // All indices and timestamps are durable before signing or sending.
+      live();
       const secret = unhex(state.secret);
       const current = () => { try { live(); return true; } catch { return false; } };
       try {
-        const { pushSwarm, readSwarm } = await import('./swarm/read.js');
+        const { pushSwarm, readSwarm } = isolated ?? await import('./swarm/read.js');
         let done = 0;
         for (const [address, chunk] of chunks) {
           live();
@@ -622,7 +795,8 @@ export async function install(bindings) {
           await pushSwarm(chunk, address, stamp, { isCurrent: current, onStatus: tell });
         }
         if (contentAttempt) document.getElementById('content-feedback').textContent = 'Upload sent. Verifying exact readback before reporting success…';
-        const readback = await readSwarm(reference, 262144, 10, { isCurrent: current, onStatus: tell });
+        const readback = await readSwarm(reference, 262144, 10, { isCurrent: current, onStatus: tell })
+          .catch(() => { throw Object.assign(Error('Chunks sent. Exact readback unavailable.'), {code:'READBACK_UNAVAILABLE'}); });
         live();
         if (readback.length !== bytes.length || readback.some((byte, i) => byte !== bytes[i])) {
           const failure = new Error('Upload readback does not match. Retry with the saved stamps; no new storage purchase was made.');
@@ -636,14 +810,20 @@ export async function install(bindings) {
       } finally { secret.fill(0); }
     });
   }
-  Object.defineProperty(globalThis, 'swarmUploadBytes', { value: async (...args) => {
+  async function sendBytes(bytes, reference, kind, retry) {
     let dispatched = false;
-    const file = checkedReference === args[1] && checkedFile === selectedFile() ? checkedFile : undefined;
+    const file = kind === 'file' && checkedReference === reference && checkedFile === selectedFile() ? checkedFile : undefined;
+    if (kind === 'file' && !file) throw Object.assign(Error('Recheck this file.'),{code:'BROWSER_UPLOAD_NOT_SENT'});
     ++stateRead;
     clearTimeout(refreshTimer);
     checkedUntil = 0;
+    if (busy || transferring) throw Object.assign(Error('Finish the storage action first.'), {code:'BROWSER_UPLOAD_NOT_SENT'});
+    transferring = true;
+    feedback = 'status';
     try {
-      const result = await upload(args[0], args[1], false, () => { dispatched = true; });
+      await checkingStorage;
+      if (!custody.isUnlocked()) throw Object.assign(Error('Unlock publishing storage before uploading.'),{code:'STORAGE_LOCKED'});
+      const result = await upload(bytes, reference, false, () => { dispatched = true; }, kind, retry);
       if (file && file === selectedFile()) {
         uploadedFile = file;
         publishState({ action: 'uploaded', reason: 'Uploaded to Swarm. Exact bytes were read back and verified.', target: 'postage-status' });
@@ -651,20 +831,35 @@ export async function install(bindings) {
       return result;
     }
     catch (error) {
-      if (!dispatched) error.code = 'BROWSER_UPLOAD_NOT_SENT';
-      tell(/^SWARM_/.test(error?.message || '') ? 'The upload was not confirmed. Keep the original file and storage backup. Retrying reuses its saved stamps; no new storage purchase was made.' : String(error?.message || 'Upload is uncertain. Keep the original file and storage backup.'));
+      if (!['UPLOAD_CONTENT_MISMATCH','READBACK_UNAVAILABLE','CHECK_PREVIOUS_UPLOAD','STORAGE_LOCKED','STORAGE_PAYMENT_REQUIRED','STORAGE_BATCH_REQUIRED','STORAGE_BATCH_EXPIRED'].includes(error?.code))
+        error = Object.assign(Error(error?.message || 'Storage unavailable.'), {code: dispatched ? 'BROWSER_UPLOAD_UNCERTAIN' : 'BROWSER_UPLOAD_NOT_SENT'});
+      if (!file) {
+        element('account-details').open = true;
+        element('status').textContent = error.message;
+      }
+      tell(error.message);
       if (file && file === selectedFile()) {
         checkedUntil = Date.now() + 60000;
-        publishState({ action: dispatched ? 'verify' : 'retry-check', reason: dispatched ? `Upload outcome is uncertain. Keep the original file. Check its expected reference ${args[1]} before retrying; saved stamps are retained.` : `No content bytes were sent in this attempt. ${String(error?.message || 'Check storage before continuing.')}`, target: 'postage-status' });
+        const verify = dispatched || error.code === 'CHECK_PREVIOUS_UPLOAD';
+        if (verify) retryFile = undefined;
+        publishState({action:verify ? 'verify':'retry-check',reason:verify ? 'Check the saved bytes before retrying.' : 'No new bytes sent. Recheck storage.',target:'postage-status'});
       }
       throw error;
+    } finally {
+      transferring = false;
+      if (!file) void refreshUploadState();
     }
-  } });
+  }
+  Object.defineProperties(globalThis, {
+    swarmUploadBytes: {value:(bytes, ref) => sendBytes(bytes,ref,'file',uploadState.action === 'retry')},
+    swarmPublishDescription: {value:(bytes, ref) => sendBytes(bytes,ref,'description',false)},
+    swarmRepublishDescription: {value:(bytes, ref) => sendBytes(bytes,ref,'description',true)},
+  });
   Object.defineProperty(globalThis, 'swarmVerifyUpload', { value: async (bytes, reference) => {
-    const file = checkedReference === reference && checkedFile === selectedFile() ? checkedFile : undefined;
+    const file = !description && checkedReference === reference && checkedFile === selectedFile() ? checkedFile : undefined;
     try {
-      const { readSwarm } = await import('./swarm/read.js');
-      const result = await readSwarm(reference, 262144, 10, { isCurrent: () => !file || file === selectedFile(), onStatus: tell });
+      const { readSwarm } = isolated ?? await import('./swarm/read.js');
+      const result = await readSwarm(reference, 262144, 10, { isCurrent: () => !file || file === selectedFile(), onStatus: () => {} });
       if (result.length !== bytes.length || result.some((byte, i) => byte !== bytes[i])) {
         throw Object.assign(new Error('Upload readback does not match the original bytes.'), { code: 'UPLOAD_CONTENT_MISMATCH' });
       }
@@ -674,9 +869,13 @@ export async function install(bindings) {
       }
       return result;
     } catch (error) {
-      tell('Upload readback could not be verified. Keep the original file and expected reference; no new bytes or payment were sent by this check.');
-      if (file && file === selectedFile()) publishState({ action: 'retry', reason: 'The earlier upload remains unverified. An explicit retry sends these same bytes and reuses saved stamps where valid; keep the original file and reference.', target: 'postage-status' });
-      throw error;
+      if (file && file === selectedFile()) {
+        retryFile = file;
+        checkedUntil = 0;
+        void refreshUploadState();
+      }
+      if (error?.code === 'UPLOAD_CONTENT_MISMATCH') throw error;
+      throw Object.assign(Error('Readback unavailable.'), {code:'READBACK_UNAVAILABLE'});
     }
   } });
 
@@ -684,32 +883,60 @@ export async function install(bindings) {
   panel.className = 'step-card';
   panel.id = 'browser-storage';
   panel.innerHTML = `<h2>Storage for publishing</h2>
-<p>Storage uses Sepolia. The moderation fee comes later on Chiado.</p><div class="source-layout"><section class="storage-account"><details id="postage-account-details" open><summary>Storage account and backup</summary>
+<p id="postage-next" role="status"></p><div class="source-layout"><section class="storage-account"><details id="postage-account-details" open><summary>Storage account and backup</summary>
 <div id="postage-password-section"><label for="postage-password">Storage passphrase</label><p id="postage-password-help" class="hint">Use 12–1,024 characters. This protects your storage backup; it is not your MetaMask password or seed phrase. Keep it separately from the downloaded file.</p><input id="postage-password" type="password" autocomplete="off" minlength="12" maxlength="1024" aria-describedby="postage-password-help"></div>
 <div class="actions"><button id="postage-create" type="button">Create storage account</button><button id="postage-unlock" type="button" class="secondary">Unlock storage</button><button id="postage-lock" type="button" class="utility">Lock</button></div>
 <p id="postage-account-status" role="status" aria-live="polite"></p>
 <div class="actions"><button id="postage-backup" type="button" class="secondary">Save encrypted storage backup</button></div>
-<p id="postage-backup-status" role="status" aria-live="polite"></p><fieldset id="postage-backup-ack" class="storage-guard" disabled><label class="check"><input id="postage-saved" type="checkbox" disabled>I saved the downloaded backup and can recover its passphrase.</label></fieldset>
+<p id="postage-backup-status" role="status" aria-live="polite"></p><fieldset id="postage-backup-ack" class="storage-guard" disabled><label class="check"><input id="postage-saved" type="checkbox" disabled><span id="postage-backup-kind">I saved the downloaded backup and can recover its passphrase.</span></label></fieldset>
 <details><summary>Restore storage</summary><p>Keep your draft and original files too. Restored batches can retry saved uploads. New content needs a new batch because an old backup cannot prove that its stamp counters are current. Check your wallet for payments newer than the backup before buying storage again.</p><label for="postage-restore">Encrypted storage backup</label><input id="postage-restore" type="file" accept="application/json"></details>
-</details></section><section class="storage-funding"><h3>Storage credit</h3><div id="postage-wallet-slot"></div><button id="postage-wallet" type="button" class="secondary">Use selected wallet on Sepolia</button><p id="postage-network-status" role="status"></p>
+</details></section><details class="storage-funding"><summary id="postage-credit-label">Storage credit · Sepolia</summary><div id="postage-wallet-slot"></div><button id="postage-wallet" type="button" class="secondary">Connect wallet on Sepolia</button><p id="postage-network-status" role="status"></p>
 <label for="postage-days">Approximate storage days</label><input id="postage-days" type="number" min="1" max="365" value="30">
 <div class="actions" id="postage-new-slot"><button id="postage-quote" type="button" class="secondary">Review storage cost</button></div>
 <details><summary>Manage storage or renewal</summary><label for="postage-batch">Storage batch</label><select id="postage-batch"></select><button id="postage-extend" type="button" class="secondary">Review renewal cost</button><div id="postage-manage-new"></div></details>
 <p id="postage-cost"></p><fieldset id="postage-authorization" class="storage-guard" disabled><button id="postage-pay" type="button" data-primary="true" disabled>Review storage cost first</button></fieldset>
-<p id="postage-checkout-status" role="status" aria-live="polite"></p></section></div><p id="postage-status" class="status" role="status" aria-live="polite"></p>
+<p id="postage-checkout-status" role="status" aria-live="polite"></p></details></div><p id="postage-status" class="status" role="status" aria-live="polite"></p>
 <details><summary>Storage payment recovery</summary><label for="postage-request">Saved storage request</label><select id="postage-request"></select><details><summary>Missing or replacement transaction hash</summary><label for="postage-hash">Transaction hash from wallet activity</label><input id="postage-hash" spellcheck="false"></details><button id="postage-check" type="button" class="secondary">Check storage payment</button><button id="postage-cancel" type="button" class="utility">Cancel uncertain request (Sepolia gas)</button><p>An uncertain payment blocks another storage payment. A confirmed cancellation or replacement at the same nonce can release that block.</p></details>
+<button id="postage-resume" type="button" class="secondary">Back to selected file</button>
 <button id="postage-return" type="button" class="secondary">Return selected wallet to Chiado</button>`;
-  document.getElementById('setup-task').append(panel);
+  document.getElementById('account-storage').append(panel);
+  element('resume').addEventListener('click', () => {
+    const host = panel.closest('#content-storage-inline, #review-storage');
+    if (!host || host.hidden) return;
+    const file = host.id === 'content-storage-inline';
+    const target = file ? document.getElementById('uploadcontent')
+      : document.querySelector('#description-step > button:not([hidden]):enabled, #description-step > .actions > button:not([hidden]):enabled');
+    host.open = false;
+    if (target && !target.hidden && !target.disabled) target.focus();
+    else if (file && !document.getElementById('local-inspection').hidden && !document.getElementById('localack').checked) document.getElementById('localack').focus();
+    else host.querySelector('summary').focus();
+  });
+  document.addEventListener('publisher-wallet-changed', () => {
+    walletVersion++;
+    const selected = isolated?.storageAccount();
+    document.getElementById('storage-connection').textContent = selected
+      ? `Sepolia · ${selected.slice(0,8)}…${selected.slice(-4)} · storage only` : '';
+    quote = undefined;
+    element('authorization').disabled = element('pay').disabled = true;
+    element('network-status').textContent = isolated?.onSepolia() ? 'Connected to Sepolia for storage.' : 'Storage payments require Sepolia.';
+    if (element('cost').textContent) element('cost').textContent = 'Wallet changed. Refresh the quote before paying.';
+    if (!busy && !transferring) void refreshUploadState();
+    queueMicrotask(notify);
+  });
+  document.dispatchEvent(new Event('publisher-storage-state'));
+  document.getElementById('wallet-picker').addEventListener('change', () => {
+    document.dispatchEvent(new Event('publisher-wallet-changed'));
+  });
   const action = (id, run) => element(id).addEventListener('click', () => perform(run, id));
   for (const id of ['days', 'batch']) element(id).addEventListener('input', () => {
-    quote = undefined;
-    element('pay').disabled = true; element('authorization').disabled = true;
+    walletVersion++;
+    invalidateQuote();
     element('cost').textContent = 'Review the cost for the changed storage choices.';
   });
-  async function perform(run, id = 'saved') {
-    if (busy) { tell('Finish the current storage action first.'); return; }
+  async function perform(run, id) {
+    if (busy || transferring) { tell('Finish the current storage action first.'); return; }
     busy = true;
-    feedback = ['create', 'unlock', 'saved'].includes(id) ? 'account-status' : id === 'backup' ? 'backup-status' : ['wallet', 'return'].includes(id) ? 'network-status' : 'checkout-status';
+    feedback = ['create', 'unlock', 'restore'].includes(id) ? 'account-status' : ['backup','saved'].includes(id) ? 'backup-status' : ['wallet', 'return'].includes(id) ? 'network-status' : 'checkout-status';
     const button = element(id);
     const label = button?.textContent;
     const working = ({create:'Creating storage account…',unlock:'Unlocking storage…',backup:'Preparing backup…',wallet:'Checking / switching network…',return:'Checking / switching network…',quote:'Checking storage cost…',extend:'Checking renewal cost…',pay:'Waiting for wallet…',check:'Checking payment…'})[id] || 'Working…';
@@ -717,26 +944,34 @@ export async function install(bindings) {
     tell(working);
     ++stateRead;
     checkedUntil = 0;
-    publishState({ action: 'wait', reason: 'Storage action in progress. Your selected file is kept.', target: 'postage-status' });
-    panel.setAttribute('aria-busy', 'true');
-    try { await run(); }
-    catch (error) { tell(error?.name === 'OperationError' ? 'The storage backup could not be unlocked. Check the passphrase and file.' : String(error?.message || 'Storage operation failed. Keep your backup.')); }
+    panel.setAttribute('aria-busy','true');
+    publishState({ action:'wait', reason:'Storage action in progress.',target:'postage-status' });
+
+    try {
+      // Network selection needs the original click's transient activation.
+      if (!['wallet','return'].includes(id)) await checkingStorage;
+      await run();
+    }
+    catch (error) {
+      if (error?.name === 'OperationError' && id === 'unlock') tell('Could not unlock storage. Check your storage passphrase and retry.');
+      else if (error?.name === 'OperationError' && id === 'restore') tell('Could not restore storage. Check the passphrase and select the backup again.');
+      else tell(String(error?.message || 'Storage operation failed. Keep your backup.'));
+    }
     finally {
-      busy = false; panel.removeAttribute('aria-busy');
+      busy = false; panel.removeAttribute('aria-busy'); notify();
       if (button?.tagName === 'BUTTON' && button.textContent === working) { button.textContent = label; button.disabled = false; }
       if (id === 'pay' && !quote) { element('pay').disabled = true; element('authorization').disabled = true; if (element('pay').textContent === label) element('pay').textContent = 'Review storage state before continuing'; }
       await refreshUploadState(); expireQuote();
-      if (['unlock', 'create', 'pay', 'check'].includes(id) && ['upload', 'verify'].includes(uploadState.action) && panel.contains(document.activeElement)) {
-        element('account-details').open = false;
-        document.getElementById('content-storage-inline').open = false;
-        document.getElementById('uploadcontent').focus();
-      }
     }
   }
   const password = () => { const value = element('password').value; element('password').value = ''; return value; };
   async function showAccount(owner) {
     await custody.run(async state => { requests(state); element('saved').checked = state.backupSaved === true && state.backupExported === true; element('saved').disabled = !state.backupExported; element('backup-ack').disabled = element('saved').disabled; });
-    tell('Storage account unlocked. Your selected file is kept; checking its next step.');
+    for (const id of ['status','checkout-status','backup-status','network-status','description-feedback','transaction-feedback']) {
+      const node = id.endsWith('-feedback') ? document.getElementById(id) : element(id);
+      if (/locked or changed|unlock (publishing )?storage|storage locked/i.test(node.textContent)) node.textContent = '';
+    }
+    tell('Storage unlocked. Your publication is kept.');
   }
   action('create', async () => { await showAccount(await custody.create(password())); tell('Storage account created and unlocked. Download its encrypted backup before acknowledging it. No storage was purchased.'); });
   action('unlock', async () => showAccount(await custody.unlock(password())));
@@ -759,14 +994,23 @@ export async function install(bindings) {
       if (saved && !backupDownloaded && state.backupExported !== true) { element('saved').checked = false; throw new Error('Download the encrypted backup first, then confirm that you saved it.'); }
       state.backupSaved = saved; if (saved) state.backupExported = true; await save();
     });
+    if (saved) element('credit-label').parentElement.open = true;
     tell(saved ? 'Backup acknowledged. You can review storage costs.' : 'Save and acknowledge your backup before storage payments.');
-  }));
+  }, 'saved'));
   element('restore').addEventListener('change', () => perform(async () => {
     const file = element('restore').files?.[0];
+    element('restore').value = '';
     if (!file || file.size > 16 * 1024 * 1024 + 1024) throw new Error('Choose a supported storage backup.');
     await showAccount(await custody.restore(await file.text(), password()));
-  }));
+    tell('Storage restored. Keep your backup. Restored batches can only retry saved uploads.');
+  }, 'restore'));
   action('wallet', async () => {
+    if (isolated) {
+      await isolated.connect(CHAIN);
+      const {payer} = await wallet();
+      tell(`Sepolia · ${payer}. Check the cost before paying.`);
+      return;
+    }
     const provider = bindings.storageProvider();
     await provider.request({ method: 'eth_requestAccounts' });
     const previous = BigInt(await provider.request({ method: 'eth_chainId' }));
@@ -787,6 +1031,7 @@ export async function install(bindings) {
     tell(`${label} verified on Sepolia for storage. No payment was sent.`);
   });
   action('return', async () => {
+    if (isolated) return;
     const provider = bindings.storageProvider();
     if (BigInt(await provider.request({ method: 'eth_chainId' })) !== 10200n) await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x27d8' }] });
     if (bindings.storageProvider() !== provider || BigInt(await provider.request({ method: 'eth_chainId' })) !== 10200n) throw new Error('Chiado could not be verified on the selected wallet. Retry the network check.');
@@ -797,7 +1042,7 @@ export async function install(bindings) {
   action('pay', send);
   action('check', reconcile);
   action('cancel', cancelPayment);
-  document.getElementById('contentfile').addEventListener('change', () => { uploadedFile = undefined; void refreshUploadState(); });
+  document.getElementById('contentfile').addEventListener('change', () => { uploadedFile = retryFile = undefined; void refreshUploadState(); });
   const routeObserver = new MutationObserver(() => { void refreshUploadState(); });
   routeObserver.observe(document.getElementById('content-upload-actions'), { attributes: true, attributeFilter: ['data-browser-storage'] });
   routeObserver.observe(document.getElementById('file-route'), { attributes: true, attributeFilter: ['hidden'] });

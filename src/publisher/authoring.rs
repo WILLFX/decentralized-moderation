@@ -31,6 +31,11 @@ fn capture() -> Value {
 pub(super) fn inspection_identity() -> String {
     capture().to_string()
 }
+pub(super) fn local_identity(reference: &str) -> String {
+    let mut fields = capture();
+    fields["reference"] = Value::String(reference.to_owned());
+    fields.to_string()
+}
 fn fill(fields: &Value) {
     for id in FIELDS {
         let text = fields[*id].as_str().unwrap_or("");
@@ -43,6 +48,130 @@ fn fill(fields: &Value) {
         }
     }
 }
+// Draft routing is presentation data only. Never restore an inspection or permission.
+fn snapshot(a: &Rc<RefCell<App>>) -> Result<String> {
+    let s = a.borrow();
+    let raw = json!({
+        "format":"swarm-publication-authoring","version":3,"fields":capture(),
+        "referenceRoute":s.journey.reference_route,
+        "collection":input("contentcollection").checked(),
+        "assets":s.assets
+    })
+    .to_string();
+    if raw.len() > LIMIT {
+        return Err("AUTHORING_SIZE_LIMIT");
+    }
+    Ok(raw)
+}
+
+fn restore(a: &Rc<RefCell<App>>, raw: &str) -> Result<()> {
+    if raw.len() > LIMIT {
+        return Err("AUTHORING_SIZE_LIMIT");
+    }
+    let file: Value = serde_json::from_str(raw).map_err(|_| "INVALID_AUTHORING_FILE")?;
+    let invalid = "INVALID_AUTHORING_FILE";
+    let (fields, route, collection, assets) =
+        if file["format"] == "swarm-publication-authoring" && file["version"] == 3 {
+            if file.as_object().ok_or(invalid)?.len() != 6 {
+                return Err(invalid);
+            }
+            encode(&file["fields"])?;
+            let assets: assets::Assets =
+                serde_json::from_value(file["assets"].clone()).map_err(|_| invalid)?;
+            for reference in [
+                Some(&assets.file_reference),
+                assets.pending.as_ref().map(|f| &f.reference),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !reference.is_empty()
+                    && swarm_core::publisher::normalize_reference(reference).is_err()
+                {
+                    return Err(invalid);
+                }
+            }
+            (
+                file["fields"].clone(),
+                file["referenceRoute"].as_bool().ok_or(invalid)?,
+                file["collection"].as_bool().ok_or(invalid)?,
+                assets,
+            )
+        } else if file["format"] == "swarm-publication-authoring" && file["version"] == 2 {
+            if file.as_object().ok_or(invalid)?.len() != 6 {
+                return Err(invalid);
+            }
+            encode(&file["fields"])?;
+            let route = file["referenceRoute"].as_bool().ok_or(invalid)?;
+            let collection = file["collection"].as_bool().ok_or(invalid)?;
+            let other: (String, bool) =
+                serde_json::from_value(file["alternative"].clone()).map_err(|_| invalid)?;
+            let local = if route {
+                other.0.as_str()
+            } else {
+                file["fields"]["reference"].as_str().ok_or(invalid)?
+            };
+            if !local.is_empty() && swarm_core::publisher::normalize_reference(local).is_err() {
+                return Err(invalid);
+            }
+            let (link, link_collection) = if route {
+                (
+                    file["fields"]["reference"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_owned(),
+                    collection,
+                )
+            } else {
+                other.clone()
+            };
+            (
+                file["fields"].clone(),
+                route,
+                collection,
+                assets::Assets {
+                    file_reference: local.into(),
+                    link,
+                    collection: link_collection,
+                    ..Default::default()
+                },
+            )
+        } else {
+            let fields = parse(raw)?;
+            let route = fields["reference"]
+                .as_str()
+                .is_some_and(|r| !r.trim().is_empty());
+            let link = fields["reference"].as_str().unwrap_or("").to_owned();
+            (
+                fields,
+                route,
+                false,
+                assets::Assets {
+                    link,
+                    ..Default::default()
+                },
+            )
+        };
+    content::clear(a);
+    invalidate_review(a);
+    input("contentfile").set_value("");
+    input("contentcollection").set_checked(collection);
+    fill(&fields);
+    let mut s = a.borrow_mut();
+    s.format_chosen = true;
+    s.journey.reference_route = route;
+    input("reference-entry").set_value(&assets.link);
+    input("entry-external").set_checked(false);
+    input("entry-collection")
+        .set_checked(assets.collection && !cfg!(feature = "isolated-publisher"));
+    s.assets = assets;
+    text(
+        "content-file-note",
+        "Select a file from this device. Only its name and reference can be saved in a draft.",
+    );
+    Ok(())
+}
+
 pub(super) fn encode(fields: &Value) -> Result<String> {
     let object = fields.as_object().ok_or("INVALID_AUTHORING_FILE")?;
     if object.len() != FIELDS.len()
@@ -121,20 +250,49 @@ pub(super) fn parse(raw: &str) -> Result<Value> {
         json!({"reference":file["contentReference"],"entrytype":m["type"],"title":m["title"],"description":m["description"].as_str().unwrap_or(""),"topics":topics,"language":m["language"].as_str().unwrap_or(""),"contenttype":m["contentType"],"source":m["source"].as_str().unwrap_or("")}),
     )
 }
-fn storage() -> Result<web_sys::Storage> {
+#[cfg(not(feature = "isolated-publisher"))]
+pub(super) fn storage() -> Result<web_sys::Storage> {
     web_sys::window()
         .ok_or("AUTHORING_STORAGE_UNAVAILABLE")?
         .local_storage()
         .map_err(|_| "AUTHORING_STORAGE_UNAVAILABLE")?
         .ok_or("AUTHORING_STORAGE_UNAVAILABLE")
 }
+#[cfg(feature = "isolated-publisher")]
+pub(super) fn save_tab(a: &Rc<RefCell<App>>) {
+    if a.borrow().authoring_storage_blocked {
+        return;
+    }
+    let Ok(raw) = snapshot(a) else {
+        text(
+            "authoring-note",
+            "Draft too large to save. Keep this tab open.",
+        );
+        return;
+    };
+    let state = a.clone();
+    text("authoring-note", "Saving draft…");
+    spawn_local(async move {
+        if isolated::save(KEY, &raw).await.is_err() {
+            state.borrow_mut().authoring_storage_blocked = true;
+            text("authoring-note","Draft could not be saved safely. Export it before leaving. Another tab may have changed it.");
+        } else if !state.borrow().authoring_storage_blocked && snapshot(&state).as_ref() == Ok(&raw)
+        {
+            text(
+                "authoring-note",
+                "Draft saved in this viewer. Export a copy for backup.",
+            );
+        }
+    });
+}
+#[cfg(not(feature = "isolated-publisher"))]
 pub(super) fn save_tab(a: &Rc<RefCell<App>>) {
     if a.borrow().authoring_storage_blocked {
         text("authoring-note","The browser's saved draft cannot be safely replaced. Your current edits are kept on screen but are not overwriting it. Export this draft before leaving or reconciling another tab's changes.");
         return;
     }
     let result = (|| -> Result<()> {
-        let raw = encode(&capture())?;
+        let raw = snapshot(a)?;
         let store = storage()?;
         if store
             .get_item(KEY)
@@ -168,11 +326,15 @@ pub(super) fn save_tab(a: &Rc<RefCell<App>>) {
     );
 }
 pub(super) fn restore_tab(a: &Rc<RefCell<App>>) {
-    let result = (|| -> Result<Option<Value>> {
+    let result = (|| -> Result<Option<()>> {
+        #[cfg(feature = "isolated-publisher")]
+        let raw = isolated::read(KEY).map_err(|_| "AUTHORING_STORAGE_UNAVAILABLE")?;
+        #[cfg(not(feature = "isolated-publisher"))]
         let raw = storage()?
             .get_item(KEY)
             .map_err(|_| "AUTHORING_STORAGE_UNAVAILABLE")?;
         a.borrow_mut().authoring_saved = raw.clone();
+        #[cfg(not(feature = "isolated-publisher"))]
         let raw = raw.or_else(|| {
             web_sys::window()?
                 .session_storage()
@@ -180,20 +342,16 @@ pub(super) fn restore_tab(a: &Rc<RefCell<App>>) {
                 .get_item(KEY)
                 .ok()?
         });
-        raw.map(|raw| parse(&raw)).transpose()
+        raw.map(|raw| restore(a, &raw)).transpose()
     })();
     match result {
-        Ok(Some(fields)) => {
-            fill(&fields);
-            a.borrow_mut().format_chosen = true;
-            a.borrow_mut().journey.reference_route = !value("reference").trim().is_empty();
-            save_tab(a);
-            text("authoring-note","Draft and content reference restored. Wallet access and current verification are checked separately. The local file picker is not restored; reselect only if needed. Do not buy storage again just to resume.");
+        Ok(Some(())) => {
+            text("authoring-note","Draft restored. Verify the saved reference or reselect an unsent file. Unlock storage only for new uploads.");
             restore_upload(a, true);
         }
         Ok(None) => text(
             "authoring-note",
-            "Your draft is saved in this browser as you edit. Export is for backup or another browser.",
+            "Drafts save text and references. Keep your original file.",
         ),
         Err(_) => {
             a.borrow_mut().authoring_storage_blocked = true;
@@ -201,11 +359,17 @@ pub(super) fn restore_tab(a: &Rc<RefCell<App>>) {
         }
     }
 }
+pub(super) fn export(a: &Rc<RefCell<App>>) -> Result<()> {
+    transfers::download("swarm-authoring-draft.json", &snapshot(a)?)?;
+    text(
+        "authoring-note",
+        "Draft export requested. Keep the local file and encrypted storage backup separately.",
+    );
+    Ok(())
+}
 pub(super) async fn transfer(a: &Rc<RefCell<App>>, action: Action) -> Result<()> {
     if action == Action::ExportDraft {
-        transfers::download("swarm-authoring-draft.json", &encode(&capture())?)?;
-        text("authoring-note","Draft file prepared with your text. Loading it requires fresh review and verification.");
-        return Ok(());
+        return export(a);
     }
     let file = input("draftfile")
         .files()
@@ -222,15 +386,11 @@ pub(super) async fn transfer(a: &Rc<RefCell<App>>, action: Action) -> Result<()>
         .map_err(|_| "FILE_READ_FAILED")?
         .as_string()
         .ok_or("FILE_READ_FAILED")?;
-    let fields = parse(&raw)?;
-    content::clear(a);
-    invalidate_review(a);
-    fill(&fields);
-    a.borrow_mut().format_chosen = true;
-    a.borrow_mut().journey.reference_route = !value("reference").trim().is_empty();
+    restore(a, &raw)?;
     text("draftfile-error", "");
     validation::refresh(a);
     save_tab(a);
+    restore_upload(a, false);
 
     Ok(())
 }
@@ -238,6 +398,9 @@ pub(super) async fn transfer(a: &Rc<RefCell<App>>, action: Action) -> Result<()>
 const UPLOAD_KEY: &str = "swarm-publisher-upload-resume-v1";
 
 fn saved_upload() -> Option<Value> {
+    #[cfg(feature = "isolated-publisher")]
+    let raw = isolated::read(UPLOAD_KEY).ok()??;
+    #[cfg(not(feature = "isolated-publisher"))]
     let raw = storage().ok()?.get_item(UPLOAD_KEY).ok()?.or_else(|| {
         web_sys::window()?
             .session_storage()
@@ -257,18 +420,25 @@ pub(super) fn previous_upload(draft: &Draft) -> bool {
             && v["metadata"].as_str() == std::str::from_utf8(&draft.bytes).ok()
     })
 }
-pub(super) fn remember_upload(draft: &Draft) {
-    let result = (|| -> Result<()> {
+pub(super) async fn remember_upload(draft: &Draft) {
+    let result: Result<()> = async {
         let raw = json!({"fields":capture(),"reference":draft.content_hash,
             "metadata":String::from_utf8_lossy(&draft.bytes)})
         .to_string();
         if raw.len() > LIMIT {
             return Err("AUTHORING_SIZE_LIMIT");
         }
+        #[cfg(feature = "isolated-publisher")]
+        return isolated::save(UPLOAD_KEY, &raw)
+            .await
+            .map(|_| ())
+            .map_err(|_| "AUTHORING_STORAGE_UNAVAILABLE");
+        #[cfg(not(feature = "isolated-publisher"))]
         storage()?
             .set_item(UPLOAD_KEY, &raw)
             .map_err(|_| "AUTHORING_STORAGE_UNAVAILABLE")
-    })();
+    }
+    .await;
     if result.is_err() {
         text("authoring-note", "Upload complete, but this tab could not save the resume information. Save your draft before leaving.");
     }
@@ -286,7 +456,7 @@ pub(super) fn restore_upload(a: &Rc<RefCell<App>>, navigate: bool) {
         return;
     }
     a.borrow_mut().draft = Some(draft);
-    if navigate {
+    if navigate && !a.borrow().assets.replacing() {
         a.borrow_mut().journey.view = journey::View::Review;
     }
     text("authoring-note", "Resumed your uploaded listing. Reconnect to check payment. Content and review acknowledgements must be renewed; the saved upload will be checked without uploading it again.");

@@ -8,6 +8,10 @@ pub(super) fn feedback(action: Action) -> &'static str {
         | Action::SubmitRemoval
         | Action::CheckRemovalReceipt => "removal-feedback",
         a if a.is_archive() => "archive-feedback",
+        Action::PublishDescription | Action::RepublishDescription | Action::CheckDescription => {
+            "description-feedback"
+        }
+        Action::CheckContent | Action::DownloadContent => "inspection-feedback",
         a if a.is_content() => "content-feedback",
         Action::OpenPublication => "publication-feedback",
         Action::Connect => "setup-feedback",
@@ -27,7 +31,7 @@ pub(super) fn task_feedback(action: Action, view: journey::View) -> &'static str
         return "authoring-note";
     }
     if action == Action::OpenPublication && view == journey::View::Review {
-        return "transaction-feedback";
+        return "completion-feedback";
     }
     match view {
         journey::View::Removal => "removal-feedback",
@@ -115,23 +119,108 @@ pub(super) fn summary(r: &Value, display: Option<&swarm_core::Display>) -> Strin
     format!("Action: {}\n{effect}\nAccount: {}\nChain: {}\nModeration: {}\nCall destination: {}\nNative value sent by this call: 0. The wallet estimates network gas separately.\nState: {}\nOriginal hash: {}\nVerified original nonce: {}",
         r["action"].as_str().unwrap_or(""),r["publisher"].as_str().unwrap_or(""),r["chainId"],r["contract"].as_str().unwrap_or(""),r["to"].as_str().unwrap_or(""),r["state"].as_str().unwrap_or(""),r["hash"].as_str().unwrap_or("Not returned"),r["nonce"].as_str().unwrap_or("Not yet available"))
 }
-pub(super) fn busy(a: &Rc<RefCell<App>>, value: bool) {
-    a.borrow_mut().busy = value;
-    let _ = el("app").set_attribute("aria-busy", if value { "true" } else { "false" });
-    for tag in ["button", "input", "textarea", "select"] {
-        let fields = doc().get_elements_by_tag_name(tag);
-        for i in 0..fields.length() {
-            if let Some(field) = fields.item(i) {
-                if value {
-                    field.set_attribute("disabled", "").unwrap();
-                } else {
-                    field.remove_attribute("disabled").unwrap();
-                }
-            }
+pub(super) fn busy(a: &Rc<RefCell<App>>, operation: Option<Action>) {
+    let busy = operation.is_some();
+    a.borrow_mut().busy = busy;
+    let writing = operation.is_some_and(|action| {
+        action.writes_history()
+            || matches!(
+                action,
+                Action::UploadContent
+                    | Action::Connect
+                    | Action::ImportDraft
+                    | Action::ApplyBee
+                    | Action::SelectVersion
+            )
+    });
+    if let Some(panel) = doc().get_element_by_id("browser-storage") {
+        if writing {
+            let _ = panel.set_attribute("inert", "");
+        } else {
+            let _ = panel.remove_attribute("inert");
         }
     }
+    // Reads permit text edits, which invalidate the pending evidence. Never
+    // re-enable controls that belonged to another prerequisite or the vault.
+    let selector = if busy {
+        "#app :is(input,button,textarea,select):enabled"
+    } else {
+        "[data-task-lock]"
+    };
+    let controls = doc().query_selector_all(selector).unwrap();
+    for i in 0..controls.length() {
+        let field = controls.item(i).unwrap().unchecked_into::<Element>();
+        if !busy {
+            let _ = field.remove_attribute("disabled");
+            let _ = field.remove_attribute("data-task-lock");
+            continue;
+        }
+        if matches!(
+            field.id().as_str(),
+            "stop-read" | "enlarge" | "exportdraft" | "downloadcontent"
+        ) || field.closest("#browser-storage").ok().flatten().is_some()
+        {
+            continue;
+        }
+        if matches!(
+            operation,
+            Some(
+                Action::PreviewDraft
+                    | Action::LoadGuidelines
+                    | Action::ReadFunds
+                    | Action::CheckContent
+                    | Action::CheckDescription
+                    | Action::ReadCase
+            )
+        ) && matches!(
+            field.id().as_str(),
+            "title"
+                | "description"
+                | "topics"
+                | "language"
+                | "source"
+                | "reference"
+                | "contenttype"
+        ) {
+            continue;
+        }
+        let _ = field.set_attribute("data-task-lock", "");
+        let _ = field.set_attribute("disabled", "");
+    }
+    let value = busy;
     if !value && !a.borrow().refund_ready {
         el("refund").set_attribute("disabled", "").unwrap();
+    }
+}
+// Only verified text reaches this renderer. No Markdown links or HTML execute.
+pub(super) fn guidelines(body: &str) {
+    text("guidelines", body);
+    let root = el("guideline-sections");
+    root.set_text_content(None);
+    let mut section = root.clone();
+    let mut paragraph = String::new();
+    for line in body.lines().chain(std::iter::once("")) {
+        let heading = line.trim_start_matches('#');
+        let level = line.len() - heading.len();
+        let title = (1..=6).contains(&level) && heading.starts_with(' ');
+        if line.trim().is_empty() || title {
+            if !paragraph.is_empty() {
+                let p = doc().create_element("p").unwrap();
+                p.set_text_content(Some(&paragraph));
+                section.append_child(&p).unwrap();
+                paragraph.clear();
+            }
+            if title {
+                section = doc().create_element("details").unwrap();
+                let label = doc().create_element("summary").unwrap();
+                label.set_text_content(Some(heading.trim()));
+                section.append_child(&label).unwrap();
+                root.append_child(&section).unwrap();
+            }
+        } else {
+            paragraph.push_str(line);
+            paragraph.push('\n');
+        }
     }
 }
 pub(super) fn pending(a: &Rc<RefCell<App>>) {
@@ -299,6 +388,7 @@ pub(super) fn error(code: &str) -> String {
         "ARCHIVE_FILE_MISMATCH"=>"The selected file does not exactly match the prepared backup. Select the correct saved file or download a fresh backup. No records have moved.",
         "ARCHIVE_SNAPSHOT_CHANGED"=>"A selected record changed after the backup was prepared. No records have moved. Download and verify a fresh backup; later requests and recovery updates are retained.",
         "HISTORY_SAVE_FAILED"|"HISTORY_UNAVAILABLE"=>"Browser history could not be saved or read. Keep this tab open, export its known records and retry saving. Archive completion is not confirmed and no uncertain record was cleared.",
+        "SUBMISSION_NOT_CREATED"=>"This attempt did not create a case. See the saved submission for the receipt result.",
         "SUBMISSION_NOT_VERIFIED" => "The submission receipt is not currently verified. No case was opened from an old or imported hint. Keep the saved request and check its transaction receipt before retrying.",
         "INVALID_CASE_REFERENCE" | "SUBMISSION_MISMATCH" => "The saved submission and case evidence do not match. The case has not been accepted as this publication. Keep the history and check the matching receipt and deployment.",
         "INVALID_RECEIPT_HASH" => "Paste the complete 0x transaction hash from wallet activity, then check its receipt. A receipt check does not send a transaction.",
@@ -310,6 +400,7 @@ pub(super) fn error(code: &str) -> String {
         "SELECT_SAVED_REQUEST" | "SAVED_REQUEST_NOT_FOUND" => "Select the intended saved request from its recovery card, then paste the original, replacement or cancellation hash and check it.",
         "REPLACEMENT_NONCE_MISMATCH" | "REPLACEMENT_INTENT_MISMATCH" | "RECOVERY_TRANSACTION_MISMATCH" | "HISTORY_TRANSACTION_MISMATCH" | "ORIGINAL_TRANSACTION_MISMATCH" | "RECEIPT_BELONGS_TO_ANOTHER_REQUEST" => "This transaction does not prove the selected request's intended action or cancellation. The saved request remains unresolved. Check that you selected the right request and wallet transaction.",
         "WALLET_REJECTED" => "You rejected the wallet request. That request is recorded as rejected; no automatic retry will occur.",
+        "WALLET_NOT_DISPATCHED" => "The viewer declined this request before contacting MetaMask. Check the account and network, then review the action again.",
         "WALLET_REQUEST_FAILED" | "INVALID_TRANSACTION_HASH" => "The wallet did not return a usable transaction hash. A transaction might still have been sent. Keep the saved request and check wallet activity before trying again.",
         _ => "The check could not complete. Keep the saved request. Review the error details and check the relevant wallet activity before retrying a send.",
     };

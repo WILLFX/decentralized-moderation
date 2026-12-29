@@ -55,7 +55,10 @@ compile_error!("Build one website at a time; use build.sh all for all three.");
 pub fn main() -> Result<(), wasm_bindgen::JsValue> {
     #[cfg(feature = "moderator")]
     return moderator::start();
-    #[cfg(feature = "publisher")]
+    // Wait for the authenticated viewer handshake before starting Publisher.
+    #[cfg(feature = "isolated-publisher")]
+    return Ok(());
+    #[cfg(all(feature = "publisher", not(feature = "isolated-publisher")))]
     return publisher::start_publisher();
     #[cfg(feature = "search")]
     return search::start_search();

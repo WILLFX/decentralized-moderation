@@ -9,11 +9,14 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = []
 moderator = []
-publisher = ["dep:k256"]
+publisher = ["dep:k256", "dep:primitive-types"]
+isolated-publisher = ["publisher", "web-sys/MessageEvent", "web-sys/MessagePort"]
 search = []
-browser-check = ["dep:k256"]
+model-a-release = []
+browser-check = ["dep:k256", "dep:primitive-types"]
 
 [dependencies]
+primitive-types = { version = "=0.12.2", default-features = false, optional = true }
 k256 = { version = "=0.13.4", default-features = false, features = ["ecdsa"], optional = true }
 swarm-core = { path = "src/protocol" }
 serde_json.workspace = true

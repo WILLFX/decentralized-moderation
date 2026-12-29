@@ -249,26 +249,61 @@ pub(super) fn target(
     Ok(index)
 }
 pub(super) struct ReceiptOutcome {
+    pub(super) pending: bool,
     pub(super) submission: Option<Uint256>,
     pub(super) message: String,
 }
 
 pub(super) async fn check(a: &Rc<RefCell<App>>) -> Result<ReceiptOutcome> {
     let selected = a.borrow().recovery_target.clone();
-    check_for(a, value("txhash"), selected, true).await
+    check_for(a, value("txhash"), selected, true, None).await
 }
 pub(super) async fn check_for(
     a: &Rc<RefCell<App>>,
     hash: String,
     selected: Option<String>,
     display: bool,
+    expected_case: Option<&str>,
 ) -> Result<ReceiptOutcome> {
     let (p, who, epoch) = context(a)?;
     if Uint256::hex(&hash).map_err(|_| "INVALID_RECEIPT_HASH")? == Uint256::ZERO {
         return Err("INVALID_RECEIPT_HASH");
     }
+    let records = journal(a).load_current(&p, &who)?;
+    let prior = records
+        .iter()
+        .find(|row| {
+            selected.as_ref().is_none_or(|key| identity(row) == *key)
+                && receipt::case_id(row).is_some()
+                && receipt::submission_hash(row)
+                    .is_some_and(|saved| saved.eq_ignore_ascii_case(&hash))
+        })
+        .cloned();
+    let result = check_receipt(a, &hash, selected, display, expected_case, records).await;
+    if let Some(row) = prior.filter(|_| active(a, epoch).is_ok()) {
+        let observed = result
+            .as_ref()
+            .map(|outcome| outcome.submission.map(|id| id.to_decimal()))
+            .map_err(|e| *e);
+        a.borrow_mut().receipt_checks.rechecked(
+            &row,
+            &hash,
+            observed.as_ref().map(|id| id.as_deref()).map_err(|e| *e),
+        );
+    }
+    result
+}
+
+async fn check_receipt(
+    a: &Rc<RefCell<App>>,
+    hash: &str,
+    selected: Option<String>,
+    display: bool,
+    expected_case: Option<&str>,
+    mut records: Vec<Value>,
+) -> Result<ReceiptOutcome> {
+    let (p, who, epoch) = context(a)?;
     let c = io::begin(&p).await?;
-    let mut records = journal(a).load_current(&p, &who)?;
     let selected = selected
         .as_ref()
         .map(|key| {
@@ -294,12 +329,13 @@ pub(super) async fn check_for(
         io::finish(&p, &c).await?;
         wallet::check(p.deployment.chain_id, &who).await?;
         active(a, epoch)?;
-        journal(a).save(&p, &who, &records)?;
+        journal(a).save(&p, &who, &records).await?;
         let message = "This hash is pending or unavailable to the selected RPC. No request was cleared. Keep the saved request; check wallet activity for its original, replacement or cancellation hash. Do not resend an uncertain request.";
         if display {
             text("transaction", message);
         }
         return Ok(ReceiptOutcome {
+            pending: true,
             submission: None,
             message: message.into(),
         });
@@ -364,6 +400,12 @@ pub(super) async fn check_for(
     io::finish(&p, &c).await?;
     wallet::check(p.deployment.chain_id, &who).await?;
     active(a, epoch)?;
+    // Refuse an inconsistent recheck before touching the cached or durable row.
+    receipt::require_same_case(
+        record,
+        expected_case,
+        submission.map(|id| id.to_decimal()).as_deref(),
+    )?;
     let record = &mut records[index];
     record["nonce"] = json!(format!("0x{:x}", quantity(as_str(&tx["nonce"])?)?));
     if outcome != Outcome::Original {
@@ -388,7 +430,10 @@ pub(super) async fn check_for(
         record["caseEvidence"] = json!({"caseId":id.to_decimal(),"transactionHash":hash,"blockNumber":receipt["blockNumber"],"blockHash":receipt["blockHash"]});
     }
     let updated = record.clone();
-    journal(a).save_checked(&p, &who, &records, &updated)?;
+    journal(a)
+        .save_checked(&p, &who, &records, &updated)
+        .await?;
+    active(a, epoch)?;
     if display && a.borrow().recovery_target.as_deref() == Some(identity(&updated).as_str()) {
         text(
             "selected-request",
@@ -400,6 +445,7 @@ pub(super) async fn check_for(
         text("transaction", &message);
     }
     Ok(ReceiptOutcome {
+        pending: false,
         submission,
         message,
     })
@@ -424,12 +470,22 @@ pub(super) async fn acknowledge_imported_decline(a: &Rc<RefCell<App>>) -> Result
     if !history::imported_decline(record) || record["declineAcknowledged"] == true {
         return Err("IMPORTED_DECLINE_REQUIRED");
     }
-    if !web_sys::window().ok_or("CONFIRMATION_FAILED")?.confirm_with_message(
+    #[cfg(feature = "isolated-publisher")]
+    let accepted = isolated::confirm_decline()
+        .await
+        .map_err(|_| "CONFIRMATION_FAILED")?
+        .as_bool()
+        == Some(true);
+    #[cfg(not(feature="isolated-publisher"))]
+    let accepted = web_sys::window().ok_or("CONFIRMATION_FAILED")?.confirm_with_message(
         "Continue despite this imported approval uncertainty? Check the original wallet activity first. The file reports a declined prompt, but cannot prove nothing was sent. A delayed approval could still change the allowance. This acknowledgment sends no transaction and does not cancel or resolve that request. Locally recorded unknown sends remain blocked."
-    ).map_err(|_| "CONFIRMATION_FAILED")? { return Err("ACKNOWLEDGMENT_CANCELLED"); }
+    ).map_err(|_| "CONFIRMATION_FAILED")?;
+    if !accepted {
+        return Err("ACKNOWLEDGMENT_CANCELLED");
+    }
     active(a, epoch)?;
     record["declineAcknowledged"] = json!(true);
-    journal(a).save(&p, &who, &records)?;
+    journal(a).save(&p, &who, &records).await?;
     a.borrow_mut().funding = None;
     Ok("Acknowledged locally. This imported approval remains uncertain and retained for recovery; it no longer blocks new payments. Refresh the current allowance before continuing. This acknowledgment does not travel with imported files.".into())
 }

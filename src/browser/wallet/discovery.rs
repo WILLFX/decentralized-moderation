@@ -153,7 +153,12 @@ fn legacy() {
     let Some(window) = web_sys::window() else {
         return;
     };
-    let Ok(p) = Reflect::get(window.as_ref(), &"ethereum".into()) else {
+    let property = if cfg!(feature = "isolated-publisher") {
+        "publisherWallet"
+    } else {
+        "ethereum"
+    };
+    let Ok(p) = Reflect::get(window.as_ref(), &property.into()) else {
         return;
     };
     REGISTRY.with(|cell| {
@@ -170,7 +175,12 @@ fn legacy() {
         r.entries.push(Entry {
             id,
             uuid: None,
-            label: "Browser wallet".into(),
+            label: if cfg!(feature = "isolated-publisher") {
+                "MetaMask via Weeb-3"
+            } else {
+                "Browser wallet"
+            }
+            .into(),
             rdns: String::new(),
             provider: p,
         });

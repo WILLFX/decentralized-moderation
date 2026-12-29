@@ -69,7 +69,7 @@ pub(super) async fn finish(p: &ModeratorProfile, c: &Context) -> Result<()> {
         .any(|k| b[k] != c.source[k])
         || quantity(as_str(&rpc(p, "eth_chainId", json!([])).await?)?)? != p.deployment.chain_id
     {
-        return Err("CONTEXT_CHANGED");
+        return Err("CHAIN_EVIDENCE_CHANGED");
     }
     Ok(())
 }
@@ -113,12 +113,20 @@ pub(super) async fn case(
         decode_topics(&view(p, c, d, "topicsOf(uint256)", &id.abi()).await?).map_err(|e| e.0)?,
     ))
 }
-pub(super) async fn upload(config: &Value, draft: &Draft) -> Result<()> {
-    upload_bytes(config, &draft.bytes, &draft.meta_hash).await
+pub(super) async fn upload(config: &Value, draft: &Draft, retry: bool) -> Result<()> {
+    let method = if retry {
+        "swarmRepublishDescription"
+    } else {
+        "swarmPublishDescription"
+    };
+    send_bytes(config, &draft.bytes, &draft.meta_hash, method).await
 }
 pub(super) async fn upload_bytes(config: &Value, bytes: &[u8], reference: &str) -> Result<()> {
+    send_bytes(config, bytes, reference, "swarmUploadBytes").await
+}
+async fn send_bytes(config: &Value, bytes: &[u8], reference: &str, method: &str) -> Result<()> {
     if config["browser"] == true {
-        let readback = super::storage::invoke("swarmUploadBytes", bytes, reference).await?;
+        let readback = super::storage::invoke(method, bytes, reference).await?;
         if readback != bytes {
             return Err("UPLOAD_CONTENT_MISMATCH");
         }
@@ -164,7 +172,15 @@ pub(super) async fn upload_bytes(config: &Value, bytes: &[u8], reference: &str) 
     {
         return Err("UPLOAD_REFERENCE_MISMATCH");
     }
-    verify_upload(config, bytes, reference).await
+    verify_upload(config, bytes, reference)
+        .await
+        .map_err(|code| {
+            if code == "UPLOAD_CONTENT_MISMATCH" {
+                code
+            } else {
+                "READBACK_UNAVAILABLE"
+            }
+        })
 }
 pub(super) async fn verify_upload(config: &Value, bytes: &[u8], reference: &str) -> Result<()> {
     if config["browser"] == true {
@@ -199,7 +215,10 @@ pub(super) async fn verify_upload(config: &Value, bytes: &[u8], reference: &str)
         60000,
     )
     .await?;
-    if status != 200 || readback != bytes {
+    if status != 200 {
+        return Err("READBACK_UNAVAILABLE");
+    }
+    if readback != bytes {
         return Err("UPLOAD_CONTENT_MISMATCH");
     }
     Ok(())

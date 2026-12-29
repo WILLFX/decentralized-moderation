@@ -23,8 +23,13 @@ where
     F: Future<Output = T> + 'static,
     T: 'static,
 {
+    #[cfg(feature = "isolated-publisher")]
+    let locks = Reflect::get(&js_sys::global(), &"publisherSession".into())
+        .map_err(|_| errors.unavailable)?;
+    #[cfg(not(feature = "isolated-publisher"))]
     let navigator = Reflect::get(web_sys::window().unwrap().as_ref(), &"navigator".into())
         .map_err(|_| errors.unavailable)?;
+    #[cfg(not(feature = "isolated-publisher"))]
     let locks = Reflect::get(&navigator, &"locks".into()).map_err(|_| errors.unavailable)?;
     let request = Reflect::get(&locks, &"request".into())
         .map_err(|_| errors.unavailable)?

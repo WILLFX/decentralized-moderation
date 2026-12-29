@@ -180,6 +180,9 @@ pub(crate) async fn check(chain: u64, voter: &str) -> Result<()> {
 /// Caller must check wallet, fresh evidence and its context generation immediately
 /// before this call. No extra asynchronous read may delay the final reveal guard.
 pub(crate) async fn send_prepared(chain: u64, from: &str, to: &str, data: &str) -> Result<String> {
+    if cfg!(feature = "isolated-publisher") && chain != 10200 {
+        return Err("WALLET_CHAIN_CHANGED");
+    }
     send(chain, from, to, data, None).await
 }
 /// Moderator write-ahead recovery binds this nonce to the actual wallet request.
@@ -212,10 +215,12 @@ fn transaction(chain: u64, from: &str, to: &str, data: &str, nonce: Option<u64>)
 }
 async fn send(chain: u64, from: &str, to: &str, data: &str, nonce: Option<u64>) -> Result<String> {
     let tx = transaction(chain, from, to, data, nonce)?;
-    let hash = request("eth_sendTransaction", json!([tx]))
-        .await?
-        .as_string()
-        .ok_or("INVALID_TRANSACTION_HASH")?;
+    let result = request("eth_sendTransaction", json!([tx])).await?;
+    #[cfg(feature = "isolated-publisher")]
+    if result.as_bool() == Some(false) {
+        return Err("WALLET_NOT_DISPATCHED");
+    }
+    let hash = result.as_string().ok_or("INVALID_TRANSACTION_HASH")?;
     check_hex(&hash, 32, true)?;
     Ok(hash.to_ascii_lowercase())
 }

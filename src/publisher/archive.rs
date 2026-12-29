@@ -120,7 +120,7 @@ pub(super) async fn commit(a: &Rc<RefCell<App>>) -> Result<String> {
     let records = value["records"].as_array().ok_or("INVALID_HISTORY")?;
     let mut store = journal(a).load_store(&p, &who)?;
     store.archive(records)?;
-    journal(a).persist(&p, &who, store)?;
+    journal(a).persist(&p, &who, store).await?;
     a.borrow_mut().archive_candidate = None;
     let message = format!("Archived {} resolved transaction records locally after verifying their backup. Their full records remain in history and My submissions. Active uncertain requests were retained. No transaction was sent.",records.len());
     text("archive-feedback", &message);

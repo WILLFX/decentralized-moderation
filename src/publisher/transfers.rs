@@ -24,7 +24,7 @@ pub(super) async fn transfer(a: &Rc<RefCell<App>>, action: Action) -> Result<Str
     active(a, epoch)?;
     if action == Action::SaveHistory {
         let records = journal(a).load_current(&p, &who)?;
-        journal(a).save(&p, &who, &records)?;
+        journal(a).save(&p, &who, &records).await?;
         let message = "All public transaction records for this context saved.";
         return Ok(message.into());
     }
@@ -69,7 +69,7 @@ pub(super) async fn transfer(a: &Rc<RefCell<App>>, action: Action) -> Result<Str
     });
     let records = merge_import(&existing, imported)?;
     journal(a).import_room(&p, &who, &records)?;
-    journal(a).save(&p, &who, &records)?;
+    journal(a).save(&p, &who, &records).await?;
     let message = if ambiguous_decline {
         "History merged, but a declined approval matches an existing unknown request without import provenance. Older imports erased that distinction. Reimporting this file cannot prove the request was unsent, so it remains blocked. Check the original browser's retained request or wallet activity for transaction evidence; a rejection label alone cannot clear it."
     } else {

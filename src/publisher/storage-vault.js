@@ -98,7 +98,8 @@ async function open(raw, activeKey, bindings) {
     return { payload, salt: e.salt };
   } finally { decrypted.fill(0); }
 }
-export function vault(bindings) {
+export function vault(bindings, backend = {read,write,exclusive}) {
+  const {read, write, exclusive} = backend;
   const live = expected => { if (generation !== expected || !key) throw new Error('Storage account locked or changed.'); };
   return {
     isUnlocked() { return Boolean(key); },

@@ -3,6 +3,13 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
+# Refresh only the shared postage source from the reviewed Model A checkout.
+# A normal standalone build uses the vendored file and needs no other checkout.
+if [[ ${1:-} == --postage-only ]]; then
+  src=${2:?Expected a Weeb-3 checkout}/src/postage.rs
+  cp "$src" "$repo/src/publisher/postage.rs"
+  exit 0
+fi
 upstream=${1:?Usage: build.sh /path/to/weeb-3-checkout (requires WASM_BINDGEN pointing to version 0.2.108)}
 revision=728ff33e79ea85b7354791b81c2c13b10a0201da
 bindgen=${WASM_BINDGEN:?Set WASM_BINDGEN to the 0.2.108 executable}

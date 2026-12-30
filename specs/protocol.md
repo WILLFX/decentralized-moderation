@@ -458,8 +458,7 @@ provide public history for clients.
 Wallet requests bind the selected account, chain, deployment and exact operation.
 Private-vote recovery and public transaction recovery are separate client duties.
 Reveal clients check finalized/latest state and inclusion time twice before
-sending the secret. See [architecture](../docs/ARCHITECTURE.md) and the
-[transaction/trust model](../docs/SECURITY_AND_OPERATING_BASIS.md).
+sending the secret. See the [system and trust model](../docs/SECURITY_AND_OPERATING_BASIS.md).
 
 ## 10. Protocol boundaries
 

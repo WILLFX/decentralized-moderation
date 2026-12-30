@@ -1,14 +1,6 @@
 # Content metadata
 
-Metadata gives publishing, moderation and discovery a common description of an
-item. Content and metadata are stored separately on Swarm. A listing case binds
-both references and the ordered topic keys; the metadata JSON does not itself
-contain the content reference.
-
-Publisher creates this document from its form. Moderator and Reader check its
-structure, topic keys and Swarm reference before using its descriptive fields.
-The contract records the references and keys, not the JSON bytes. Moderators judge
-whether the description and topics honestly describe the content.
+Each case binds a content reference, a separate metadata reference and ordered topic keys. Publisher writes the JSON below. Moderator and Search authenticate the bytes and check that the topics match the case.
 
 ## Version 1 fields
 
@@ -30,11 +22,11 @@ whether the description and topics honestly describe the content.
 | `schemaVersion` | Numeric value 1 |
 | `type` | Item kind: `article`, `post`, `comment`, `image`, `video`, `audio`, `document`, `dataset` or `other` |
 | `title` | Required, 1–200 Unicode characters |
-| `description` | Optional string, up to 5,000 characters |
+| `description` | Required in Publisher. Version 1 also accepts older records without this field. Up to 5,000 characters |
 | `topics` | Required, 1–5 distinct normalized strings, each 1–64 characters |
-| `language` | Optional language tag, up to 35 characters; a 2–3 letter language code followed by optional 2–8 character alphanumeric subtags |
+| `language` | Optional language tag, up to 35 characters. A 2–3 letter language code followed by optional 2–8 character alphanumeric subtags |
 | `contentType` | Required MIME type, up to 255 characters, such as `text/plain` or `image/png` |
-| `source` | Optional string, up to 2,048 characters; a publisher-supplied source description, not an authenticated identity |
+| `source` | Optional string, up to 2,048 characters. A publisher-supplied source description, not an authenticated identity |
 
 Unknown fields, duplicate JSON fields, invalid UTF-8, null optional values and
 invalid field types are refused. Metadata is bounded to 256 KiB. An initial UTF-8
@@ -43,9 +35,7 @@ MIME type components use lowercase letters/digits and the parser's token alphabe
 parameters use `key=value` syntax. The parser in
 `src/protocol/review.rs` defines the exact wire rules.
 
-The item kind and file format serve different purposes: an article can be stored
-as `text/plain` or `text/html`. Correct syntax does not prove that those declarations
-are truthful. That remains part of content review.
+An article can be stored as `text/plain` or `text/html`. Moderators check whether the description fits the actual file.
 
 ## Topics and keys
 

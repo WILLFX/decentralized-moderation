@@ -1,49 +1,20 @@
 # Contributing
 
-Use [GitHub Issues](https://github.com/WILLFX/decentralized-moderation/issues) to
-report a bug, ask a question or propose a change. Describe the user action or
-protocol behavior involved before proposing an implementation.
+For a bug, [open an issue](https://github.com/WILLFX/decentralized-moderation/issues) with the app, action, expected result and actual result. Include a public case number **and contract** or a transaction hash if useful. For sensitive issues, arrange a private exchange before sharing details.
 
-## Read the project
+## Where to work
 
-- [Architecture](docs/ARCHITECTURE.md): contracts, websites and data flow.
-- [Protocol](specs/protocol.md): the current rules and their on-chain interfaces.
-- [Metadata](docs/METADATA.md): fields, references and topic normalization.
-- [Operator guide](docs/OPERATORS.md): deployment and service configuration.
-- [Build](docs/BUILD.md): pinned tools and local commands.
+| Change | Start here |
+| --- | --- |
+| Publishing, moderation or discovery | [Publisher](src/publisher/), [Moderator](src/moderator/) or [Search](src/search/) |
+| Wallet, transport or shared presentation | [Browser code](src/browser/) |
+| Metadata, case reads or transaction encoding | [Protocol library](src/protocol/) and [metadata format](docs/METADATA.md) |
+| Contract behavior | [Contracts](contracts/) and [protocol](specs/protocol.md) |
+| Viewer permissions or distribution | [Weeb-3](https://github.com/weeb-3-model-A/weeb-3) |
 
-The [testnet release](docs/releases/TESTNET_MVP.md) identifies the source used for
-the published applications. Later documentation changes do not change those builds
-or the deployed contracts.
+## Before opening a pull request
 
-## Work on a change
-
-1. Use a branch and keep the change focused. Explain its effect on participants,
-   operators or protocol state.
-2. Each website owns its code, view and styles under `src/publisher`,
-   `src/moderator` or `src/search`. Put shared browser work in `src/browser`,
-   pure parsing and protocol calculations in `src/protocol` (`swarm-core`), and
-   custody/state transitions in `contracts`. Keep secrets outside public history.
-3. Build the affected components and review their behavior and artifacts. 
-4. Open a pull request with a clear description, reproduction or example, and the
-   commands you ran. Identify protocol or profile compatibility changes explicitly.
-
-A protocol change must keep the specification and clients consistent. Review
-settlement, refunds, phase events and index membership together. A reveal change
-must preserve both checks before disclosure. Unknown transaction results must
-remain guarded; missing evidence is not permission to resend or replace a vote.
-
-The deployed guidelines are an exact-byte artifact. Do not edit the root
-`MODERATION_GUIDELINES.md` or its packaged copies as a documentation cleanup.
-Changing that text requires a new guidelines hash and deployment identity.
-
-## Keep local material out of contributions
-
-Do not commit wallet keys, credentials, node data, private RPC settings, postage
-operator state, drafts or private recovery files. The public
-profiles in `deployments/chiado/` contain only release configuration and optional
-local-Bee connection presets. Preserve that boundary when adding examples.
-
-For a security-sensitive report, do not include working secrets or an exploit
-against another person's account. Start with a minimal description in the issue
-tracker and arrange any sensitive exchange with the maintainer.
+- Keep the branch focused. [Build the affected components](docs/BUILD.md) and describe what you checked and what remains unverified.
+- Explain compatibility with existing cases, profiles and recovery files. For changes to voting or payment, check [trust boundaries](docs/SECURITY_AND_OPERATING_BASIS.md), receipts, settlement, refunds and index membership.
+- Keep the protocol, clients and specifications consistent. The deployed [guidelines](MODERATION_GUIDELINES.md) are identified by their exact bytes. Editing those bytes requires a new deployment identity.
+- Exclude keys, passwords, private RPC settings, node data, drafts, postage state and recovery files.

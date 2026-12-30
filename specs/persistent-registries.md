@@ -172,10 +172,6 @@ Read `active`, `registration`, `openRemoval` and `removed` from the authority an
 `originOf` from the persistent index. The `openRemovalOf` and `removed` convenience
 views on a moderation contract concern targets in that contract; use the authority
 with the target moderation address and case ID for cross-version state.
-These source changes do not update the published websites or their release profiles.
-
-This is a new registry family. Existing one-time links are not mutable and no
-implicit migration, restaking or rewrite of old records is performed.
 
 ### Existing-work sources outside a registry family
 
@@ -210,10 +206,11 @@ This does not disable the old registry's public staking method. Governance can
 still activate another reviewed version later; retirement is not an irreversible
 renunciation of the authority.
 
-Deploy and bind the new family, review both proposals, then retire old admission
-before activating the new official source. Update profiles only after confirming
-actual deployed addresses and runtime hashes. Keep the old profiles with `purpose: "existingWork"` for receipts,
-recovery and any test-balance withdrawal; do not list the retirement target as a
-case-processing version. No removal bridge, combined index or stake-account wrapper
-is part of this replacement. Existing released profile files continue to describe
-their deployed contracts until the replacement is deployed.
+Retirement requires separate approval. If the transition must avoid overlapping
+admission, bind the new family, review both proposals and retire old admission
+before activating the new version. Activating a family alone cannot retire another.
+
+Verify deployed addresses and runtime hashes before updating profiles. Preserve
+`purpose: "existingWork"` for older receipts, recovery and withdrawals. Exclude
+the retirement target from case-processing versions. Each family keeps its own
+index and removal authority.

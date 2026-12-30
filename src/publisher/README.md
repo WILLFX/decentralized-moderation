@@ -1,44 +1,26 @@
-# Swarm Publish
+# Publisher
 
-The publisher website prepares content and metadata, reviews fees, submits listing
-cases and follows their progress. It has Editor, Review & submit, My publications,
-Account, and Saved requests workspaces.
+[Publish a listing](../../docs/PARTICIPANTS.md#publish-content) · [Recover an interrupted request](../../docs/PARTICIPANTS.md#return-after-an-interruption)
 
-Use the [participant guide](../../docs/PARTICIPANTS.md#publish-content) for the
-workflow and the [release entry](../../docs/releases/TESTNET_MVP.md) for the
-published build. Official configuration is bundled; [history](../../docs/PUBLISHER_HISTORY.md) explains
-saved requests and archives.
+## What carries over
 
-## Implementation
+- [Content](content.rs) keeps a proposed replacement separate from the active reference. Compare exact bytes on readback. External inspection in standalone Publisher records the user's judgment, without authenticating the remote bytes.
+- [Drafts](authoring.rs) preserve authoring data. A restored draft still needs inspection and current authorization. Keep the original file and encrypted storage backup separately.
+- [Review](mod.rs) checks the exact public description before a payment. Uploading, approving an allowance and submitting are distinct decisions.
+- [Recovery](recovery.rs) binds receipts to the account, chain, contract and operation. For removal, verify the target contract and case as well as the copied references, topics and fee.
 
-This directory owns Publisher's Rust implementation, HTML and styles. Its modules separate
-authoring, content access, setup, metadata validation, review/payment progress,
-publication follow-up and public transaction recovery. Shared metadata and calldata
-rules live in `swarm-core`.
+## Saved requests
 
-A local raw-file upload is limited to 256 KiB and is verified before the form adopts
-its reference. Collection mode opens a Bee collection through a separate origin.
-The selected content access mode must match the reviewer/reader profiles. Drafts
-preserve text, not send permission or current evidence. Approval and submission
-remain separate wallet actions.
+If saving a returned hash fails, keep the tab open. Export the relevant history page and retry saving. A busy lock protects another tab's write. Do not clear site data or resend to bypass it.
 
-Review preparation loads and authenticates guidelines without requiring a wallet.
-For a connected account it also reads the fee and balances, filling the minimum only
-when the fee field is empty. The explicit approval/submission action publishes and
-verifies the reviewed metadata before opening the wallet; its storage cost and public
-effect are disclosed beside that action. A remembered upload is verified rather than
-uploaded again. There is no separate metadata-upload command or prerequisite checklist.
+When active history fills, choose **Download archive backup**. Select that file, choose **Verify saved archive backup**, then **Archive verified resolved records**. A download alone changes nothing. A page export covers only that page.
 
-Known payment receipts are checked automatically in Review and Request removal,
-including an immediate check after broadcast. Removal checks stay bound to the reviewed
-target. Hashless/uncertain requests retain their manual recovery path and block sends.
-Approval confirmation updates allowance; it never triggers submission automatically.
-While the review or removal workspace is open, the existing polling cycle also
-refreshes fee and balance evidence without changing the entered amount. Failed
-allowance refreshes can therefore recover without another manual prerequisite.
+Only resolved records can be archived. They remain available for duplicate checks, receipts, case follow-up and refunds. A changed receipt can reactivate a record. Treat imported status labels as unverified. Use a client that understands all stored request types.
 
-Pending requests retain their original context. History reconciliation uses the
-actual transaction and canonical receipt before resolving a request. Archives
-retain uncertain records and exact backup requirements.
+| Limit | Records | Size |
+| --- | ---: | ---: |
+| Active history | 100 | 256 KiB |
+| Retained history including archives | 2,000 | 4 MiB |
+| One archive backup | 100 | 1 MiB |
 
-Build with `bash build.sh publisher` from the repository root.
+Browser quota can be lower. Archiving frees active slots only. A different browser origin does not inherit the old journal.

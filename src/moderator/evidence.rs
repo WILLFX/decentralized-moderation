@@ -4,6 +4,7 @@ use crate::browser::{
     BrowserResult as Result,
 };
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use swarm_core::moderator::*;
 use swarm_core::review::{parse_metadata, verify_guideline_bytes, Metadata, MAX_REVIEW_BYTES};
 use swarm_core::{selector, ModeratorProfile};
@@ -49,9 +50,10 @@ pub(crate) struct PublicCase {
     pub target_moderation: Option<String>,
 }
 pub(crate) struct CasePage {
-    pub cases: Vec<PublicCase>,
+    pub cases: Vec<Opportunity>,
     pub next_cursor: Option<Uint256>,
-    pub scanned: u8,
+    pub checked: Vec<Uint256>,
+    pub failed: BTreeSet<Uint256>,
 }
 #[derive(Clone)]
 pub(crate) struct VerifiedReview {
@@ -96,13 +98,32 @@ async fn begin(profile: &ModeratorProfile, tag: &str) -> Result<Context> {
     verify_context(profile, &ctx).await?;
     Ok(ctx)
 }
+// Only classify the tagged header lookup. Chain, canonicality and contract
+// verification failures retain their own errors.
+fn tagged_header(
+    tag: &str,
+    response: Result<Value>,
+    expected: Option<&SourceBlock>,
+) -> Result<SourceBlock> {
+    let block = response.and_then(|raw| source(&raw)).map_err(|error| {
+        if tag == "finalized" {
+            "FINALIZED_HEADER_UNAVAILABLE"
+        } else {
+            error
+        }
+    })?;
+    if expected.is_some_and(|previous| previous != &block) {
+        return Err("FINALIZED_TAG_CHANGED");
+    }
+    Ok(block)
+}
 async fn select_context(profile: &ModeratorProfile, tag: &str) -> Result<Context> {
     if !["latest", "finalized"].contains(&tag) {
         return Err("INVALID_BLOCK_TAG");
     }
     chain(profile).await?;
-    let raw_source = rpc(profile, "eth_getBlockByNumber", json!([tag, false])).await?;
-    let block = source(&raw_source)?;
+    let raw_source = rpc(profile, "eth_getBlockByNumber", json!([tag, false])).await;
+    let block = tagged_header(tag, raw_source, None)?;
     let ctx = Context {
         pin: json!({"blockHash":block.hash,"requireCanonical":true}),
         source: block,
@@ -126,11 +147,9 @@ async fn finish(profile: &ModeratorProfile, ctx: &Context) -> Result<()> {
     if source(&canonical)? != ctx.source {
         return Err("SOURCE_BLOCK_CHANGED");
     }
-    if ctx.tag == "finalized"
-        && source(&rpc(profile, "eth_getBlockByNumber", json!(["finalized", false])).await?)?
-            != ctx.source
-    {
-        return Err("FINALIZED_TAG_CHANGED");
+    if ctx.tag == "finalized" {
+        let header = rpc(profile, "eth_getBlockByNumber", json!(["finalized", false])).await;
+        tagged_header(&ctx.tag, header, Some(&ctx.source))?;
     }
     chain(profile).await
 }
@@ -144,33 +163,45 @@ fn address_word(voter: &str) -> Result<String> {
     }
     Ok(format!("{:0>64}", &voter[2..]))
 }
+fn account_calls(profile: &ModeratorProfile, pin: &Value, voter: &str) -> Result<[Value; 4]> {
+    let addr = address_word(voter)?;
+    let d = &profile.deployment;
+    let registry = address_word(&d.stakes.address)?;
+    Ok([
+        call_params(&d.stakes.address, "infoOf(address)", &addr, pin),
+        call_params(&d.stakes.address, "stakeAmount()", "", pin),
+        call_params(&d.token.address, "balanceOf(address)", &addr, pin),
+        call_params(
+            &d.token.address,
+            "allowance(address,address)",
+            &format!("{addr}{registry}"),
+            pin,
+        ),
+    ])
+}
+fn call_params(to: &str, sig: &str, args: &str, pin: &Value) -> Value {
+    json!([{"to":to,"data":format!("{}{}",selector(sig),args)},pin])
+}
 async fn moderator_at(
     profile: &ModeratorProfile,
     ctx: &Context,
     voter: &str,
 ) -> Result<(StakeInfo, ModeratorFunds)> {
-    let addr = address_word(voter)?;
-    let d = &profile.deployment;
-    let allowance_args = format!("{addr}{}", address_word(&d.stakes.address)?);
-    let mut reads = futures_util::future::join_all([
-        view(profile, ctx, &d.stakes.address, "infoOf(address)", &addr),
-        view(profile, ctx, &d.stakes.address, "stakeAmount()", ""),
-        view(profile, ctx, &d.token.address, "balanceOf(address)", &addr),
-        view(
-            profile,
-            ctx,
-            &d.token.address,
-            "allowance(address,address)",
-            &allowance_args,
-        ),
-    ])
-    .await
-    .into_iter();
-    // Validate in the original order; all reads use the same canonical block pin.
-    let moderator = decode_stake(&reads.next().unwrap()?).map_err(|e| e.0)?;
-    let stake_amount = Uint256::hex(&reads.next().unwrap()?).map_err(|e| e.0)?;
-    let balance = Uint256::hex(&reads.next().unwrap()?).map_err(|e| e.0)?;
-    let allowance = Uint256::hex(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    let calls = account_calls(profile, &ctx.pin, voter)?;
+    let reads = futures_util::future::join_all(
+        calls.into_iter().map(|args| rpc(profile, "eth_call", args)),
+    )
+    .await;
+    decode_account(&reads.into_iter().collect::<Result<Vec<_>>>()?)
+}
+fn decode_account(reads: &[Value]) -> Result<(StakeInfo, ModeratorFunds)> {
+    let [info, required, available, approved] = reads else {
+        return Err("INVALID_RPC_RESPONSE");
+    };
+    let moderator = decode_stake(as_str(info)?).map_err(|e| e.0)?;
+    let stake_amount = Uint256::hex(as_str(required)?).map_err(|e| e.0)?;
+    let balance = Uint256::hex(as_str(available)?).map_err(|e| e.0)?;
+    let allowance = Uint256::hex(as_str(approved)?).map_err(|e| e.0)?;
     Ok((
         moderator,
         ModeratorFunds {
@@ -200,6 +231,59 @@ fn verified_legacy(profile: &ModeratorProfile) -> bool {
     })
 }
 
+fn topic_values(case: &CaseInfo, raw: &str) -> Result<Vec<String>> {
+    let topics = decode_topics(raw).map_err(|e| e.0)?;
+    if !(1..=5).contains(&case.topic_count) {
+        return Err("INVALID_CASE_TOPICS");
+    }
+    Ok(topics[..case.topic_count as usize].to_vec())
+}
+fn needs_floor(c: &CaseInfo) -> bool {
+    c.challenges == 0 && matches!(c.phase, 1 | 2)
+}
+async fn read_floor(p: &ModeratorProfile, ctx: &Context) -> InitialCommitteeRule {
+    if verified_legacy(p) {
+        return InitialCommitteeRule::Legacy;
+    }
+    view(
+        p,
+        ctx,
+        &p.deployment.moderation.address,
+        "initialCommitteeRevealFloor()",
+        "",
+    )
+    .await
+    .ok()
+    .filter(|v| v.len() == 66)
+    .and_then(|v| Uint256::hex(&v).ok())
+    .filter(|v| *v != Uint256::ZERO)
+    .map(InitialCommitteeRule::Minimum)
+    .unwrap_or(InitialCommitteeRule::Unknown)
+}
+fn snapshot(
+    ctx: &Context,
+    id: Uint256,
+    case: CaseInfo,
+    moderator: StakeInfo,
+    floor: InitialCommitteeRule,
+    raw: [&str; 3],
+) -> Result<CaseSnapshot> {
+    Ok(CaseSnapshot {
+        initial_committee_floor: if needs_floor(&case) {
+            floor
+        } else {
+            InitialCommitteeRule::Legacy
+        },
+        case_id: id,
+        source: ctx.source.clone(),
+        case,
+        moderator,
+        vote: decode_vote(raw[0]).map_err(|e| e.0)?,
+        schedule: decode_schedule(raw[1]).map_err(|e| e.0)?,
+        refund_owed: Uint256::hex(raw[2]).map_err(|e| e.0)?,
+        outcome_recovery: None,
+    })
+}
 async fn case_at(
     profile: &ModeratorProfile,
     ctx: &Context,
@@ -225,14 +309,10 @@ async fn case_at(
     .into_iter();
     let case = decode_case(&reads.next().unwrap()?).map_err(|e| e.0)?;
     let target_moderation = crate::browser::versioning::case(profile, &ctx.pin, id, &case).await?;
-    let vote = decode_vote(&reads.next().unwrap()?).map_err(|e| e.0)?;
-    let schedule = decode_schedule(&reads.next().unwrap()?).map_err(|e| e.0)?;
-    let all_topics = decode_topics(&reads.next().unwrap()?).map_err(|e| e.0)?;
-    if !(1..=5).contains(&case.topic_count) {
-        return Err("INVALID_CASE_TOPICS");
-    }
-    let topics = all_topics[..case.topic_count as usize].to_vec();
-    let refund_owed = Uint256::hex(&reads.next().unwrap()?).map_err(|e| e.0)?;
+    let vote = reads.next().unwrap()?;
+    let schedule = reads.next().unwrap()?;
+    let topics = topic_values(&case, &reads.next().unwrap()?)?;
+    let refund = reads.next().unwrap()?;
     // Never add a capability/history read to the successful reveal path.
     let outcome_recovery = if case.outcome_seed_block != 0 && [3, 5, 6].contains(&case.phase) {
         view(profile, ctx, target, "outcomeRecoveryOf(uint256)", &args)
@@ -242,30 +322,13 @@ async fn case_at(
     } else {
         None
     };
-    let initial_committee_floor =
-        if case.challenges == 0 && [1, 2].contains(&case.phase) && !verified_legacy(profile) {
-            view(profile, ctx, target, "initialCommitteeRevealFloor()", "")
-                .await
-                .ok()
-                .filter(|raw| raw.len() == 66)
-                .and_then(|raw| Uint256::hex(&raw).ok())
-                .filter(|floor| *floor != Uint256::ZERO)
-                .map(InitialCommitteeRule::Minimum)
-                .unwrap_or(InitialCommitteeRule::Unknown)
-        } else {
-            InitialCommitteeRule::Legacy
-        };
-    let snapshot = CaseSnapshot {
-        initial_committee_floor,
-        outcome_recovery,
-        case_id: id,
-        source: ctx.source.clone(),
-        case,
-        vote,
-        schedule,
-        moderator,
-        refund_owed,
+    let floor = if needs_floor(&case) {
+        read_floor(profile, ctx).await
+    } else {
+        InitialCommitteeRule::Legacy
     };
+    let mut snapshot = snapshot(ctx, id, case, moderator, floor, [&vote, &schedule, &refund])?;
+    snapshot.outcome_recovery = outcome_recovery;
     let eligibility = if committee_at(&snapshot).is_none() {
         Eligibility::NotOpen
     } else {
@@ -594,19 +657,179 @@ pub(crate) async fn read_reveal_pair(
     .await;
     Ok((finalized?, latest?))
 }
+// Only read-only methods are admitted. Responses may be reordered, never
+// duplicated, omitted or substituted for a different request.
+async fn stake_batch(profile: &ModeratorProfile, calls: &[(&str, Value)]) -> Result<Vec<Value>> {
+    batch_items(profile, calls).await?.into_iter().collect()
+}
+async fn batch_items(
+    profile: &ModeratorProfile,
+    calls: &[(&str, Value)],
+) -> Result<Vec<Result<Value>>> {
+    let mut batch = Vec::with_capacity(calls.len());
+    for (id, (method, params)) in calls.iter().enumerate() {
+        if !matches!(
+            *method,
+            "eth_chainId" | "eth_getBlockByNumber" | "eth_getCode" | "eth_call"
+        ) {
+            return Err("READ_METHOD_REQUIRED");
+        }
+        batch.push(json!({"jsonrpc":"2.0","id":id+1,"method":method,"params":params}));
+    }
+    let init = RequestInit::new();
+    init.set_method("POST");
+    init.set_body(
+        &serde_json::to_string(&batch)
+            .map_err(|_| "INVALID_RPC_REQUEST")?
+            .into(),
+    );
+    let headers = web_sys::Headers::new().map_err(|_| "RESOURCE_READ_FAILED")?;
+    headers
+        .set("Content-Type", "application/json")
+        .map_err(|_| "RESOURCE_READ_FAILED")?;
+    init.set_headers(&headers);
+    // A dropped CORS preflight can reject fetch before any RPC response.
+    // Retry only this read-only batch, with the same body and remaining time.
+    let read = |ms| {
+        crate::browser::transport::fetch_with_status(&profile.rpc_url, &init, 2 * 1024 * 1024, ms)
+    };
+    let timer = web_sys::window()
+        .and_then(|w| w.performance())
+        .map(|p| (p.now() + 8000.0, p));
+    let (_, bytes) = match read(8000).await {
+        Err("RESOURCE_READ_FAILED") => {
+            let (deadline, clock) = timer.ok_or("RESOURCE_READ_FAILED")?;
+            let remaining = (deadline - clock.now()) as i32;
+            if remaining < 1 {
+                return Err("RESOURCE_READ_FAILED");
+            }
+            read(remaining).await?
+        }
+        result => result?,
+    };
+    let rows: Vec<Value> = serde_json::from_slice(&bytes).map_err(|_| "INVALID_RPC_RESPONSE")?;
+    if rows.len() != calls.len() {
+        return Err("INVALID_RPC_RESPONSE");
+    }
+    let mut ordered = vec![None; calls.len()];
+    for mut row in rows {
+        let slot = row["id"]
+            .as_u64()
+            .and_then(|id| id.checked_sub(1))
+            .and_then(|id| usize::try_from(id).ok())
+            .and_then(|id| ordered.get_mut(id))
+            .ok_or("INVALID_RPC_RESPONSE")?;
+        if row["jsonrpc"] != "2.0" || slot.is_some() {
+            return Err("INVALID_RPC_RESPONSE");
+        }
+        *slot = Some(
+            if row.get("error").is_some() || row.get("result").is_none() {
+                Err("RPC_READ_FAILED")
+            } else {
+                Ok(row["result"].take())
+            },
+        );
+    }
+    ordered
+        .into_iter()
+        .map(|item| item.ok_or("INVALID_RPC_RESPONSE"))
+        .collect()
+}
+async fn stake_block(profile: &ModeratorProfile, tag: &str) -> Result<SourceBlock> {
+    let rows = stake_batch(
+        profile,
+        &[
+            ("eth_chainId", json!([])),
+            ("eth_getBlockByNumber", json!([tag, false])),
+        ],
+    )
+    .await?;
+    if quantity(as_str(&rows[0])?)? != profile.deployment.chain_id {
+        return Err("SOURCE_CHAIN_CHANGED");
+    }
+    source(&rows[1])
+}
 pub(crate) async fn read_moderator(
     profile: &ModeratorProfile,
     voter: &str,
 ) -> Result<ModeratorEvidence> {
-    address_word(voter)?;
-    let ctx = begin(profile, "latest").await?;
-    let (moderator, funds) = moderator_at(profile, &ctx, voter).await?;
-    finish(profile, &ctx).await?;
+    let (source, rows) = verified_head(profile, Some(voter), true).await?;
+    let (moderator, funds) = decode_account(&rows)?;
     Ok(ModeratorEvidence {
-        source: ctx.source,
+        source,
         moderator,
         funds,
     })
+}
+async fn verified_head(
+    profile: &ModeratorProfile,
+    voter: Option<&str>,
+    with_funds: bool,
+) -> Result<(SourceBlock, Vec<Value>)> {
+    let d = &profile.deployment;
+    let block = stake_block(profile, "latest").await?;
+    let pin = json!({"blockHash":block.hash,"requireCanonical":true});
+    let mut calls = Vec::new();
+    for contract in swarm_core::versioning::runtime_pins(d) {
+        calls.push(("eth_getCode", json!([contract.address, pin])));
+    }
+    for link in swarm_core::link_checks(d) {
+        calls.push((
+            "eth_call",
+            call_params(&link.contract_address, link.signature, "", &pin),
+        ));
+    }
+    for sig in ["guidelinesVersion()", "guidelinesHash()"] {
+        calls.push((
+            "eth_call",
+            call_params(&d.moderation.address, sig, "", &pin),
+        ));
+    }
+    for word in swarm_core::versioning::word_checks(d).map_err(|e| e.0)? {
+        calls.push((
+            "eth_call",
+            call_params(&word.contract, word.signature, &word.args, &pin),
+        ));
+    }
+    let split = calls.len();
+    if let Some(who) = voter {
+        if with_funds {
+            calls.extend(account_calls(profile, &pin, who)?.map(|args| ("eth_call", args)));
+        } else {
+            calls.push((
+                "eth_call",
+                call_params(
+                    &d.stakes.address,
+                    "infoOf(address)",
+                    &address_word(who)?,
+                    &pin,
+                ),
+            ));
+        }
+    }
+    let mut rows = stake_batch(profile, &calls).await?;
+    // The existing verifier still requires every exact method and argument.
+    // If its requirements change, a missing response fails closed.
+    crate::browser::versioning::verify_deployment(
+        d,
+        &pin,
+        |method, params| {
+            std::future::ready(
+                calls[..split]
+                    .iter()
+                    .position(|(m, p)| *m == method && *p == params)
+                    .map(|i| rows[i].clone())
+                    .ok_or("INVALID_RPC_RESPONSE"),
+            )
+        },
+        None,
+        |error, _| error,
+    )
+    .await?;
+    if with_funds && stake_block(profile, &format!("0x{:x}", block.number)).await? != block {
+        return Err("SOURCE_BLOCK_CHANGED");
+    }
+    Ok((block, rows.split_off(split)))
 }
 fn decrement(mut n: Uint256) -> Result<Uint256> {
     for byte in n.0.iter_mut().rev() {
@@ -618,16 +841,413 @@ fn decrement(mut n: Uint256) -> Result<Uint256> {
     }
     Err("CASE_CURSOR_UNDERFLOW")
 }
-pub(crate) async fn list_cases(
+// Presentation only. No queue result can authorize a wallet or disclosure.
+#[derive(Clone)]
+pub(crate) struct Participation {
+    pub snapshot: CaseSnapshot,
+    pub eligibility: Eligibility,
+    pub reveal_schedule: Option<RevealSchedule>,
+    pub challenge_bound: bool,
+    pub uncertain: bool,
+    pub next_widen: Option<u64>,
+    pub topics: Vec<String>,
+}
+#[derive(Clone)]
+pub(crate) struct Opportunity {
+    pub public: PublicCase,
+    pub personal: Option<Participation>,
+}
+
+// The queue reads only membership, never wallet balances or allowances.
+// The same authenticated head can serve the recent, scheduled and older rows.
+async fn queue_context(
+    p: &ModeratorProfile,
+    who: Option<&str>,
+) -> Result<(Context, Option<StakeInfo>)> {
+    let (block, rows) = verified_head(p, who, false).await?;
+    let moderator = rows
+        .first()
+        .map(|raw| decode_stake(as_str(raw)?).map_err(|e| e.0))
+        .transpose()?;
+    Ok((
+        Context {
+            pin: json!({"blockHash":block.hash,"requireCanonical":true}),
+            source: block,
+            tag: "latest".into(),
+        },
+        moderator,
+    ))
+}
+
+async fn queue_rows(
+    p: &ModeratorProfile,
+    ctx: &Context,
+    account: Option<(&str, &StakeInfo)>,
+    cases: &[(Uint256, CaseInfo)],
+) -> Result<Vec<(Uint256, Result<Opportunity>)>> {
+    let d = &p.deployment;
+    let target = &d.moderation.address;
+    let mut items = Vec::new();
+    let floor = if account.is_some() && cases.iter().any(|(_, c)| needs_floor(c)) {
+        read_floor(p, ctx).await
+    } else {
+        InitialCommitteeRule::Legacy
+    };
+    let bound = account.is_some()
+        && cases.iter().any(|(_, c)| c.phase == 4)
+        && view(p, ctx, target, "challengeIntentVersion()", "")
+            .await
+            .is_ok_and(|s| challenge_intent_supported(&s));
+    for group in cases.chunks(4) {
+        let mut calls = Vec::new();
+        for (id, _) in group {
+            let args = id.abi();
+            calls.push((
+                "eth_call",
+                call_params(target, "topicsOf(uint256)", &args, &ctx.pin),
+            ));
+            if let Some(f) = &d.persistent {
+                let a = swarm_core::versioning::registration_args(target, *id).map_err(|e| e.0)?;
+                calls.push((
+                    "eth_call",
+                    call_params(
+                        &f.authority.address,
+                        "registration(address,uint256)",
+                        &a,
+                        &ctx.pin,
+                    ),
+                ));
+            }
+            if let Some((who, _)) = account {
+                let v = format!("{args}{}", address_word(who)?);
+                for (sig, arg) in [
+                    ("voteOf(uint256,address)", &v),
+                    ("pairScheduleOf(uint256)", &args),
+                    ("refundOwed(uint256)", &args),
+                ] {
+                    calls.push(("eth_call", call_params(target, sig, arg, &ctx.pin)));
+                }
+            }
+        }
+        // Preserve slots even if a single RPC call failed. A malformed batch
+        // envelope cannot establish identity and is rejected as a unit.
+        let rows = match batch_items(p, &calls).await {
+            Ok(rows) => rows,
+            Err(code) => {
+                items.extend(group.iter().map(|(id, _)| (*id, Err(code))));
+                continue;
+            }
+        };
+        let width = calls.len() / group.len();
+        for ((id, case), raw) in group.iter().zip(rows.chunks_exact(width)) {
+            let parsed = (|| -> Result<Opportunity> {
+                let mut slots = raw.iter();
+                let mut take = || {
+                    as_str(
+                        slots
+                            .next()
+                            .ok_or("INVALID_RPC_RESPONSE")?
+                            .as_ref()
+                            .map_err(|e| *e)?,
+                    )
+                };
+                let topics = topic_values(case, take()?)?;
+                let target_moderation = if d.persistent.is_some() {
+                    swarm_core::versioning::verify_registration(d, case, take()?)
+                        .map_err(|e| e.0)?
+                } else {
+                    None
+                };
+                let public = PublicCase {
+                    id: *id,
+                    case: case.clone(),
+                    topics,
+                    source: ctx.source.clone(),
+                    target_moderation,
+                };
+                let personal = if let Some((_, m)) = account {
+                    let snapshot = snapshot(
+                        ctx,
+                        *id,
+                        case.clone(),
+                        m.clone(),
+                        floor,
+                        [take()?, take()?, take()?],
+                    )?;
+                    let uncertain =
+                        !snapshot.initial_committee_floor.known() || case.phase == 4 && !bound;
+                    Some(Participation {
+                        topics: public.topics.clone(),
+                        snapshot,
+                        eligibility: Eligibility::NotOpen,
+                        reveal_schedule: None,
+                        challenge_bound: bound,
+                        uncertain,
+                        next_widen: None,
+                    })
+                } else {
+                    None
+                };
+                Ok(Opportunity { public, personal })
+            })();
+            items.push((*id, parsed));
+        }
+    }
+    // Batch optional reads separately so a missing seed or display capability
+    // never hides another case, a recorded vote, or a deadline.
+    if let Some((who, m)) = account {
+        let mut calls = Vec::new();
+        let mut positions = Vec::new();
+        for (i, (id, row)) in items.iter().enumerate() {
+            let Some(e) = row.as_ref().ok().and_then(|r| r.personal.as_ref()) else {
+                continue;
+            };
+            if committee_at(&e.snapshot).is_none() {
+                continue;
+            }
+            let unused = Uint256::hex(&e.snapshot.vote.commitment) == Ok(Uint256::ZERO);
+            let args = if unused && m.staked && m.frozen_until <= ctx.source.timestamp {
+                call_params(
+                    target,
+                    "isEligible(uint256,address)",
+                    &format!("{}{}", id.abi(), address_word(who)?),
+                    &ctx.pin,
+                )
+            } else if !unused && !verified_legacy(p) && e.snapshot.vote.revealed == 0 {
+                call_params(target, "revealScheduleOf(uint256)", &id.abi(), &ctx.pin)
+            } else {
+                continue;
+            };
+            positions.push((i, unused));
+            calls.push(("eth_call", args));
+        }
+        if !calls.is_empty() {
+            let replies = batch_items(p, &calls).await.unwrap_or_default();
+            for (slot, (i, unused)) in positions.into_iter().enumerate() {
+                let Some(e) = items[i].1.as_mut().ok().and_then(|r| r.personal.as_mut()) else {
+                    continue;
+                };
+                let raw = replies
+                    .get(slot)
+                    .and_then(|r| r.as_ref().ok())
+                    .and_then(Value::as_str);
+                if unused {
+                    match raw.and_then(|v| decode_bool(v).ok()) {
+                        Some(true) => e.eligibility = Eligibility::Selected,
+                        Some(false) => e.eligibility = Eligibility::NotSelected,
+                        None => e.uncertain = true,
+                    }
+                } else {
+                    e.reveal_schedule =
+                        raw.and_then(|v| decode_reveal_schedule(v, &e.snapshot).ok().flatten());
+                }
+            }
+        }
+    }
+    // A verified widening time is only a scheduling hint. Re-read isEligible
+    // at the boundary, without inferring eligibility from the clock.
+    let later = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (id, row))| {
+            let e = row.as_ref().ok()?.personal.as_ref()?;
+            if e.eligibility != Eligibility::NotSelected || verified_legacy(p) {
+                return None;
+            }
+            let committee = committee_at(&e.snapshot)?;
+            let args = format!("{}{}", id.abi(), Uint256::from_u64(committee.into()).abi());
+            Some((
+                i,
+                committee,
+                (
+                    "eth_call",
+                    call_params(
+                        target,
+                        "eligibilityScheduleOf(uint256,uint8)",
+                        &args,
+                        &ctx.pin,
+                    ),
+                ),
+            ))
+        })
+        .collect::<Vec<_>>();
+    if !later.is_empty() {
+        let calls = later
+            .iter()
+            .map(|(_, _, call)| call.clone())
+            .collect::<Vec<_>>();
+        if let Ok(values) = batch_items(p, &calls).await {
+            for ((i, committee, _), raw) in later.into_iter().zip(values) {
+                if let Some(e) = items[i].1.as_mut().ok().and_then(|r| r.personal.as_mut()) {
+                    e.next_widen = raw
+                        .ok()
+                        .and_then(|v| {
+                            decode_eligibility_schedule(v.as_str()?, &e.snapshot, committee).ok()
+                        })
+                        .map(|s| s.next_widen_at)
+                        .filter(|t| *t != 0);
+                }
+            }
+        }
+    }
+    if stake_block(p, &format!("0x{:x}", ctx.source.number)).await? != ctx.source {
+        return Err("SOURCE_BLOCK_CHANGED");
+    }
+    Ok(items)
+}
+
+async fn collect_rows(
     profile: &ModeratorProfile,
-    cursor: Option<Uint256>,
-    limit: u8,
+    ctx: &Context,
+    account: Option<(&str, &StakeInfo)>,
+    ids: &[Uint256],
     include_closed: bool,
 ) -> Result<CasePage> {
-    if cursor == Some(Uint256::ZERO) || !(1..=10).contains(&limit) {
+    if ids.len() > 24 || ids.contains(&Uint256::ZERO) {
         return Err("INVALID_CASE_PAGE");
     }
-    let ctx = begin(profile, "latest").await?;
+    let mut candidates = Vec::new();
+    let mut failed = BTreeSet::new();
+    if !ids.is_empty() {
+        let calls = ids
+            .iter()
+            .map(|id| {
+                (
+                    "eth_call",
+                    call_params(
+                        &profile.deployment.moderation.address,
+                        "caseInfo(uint256)",
+                        &id.abi(),
+                        &ctx.pin,
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        for (&id, result) in ids.iter().zip(batch_items(profile, &calls).await?) {
+            match result.and_then(|v| decode_case(as_str(&v)?).map_err(|e| e.0)) {
+                Ok(c)
+                    if include_closed
+                        || (matches!(c.phase, 1 | 2 | 4)
+                            || account.is_some() && c.phase == 3 && c.outcome_seed_block == 0)
+                            && c.phase_deadline > ctx.source.timestamp =>
+                {
+                    candidates.push((id, c))
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    failed.insert(id);
+                }
+            }
+        }
+    }
+    let mut cases = Vec::new();
+    for (id, r) in queue_rows(profile, ctx, account, &candidates).await? {
+        match r {
+            Ok(r)
+                if include_closed
+                    || r.public.case.phase != 3
+                    || r.personal.as_ref().is_some_and(|e| {
+                        case_actions(&e.snapshot, e.eligibility).allowed(Action::Reveal)
+                    }) =>
+            {
+                cases.push(r)
+            }
+            Ok(_) => {}
+            Err(_) => {
+                failed.insert(id);
+            }
+        }
+    }
+    Ok(CasePage {
+        cases,
+        failed,
+        checked: ids.to_vec(),
+        next_cursor: None,
+    })
+}
+pub(crate) async fn work_page(
+    p: &ModeratorProfile,
+    who: &str,
+    ids: &[Uint256],
+) -> Result<CasePage> {
+    let (ctx, m) = queue_context(p, Some(who)).await?;
+    collect_rows(p, &ctx, m.as_ref().map(|v| (who, v)), ids, true).await
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Arrivals {
+    pub through: Uint256,
+    pub newest: Uint256,
+}
+
+const DISCOVERY_LIMIT: usize = 24;
+pub(crate) const WATCH_LIMIT: usize = DISCOVERY_LIMIT - 3;
+
+// Manual pages remain chronological. Automatic reads cover a continuous
+// gap, even if newer cases keep arriving during the older-case scan.
+pub(crate) fn discovery_batch(
+    newest: Uint256,
+    cursor: Option<Uint256>,
+    due: &[Uint256],
+    manual: bool,
+    arrivals: Arrivals,
+) -> Result<(Vec<Uint256>, Option<Uint256>, Arrivals)> {
+    let mut ids = Vec::with_capacity(DISCOVERY_LIMIT);
+    let mut through = newest;
+    if !manual {
+        through = arrivals.through.min(newest);
+        // Reserve three history reads. The first ten scheduled reads are
+        // protected under load. Each side can use the other's idle slots.
+        let mut watch = due
+            .iter()
+            .copied()
+            .filter(|id| *id <= newest && *id != Uint256::ZERO);
+        ids.extend(watch.by_ref().take(10));
+        while through < newest && ids.len() < WATCH_LIMIT - 1 {
+            through = swarm_core::search::increment(through).map_err(|e| e.0)?;
+            if !ids.contains(&through) {
+                ids.push(through);
+            }
+        }
+        if !ids.contains(&newest) && newest != Uint256::ZERO && newest > through {
+            ids.push(newest);
+            if swarm_core::search::increment(through).map_err(|e| e.0)? == newest {
+                through = newest;
+            }
+        }
+        for id in watch {
+            if ids.len() == WATCH_LIMIT {
+                break;
+            }
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    let mut id = cursor.unwrap_or(through).min(through);
+    while id != Uint256::ZERO && ids.len() < DISCOVERY_LIMIT {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+        id = decrement(id)?;
+    }
+    Ok((
+        ids,
+        (id != Uint256::ZERO).then_some(id),
+        Arrivals { through, newest },
+    ))
+}
+
+pub(crate) async fn list_cases(
+    profile: &ModeratorProfile,
+    voter: Option<&str>,
+    cursor: Option<Uint256>,
+    due: &[Uint256],
+    include_closed: bool,
+    manual: bool,
+    arrivals: Arrivals,
+) -> Result<(CasePage, Arrivals)> {
+    let (ctx, m) = queue_context(profile, voter).await?;
     let next = Uint256::hex(
         &view(
             profile,
@@ -640,49 +1260,12 @@ pub(crate) async fn list_cases(
     )
     .map_err(|e| e.0)?;
     let newest = decrement(next)?;
-    let mut id = cursor.unwrap_or(newest);
-    if id > newest {
-        return Err("INVALID_CASE_PAGE");
-    }
-    let mut cases = Vec::new();
-    let mut scanned = 0;
-    while id != Uint256::ZERO && scanned < 30 && cases.len() < limit as usize {
-        scanned += 1;
-        // Skip non-commit phases cheaply; deadline and capability decisions still
-        // use complete pinned evidence before a card is treated as open.
-        let candidate = if include_closed {
-            true
-        } else {
-            let c = decode_case(
-                &view(
-                    profile,
-                    &ctx,
-                    &profile.deployment.moderation.address,
-                    "caseInfo(uint256)",
-                    &id.abi(),
-                )
-                .await?,
-            )
-            .map_err(|e| e.0)?;
-            [1, 2, 4].contains(&c.phase)
-        };
-        if candidate {
-            let e = public_case_at(profile, &ctx, id).await?;
-            if include_closed || [1, 2, 4].contains(&e.case.phase) {
-                cases.push(e);
-            }
-        }
-        id = decrement(id)?;
-    }
-    // Stable partition: open cases first, newest first within each group.
-    cases.sort_by_key(|e| ![1, 2, 4].contains(&e.case.phase));
-    finish(profile, &ctx).await?;
-    Ok(CasePage {
-        cases,
-        next_cursor: if id != Uint256::ZERO { Some(id) } else { None },
-        scanned,
-    })
+    let (ids, next_cursor, progress) = discovery_batch(newest, cursor, due, manual, arrivals)?;
+    let mut page = collect_rows(profile, &ctx, voter.zip(m.as_ref()), &ids, include_closed).await?;
+    page.next_cursor = next_cursor;
+    Ok((page, progress))
 }
+
 async fn public_case_at(
     profile: &ModeratorProfile,
     ctx: &Context,
@@ -695,14 +1278,13 @@ async fn public_case_at(
     let case = decode_case(&view(profile, ctx, target, "caseInfo(uint256)", &id.abi()).await?)
         .map_err(|e| e.0)?;
     let target_moderation = crate::browser::versioning::case(profile, &ctx.pin, id, &case).await?;
-    let topics = decode_topics(&view(profile, ctx, target, "topicsOf(uint256)", &id.abi()).await?)
-        .map_err(|e| e.0)?;
-    if !(1..=5).contains(&case.topic_count) {
-        return Err("INVALID_CASE_TOPICS");
-    }
+    let topics = topic_values(
+        &case,
+        &view(profile, ctx, target, "topicsOf(uint256)", &id.abi()).await?,
+    )?;
     Ok(PublicCase {
         id,
-        topics: topics[..case.topic_count as usize].to_vec(),
+        topics,
         case,
         source: ctx.source.clone(),
         target_moderation,
@@ -751,10 +1333,27 @@ pub(crate) fn content_url(profile: &ModeratorProfile, hash: &str) -> Result<Stri
     )
     .map_err(|e| e.0)
 }
+#[cfg(feature = "isolated-moderator")]
+thread_local! {
+    pub(super) static ISOLATED_GUIDELINES: std::cell::OnceCell<Vec<u8>> = const { std::cell::OnceCell::new() };
+}
+pub(crate) async fn guidelines(profile: &ModeratorProfile) -> Result<String> {
+    let init = RequestInit::new();
+    init.set_method("GET");
+
+    #[cfg(not(feature = "isolated-moderator"))]
+    let bytes = fetch(&profile.guidelines_url, &init, MAX_REVIEW_BYTES).await?;
+    #[cfg(feature = "isolated-moderator")]
+    let bytes = ISOLATED_GUIDELINES
+        .with(|g| g.get().cloned())
+        .ok_or("RESOURCE_READ_FAILED")?;
+    verify_guideline_bytes(&bytes, &profile.deployment.guidelines.hash).map_err(|e| e.0)
+}
 pub(crate) async fn load_review<F, S>(
     profile: &ModeratorProfile,
     meta_hash: &str,
     topics: &[String],
+    guideline_result: Result<String>,
     is_current: F,
     on_status: S,
 ) -> Result<VerifiedReview>
@@ -762,13 +1361,6 @@ where
     F: Fn() -> bool + 'static,
     S: Fn(String) + 'static,
 {
-    let init = RequestInit::new();
-    init.set_method("GET");
-    let guideline_result = async {
-        let bytes = fetch(&profile.guidelines_url, &init, MAX_REVIEW_BYTES).await?;
-        verify_guideline_bytes(&bytes, &profile.deployment.guidelines.hash).map_err(|e| e.0)
-    }
-    .await;
     let metadata_result = async {
         let bytes = crate::browser::transport::read_swarm_resource(
             profile, meta_hash, is_current, on_status,

@@ -46,6 +46,47 @@ pub fn random_bytes(length: u32) -> BrowserResult<Vec<u8>> {
     call(&crypto()?, "getRandomValues", &[bytes.clone().into()])?;
     Ok(bytes.to_vec())
 }
+#[cfg(feature = "isolated-moderator")]
+thread_local! {
+    static SEALED: std::cell::OnceCell<(RefCell<Option<String>>, Function)> = const { std::cell::OnceCell::new() };
+}
+#[cfg(feature = "isolated-moderator")]
+pub(super) fn install_isolated(raw: Option<String>, save: Function) -> BrowserResult<()> {
+    SEALED
+        .with(|s| s.set((RefCell::new(raw), save)))
+        .map_err(|_| "ALREADY_STARTED")
+}
+#[cfg(feature = "isolated-moderator")]
+fn read() -> BrowserResult<Option<String>> {
+    SEALED.with(|s| {
+        s.get()
+            .map(|(value, _)| value.borrow().clone())
+            .ok_or("VAULT_UNAVAILABLE")
+    })
+}
+#[cfg(feature = "isolated-moderator")]
+async fn write(text: &str) -> BrowserResult<()> {
+    let expected = read()?;
+    let save = SEALED
+        .with(|s| s.get().map(|(_, f)| f.clone()))
+        .ok_or("VAULT_UNAVAILABLE")?;
+    let pending = save
+        .call2(
+            &JsValue::UNDEFINED,
+            &expected.map(JsValue::from).unwrap_or(JsValue::NULL),
+            &text.into(),
+        )
+        .map_err(err)?;
+    let saved = JsFuture::from(pending.dyn_into::<Promise>().map_err(err)?)
+        .await
+        .map_err(|_| "STORAGE_FAILED")?;
+    if saved.as_string().as_deref() != Some(text) {
+        return Err("VAULT_CHANGED");
+    }
+    SEALED.with(|s| *s.get().unwrap().0.borrow_mut() = Some(text.to_owned()));
+    Ok(())
+}
+#[cfg(not(feature = "isolated-moderator"))]
 fn read() -> BrowserResult<Option<String>> {
     web_sys::window()
         .ok_or("VAULT_UNAVAILABLE")?
@@ -55,7 +96,8 @@ fn read() -> BrowserResult<Option<String>> {
         .get_item(STORAGE_KEY)
         .map_err(|_| "STORAGE_FAILED")
 }
-fn write(text: &str) -> BrowserResult<()> {
+#[cfg(not(feature = "isolated-moderator"))]
+async fn write(text: &str) -> BrowserResult<()> {
     web_sys::window()
         .ok_or("VAULT_UNAVAILABLE")?
         .local_storage()
@@ -304,7 +346,8 @@ impl VoteVault {
         if read()? != self.0.borrow().stored {
             return Err("VAULT_CHANGED");
         }
-        write(&text)?;
+        write(&text).await?;
+        op.current()?;
         let mut s = self.0.borrow_mut();
         s.payload = Some(payload);
         s.fingerprints = fingerprints;
@@ -350,7 +393,8 @@ impl VoteVault {
             return Err("VAULT_CHANGED");
         }
         if stored.is_none() {
-            write(&text)?;
+            write(&text).await?;
+            op.current()?;
         }
         let count = payload.votes.len();
         let mut s = self.0.borrow_mut();
@@ -474,7 +518,8 @@ impl VoteVault {
             if read()?.is_some() {
                 return Err("VAULT_CHANGED");
             }
-            write(&encrypted)?;
+            write(&encrypted).await?;
+            op.current()?;
             let count = p.votes.len();
             let mut s = self.0.borrow_mut();
             s.key = Some(key);

@@ -5,6 +5,7 @@ pub struct WalletState {
     pub account: Option<String>,
     pub chain: Option<u64>,
     pub connected: bool,
+    pub reconnect: bool,
     pub epoch: u64,
 }
 
@@ -29,6 +30,7 @@ impl WalletState {
     }
 
     pub fn invalidate(&mut self) {
+        self.reconnect |= self.connected;
         self.connected = false;
         self.epoch = self.epoch.wrapping_add(1);
     }

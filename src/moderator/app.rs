@@ -21,6 +21,27 @@ struct App {
     controls: controls::State,
 }
 
+impl App {
+    // Wallet events invalidate access. Only the verified connect paths below
+    // may attach another account's journal and review positions.
+    fn clear_participation(&mut self) {
+        self.vault.lock();
+        self.controls.disconnect_reviews();
+        self.controls.journey_cancelled();
+        controls::clear_wallet_view();
+    }
+
+    fn wallet_status(&self) -> String {
+        if self.wallet.connected {
+            return format!("Connected · Chiado (10200) · {}", self.wallet.account.as_deref().unwrap_or("Account unavailable"));
+        }
+        if let Some(chain) = self.wallet.chain.filter(|n| *n != 10200) {
+            return format!("Disconnected · Wallet network {chain}. Select Chiado (10200) and reconnect.");
+        }
+        "Disconnected · Chiado testnet (10200) required for participation.".into()
+    }
+}
+
 fn document() -> web_sys::Document {
     web_sys::window().unwrap().document().unwrap()
 }
@@ -37,56 +58,119 @@ fn notice(value: &str) {
 
 pub fn start() -> std::result::Result<(), JsValue> {
     crate::browser::application_origin().map_err(JsValue::from_str)?;
+    mount().map(|_| ())
+}
+
+#[cfg(feature = "isolated-moderator")]
+#[wasm_bindgen]
+pub fn start_isolated(
+    event: web_sys::MessageEvent,
+    envelope: Option<String>,
+    guidelines: Vec<u8>,
+    save: js_sys::Function,
+    subscribe: js_sys::Function,
+) -> std::result::Result<JsValue, JsValue> {
+    crate::browser::isolated::verify(&event, "weeb3:moderator:read-v1", &guidelines)?;
+    if let Some(raw) = &envelope {
+        swarm_core::recovery::Envelope::parse(raw).map_err(|e| JsValue::from_str(e.0))?;
+    }
+    super::vault::install_isolated(envelope, save)?;
+    super::evidence::ISOLATED_GUIDELINES
+        .with(|g| g.set(guidelines))
+        .map_err(|_| JsValue::from_str("ALREADY_STARTED"))?;
+    let app = mount()?;
+    let updates = app.clone();
+    let refresh = Closure::<dyn Fn()>::new(move || {
+        controls::journal_changed(&updates);
+    });
+    subscribe.call1(&JsValue::UNDEFINED, &refresh.into_js_value())?;
+    // The authenticated frame owns this callback. No provider enters the app.
+    let change = Closure::<dyn FnMut(JsValue, JsValue) -> bool>::new(
+        move |address: JsValue, chain: JsValue| {
+            let verified = address.as_string().and_then(|value| {
+                let voter = account(&js_sys::Array::of1(&value.into())).ok()?;
+                let chain = quantity(&chain.as_string()?).ok()?;
+                let a = app.borrow();
+                (chain == 10200 && a.profile.as_ref()?.deployment.chain_id == chain && !a.busy)
+                    .then_some((voter, chain))
+            });
+            {
+                let mut a = app.borrow_mut();
+                a.wallet.invalidate();
+                a.wallet.account = None;
+                a.wallet.chain = None;
+                a.clear_participation();
+                if let Some((voter, chain)) = &verified {
+                    a.wallet.account = Some(voter.clone());
+                    a.wallet.chain = Some(*chain);
+                    a.wallet.connected = true;
+                    a.controls.attach_reviews(voter, *chain);
+                }
+            }
+
+            update_wallet(&app.borrow());
+            if verified.is_some() {
+                controls::connected(&app);
+            } else {
+                controls::resume_public_browse(&app);
+            }
+            verified.is_some()
+        },
+    );
+    Ok(change.into_js_value())
+}
+
+fn mount() -> std::result::Result<Rc<RefCell<App>>, JsValue> {
     element("app").set_inner_html(include_str!("view.html"));
     let app = Rc::new(RefCell::new(App::default()));
-    let discovery_app = app.clone();
-    let _ = crate::browser::wallet::discover(Rc::new(move || {
-        controls::render(&discovery_app.borrow())
-    }));
+    #[cfg(not(feature = "isolated-moderator"))]
+    {
+        let discovery_app = app.clone();
+        let _ = crate::browser::wallet::discover(Rc::new(move || {
+            controls::render(&discovery_app.borrow())
+        }));
+    }
     controls::mount(app.clone());
     bind_official_version(app.clone());
     controls::install_journey(app.clone());
-    bind_wallet_picker(app.clone());
-    bind_connect(app.clone());
+    #[cfg(not(feature = "isolated-moderator"))]
+    {
+        bind_wallet_picker(app.clone());
+        bind_connect(app.clone());
+    }
     {
         let profile = crate::browser::official::current().map_err(JsValue::from_str)?;
         crate::browser::versions::populate(&profile.deployment);
         app.borrow_mut().profile = Some(profile);
 
         text("notice-source", "");
-        controls::render(&app.borrow());
+        update_wallet(&app.borrow());
         controls::start_home(&app);
         controls::restore_route(&app);
     }
 
     // Discovery never requests accounts. Subscribe to a chosen provider only
     // when the person explicitly connects it.
-    Ok(())
+    Ok(app)
 }
 
 fn update_wallet(app: &App) {
-    let status = if app.wallet.connected {
-        "Connected"
-    } else {
-        "Not connected"
-    };
-    text(
-        "wallet",
-        &format!(
-            "{status}\nAccount: {}\nWallet chain: {}",
-            app.wallet.account.as_deref().unwrap_or("not selected"),
-            app.wallet
-                .chain
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "not checked".into())
-        ),
-    );
+    let mut status = app.wallet_status();
+    if let Some(p) = &app.profile {
+        status.push_str(&format!("\nCase contract: {}", p.deployment.moderation.address));
+    }
+    text("wallet", &status);
+    let connect = if app.wallet.reconnect { "Reconnect wallet" } else { "Connect wallet" };
+    text("home-connect", connect);
+    text("source-heading", if app.wallet.connected { "Wallet connection" } else { connect });
     text(
         "connect",
-        if app.wallet.connected {
+        if cfg!(feature = "isolated-moderator") && app.wallet.connected {
+            "Disconnect from Moderator"
+        } else if app.wallet.connected {
             "Refresh wallet connection"
         } else {
-            "Connect wallet"
+            connect
         },
     );
     controls::render(app);
@@ -124,12 +208,10 @@ fn bind_official_version(app: Rc<RefCell<App>>) {
         {
             let mut state = app.borrow_mut();
             state.wallet.invalidate();
-            state.vault.lock();
-            state.controls.clear_context();
-            state.controls.journey_cancelled();
+            state.clear_participation();
             state.profile = Some(selected.clone());
         }
-        controls::clear_dom();
+
         crate::browser::versions::populate(&selected.deployment);
         controls::source_changed(&app);
         // A case number is scoped to its contract, not portable across versions.
@@ -138,6 +220,7 @@ fn bind_official_version(app: Rc<RefCell<App>>) {
             .set_value("");
 
         update_wallet(&app.borrow());
+        controls::resume_public_browse(&app);
         notice("Official case version selected. Reconnect to continue this deployment's work. Your saved votes are retained.");
     });
     element("profile-version")
@@ -173,12 +256,9 @@ fn choose_wallet(app: &Rc<RefCell<App>>) -> Result<bool> {
         let mut s = app.borrow_mut();
         s.wallet.invalidate();
         s.wallet.account = None;
-        s.wallet.chain = None;
-        s.vault.lock();
-        s.controls.clear_context();
-        s.controls.journey_cancelled();
+        s.clear_participation();
     }
-    controls::clear_dom();
+    controls::resume_public_browse(app);
 
     cleanup_wallet_events(app)?;
     crate::browser::wallet::select(id)?;
@@ -239,7 +319,12 @@ fn bind_connect(app: Rc<RefCell<App>>) {
         busy(&app, true);
         // A provider can be injected after the module starts.
         if let Err(code) = bind_wallet_events(&app) {
-            app.borrow_mut().wallet.invalidate();
+            {
+                let mut a = app.borrow_mut();
+                a.wallet.invalidate();
+                a.clear_participation();
+            }
+            controls::resume_public_browse(&app);
             update_wallet(&app.borrow());
 
             if !show_wallet_guidance(code) {
@@ -262,7 +347,11 @@ fn bind_connect(app: Rc<RefCell<App>>) {
                         .as_string()
                         .ok_or("INVALID_WALLET_CHAIN")?,
                 )?;
+                if epoch != app.borrow().wallet.epoch {
+                    return Err("WALLET_CONTEXT_CHANGED: reconnect the selected account.");
+                }
                 if chain != profile.deployment.chain_id {
+                    app.borrow_mut().wallet.chain = Some(chain);
                     return Err("WALLET_CHAIN_MISMATCH: select the configured network in wallet.");
                 }
                 let current = account(&wallet_request("eth_accounts").await?)?;
@@ -270,17 +359,13 @@ fn bind_connect(app: Rc<RefCell<App>>) {
                     return Err("WALLET_CONTEXT_CHANGED: reconnect the selected account.");
                 }
                 let mut s = app.borrow_mut();
-                if s.wallet.account.as_deref() != Some(current.as_str())
+                if !s.wallet.connected || s.wallet.account.as_deref() != Some(current.as_str())
                     || s.wallet.chain != Some(chain)
                 {
                     s.wallet.invalidate();
-                    s.vault.lock();
-                    s.controls.clear_context();
-                    if !s.busy {
-                        s.controls.journey_cancelled();
-                    }
-                    controls::clear_dom();
+                    s.clear_participation();
                 }
+                s.controls.attach_reviews(&current, chain);
                 s.wallet.account = Some(current);
                 s.wallet.chain = Some(chain);
                 s.wallet.connected = true;
@@ -297,13 +382,9 @@ fn bind_connect(app: Rc<RefCell<App>>) {
                     {
                         let mut s = app.borrow_mut();
                         s.wallet.invalidate();
-                        s.vault.lock();
-                        s.controls.clear_context();
-                        if !s.busy {
-                            s.controls.journey_cancelled();
-                        }
-                    }
-                    controls::clear_dom();
+                    s.clear_participation();
+                }
+                controls::resume_public_browse(&app);
                     update_wallet(&app.borrow());
                     if !show_wallet_guidance(code) {
                         notice(code);
@@ -363,25 +444,22 @@ fn bind_wallet_events(app: &Rc<RefCell<App>>) -> Result<()> {
                 "chainChanged" => s
                     .wallet
                     .chain_changed(value.as_string().and_then(|v| quantity(&v).ok())),
-                _ => {
-                    s.wallet.invalidate();
-                    true
+                    _ => {
+                        s.wallet.account = None;
+                        s.wallet.chain = None;
+                        s.wallet.invalidate();
+                        true
                 }
             }
         };
         if changed {
             {
                 let mut s = app.borrow_mut();
-                s.vault.lock();
-                s.controls.clear_context();
-                if !s.busy {
-                    s.controls.journey_cancelled();
-                }
+                s.clear_participation();
             }
-            controls::clear_dom();
             update_wallet(&app.borrow());
-
-            notice("Wallet context changed. Reconnect the intended account before checking again.");
+            controls::resume_public_browse(&app);
+            notice("Wallet context changed. Reconnect to check personal work.");
         }
     });
     app.borrow_mut().wallet_subscriptions = subscriptions;

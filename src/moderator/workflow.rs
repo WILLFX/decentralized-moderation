@@ -300,12 +300,14 @@ impl Session {
         .map_err(|e| e.0)?;
         wallet::check(self.profile.deployment.chain_id, &self.voter).await?;
         self.stored(v, true)?;
-        let request = self.reserve(
-            &self.profile.deployment.moderation.address,
-            &data,
-            "commit",
-            Some(id),
-        )?;
+        let request = self
+            .reserve(
+                &self.profile.deployment.moderation.address,
+                &data,
+                "commit",
+                Some(id),
+            )
+            .await?;
         waiting_for_wallet();
         self.broadcast_reserved(
             &self.profile.deployment.moderation.address,
@@ -313,6 +315,8 @@ impl Session {
             "commit",
             Some(id),
             request,
+            #[cfg(feature = "isolated-moderator")]
+            0.0,
         )
         .await
     }
@@ -349,26 +353,52 @@ impl Session {
         self.stored(&v, false)?;
         // Complete durable IO BEFORE the final guard. Even synchronous storage
         // can stall long enough to consume the disclosure budget.
-        let request = self.reserve(
-            &self.profile.deployment.moderation.address,
-            &data,
-            "reveal",
-            Some(id),
-        )?;
-        if let Err(error) = self
+        let request = self
+            .reserve(
+                &self.profile.deployment.moderation.address,
+                &data,
+                "reveal",
+                Some(id),
+            )
+            .await?;
+        #[cfg(feature = "isolated-moderator")]
+        let started = Date::now();
+        let checked = self
             .reveal_ready(&v)
             .await
-            .and_then(|_| self.stored(&v, false))
-        {
-            crate::moderator::requests::not_sent(&self.profile, &self.voter, request)?;
-            return Err(error);
-        }
+            .and_then(|latest| self.stored(&v, false).map(|_| latest));
+        let _latest = match checked {
+            Ok(latest) => latest,
+            Err(error) => {
+                crate::moderator::requests::not_sent(&self.profile, &self.voter, request).await?;
+                return Err(error);
+            }
+        };
+        // Bound delivery to the remaining evidence and inclusion budgets. A
+        // delayed MessagePort task must never start a late wallet prompt.
+        #[cfg(feature = "isolated-moderator")]
+        let until = {
+            let t = &self.profile.timing;
+            let head = _latest.snapshot.source.timestamp;
+            let deadline = _latest.snapshot.case.phase_deadline;
+            let latest_second = deadline
+                .saturating_sub(t.inclusion_budget_seconds)
+                .min(
+                    head.saturating_add(t.max_head_lag_seconds)
+                        .saturating_add(1),
+                )
+                .saturating_sub(t.clock_error_seconds);
+            (latest_second as f64 * 1000.0)
+                .min(started + t.max_evidence_age_seconds as f64 * 1000.0)
+        };
         self.broadcast_reserved(
             &self.profile.deployment.moderation.address,
             &data,
             "reveal",
             Some(id),
             request,
+            #[cfg(feature = "isolated-moderator")]
+            until,
         )
         .await
     }
@@ -417,12 +447,14 @@ impl Session {
         wallet::check(self.profile.deployment.chain_id, &self.voter).await?;
         self.current()?;
         if action == Action::Claim {
-            let request = self.reserve(
-                &self.profile.deployment.moderation.address,
-                &data,
-                action.signature(),
-                Some(id),
-            )?;
+            let request = self
+                .reserve(
+                    &self.profile.deployment.moderation.address,
+                    &data,
+                    action.signature(),
+                    Some(id),
+                )
+                .await?;
             waiting_for_wallet();
             return self
                 .broadcast_reserved(
@@ -431,6 +463,8 @@ impl Session {
                     action.signature(),
                     Some(id),
                     request,
+                    #[cfg(feature = "isolated-moderator")]
+                    0.0,
                 )
                 .await;
         }
@@ -478,7 +512,13 @@ impl Session {
         self.current()?;
         self.broadcast(&to, &data, action, None).await
     }
-    fn reserve(&self, to: &str, data: &str, action: &str, id: Option<Uint256>) -> Result<usize> {
+    async fn reserve(
+        &self,
+        to: &str,
+        data: &str,
+        action: &str,
+        id: Option<Uint256>,
+    ) -> Result<usize> {
         self.current()?;
         crate::moderator::requests::begin(
             &self.profile,
@@ -489,6 +529,7 @@ impl Session {
             id.map(|v| v.to_decimal()),
             self.request_boundary.ok_or("REQUEST_BOUNDARY_REQUIRED")?,
         )
+        .await
     }
     async fn broadcast(
         &self,
@@ -497,19 +538,29 @@ impl Session {
         action: &str,
         id: Option<Uint256>,
     ) -> Result<Broadcast> {
-        let request = self.reserve(to, data, action, id)?;
-        self.broadcast_reserved(to, data, action, id, request).await
+        let request = self.reserve(to, data, action, id).await?;
+        self.broadcast_reserved(
+            to,
+            data,
+            action,
+            id,
+            request,
+            #[cfg(feature = "isolated-moderator")]
+            0.0,
+        )
+        .await
     }
     async fn broadcast_reserved(
         &self,
         to: &str,
         data: &str,
-        action: &str,
-        id: Option<Uint256>,
+        _action: &str,
+        _id: Option<Uint256>,
         request: usize,
+        #[cfg(feature = "isolated-moderator")] until: f64,
     ) -> Result<Broadcast> {
         if let Err(error) = self.current() {
-            crate::moderator::requests::not_sent(&self.profile, &self.voter, request)?;
+            crate::moderator::requests::not_sent(&self.profile, &self.voter, request).await?;
             return Err(error);
         }
         // Success path: no journal IO, RPC read or timer before wallet disclosure.
@@ -520,37 +571,61 @@ impl Session {
             to,
             data,
             boundary.1,
+            #[cfg(feature = "isolated-moderator")]
+            until,
         )
         .await
         {
             Ok(hash) => hash,
+            #[cfg(feature = "isolated-moderator")]
+            Err("WALLET_NOT_DISPATCHED") => {
+                crate::moderator::requests::not_sent(&self.profile, &self.voter, request).await?;
+                return Err("WALLET_NOT_DISPATCHED");
+            }
             Err("WALLET_REJECTED") => {
-                crate::moderator::requests::rejected(&self.profile, &self.voter, request)?;
+                crate::moderator::requests::rejected(&self.profile, &self.voter, request).await?;
                 return Err("WALLET_REJECTED");
             }
             Err(_) => return Err("REQUEST_UNRESOLVED"),
         };
         let journal_saved =
-            crate::moderator::requests::sent(&self.profile, &self.voter, request, &hash);
+            crate::moderator::requests::sent(&self.profile, &self.voter, request, &hash).await;
         // A wallet prompt can outlive a context change. Always preserve a valid
         // returned broadcast hash; a reset cannot cancel an already sent tx.
-        let item = json!({"hash":hash,"action":action,"caseId":id.map(|v|v.to_decimal()),
+        #[cfg(not(feature = "isolated-moderator"))]
+        let item = json!({"hash":hash,"action":_action,"caseId":_id.map(|v|v.to_decimal()),
             "chainId":self.profile.deployment.chain_id.to_string(),"contract":self.profile.deployment.moderation.address,
             "voter":self.voter,"at":Date::now()});
+        #[cfg(not(feature = "isolated-moderator"))]
         let saved = save_public_transaction(item);
-        // Both hash records are durable before any optional RPC observation.
+        #[cfg(feature = "isolated-moderator")]
+        let saved = journal_saved;
+        // Isolated history is derived from the journal. The standalone build
+        // also retains its legacy history before optional RPC observation.
         // This runs after wallet disclosure, never between the reveal guard and send.
-        // Commit follow-up verifies the observed nonce with its exact saved
-        // request. Do not delay displaying a returned hash on this optional read.
-        let observed =
-            if journal_saved.is_ok() && !matches!(action, "commit" | "claim(uint256,address)") {
-                crate::moderator::requests::observe(&self.profile, &hash).await
-            } else {
-                Ok(())
-            };
+        // Capture the actual nonce while the original is still visible.
+        let observed = if journal_saved.is_ok() && (self.active)() {
+            crate::moderator::requests::observe(
+                &self.profile,
+                &hash,
+                &self.voter,
+                self.active.as_ref(),
+            )
+            .await
+        } else {
+            Ok(())
+        };
         let warning = if !(self.active)() {
             Some("CONTEXT_CHANGED_AFTER_SEND")
-        } else if journal_saved.is_err() || saved.is_err() || observed.is_err() {
+        } else if journal_saved.is_err()
+            || saved.is_err()
+            || matches!(
+                observed,
+                Err("REQUEST_STORAGE_FAILED"
+                    | "REQUEST_HISTORY_CONFLICT"
+                    | "REQUEST_HISTORY_INVALID")
+            )
+        {
             Some("TRANSACTION_HISTORY_NOT_SAVED")
         } else {
             None
@@ -558,6 +633,7 @@ impl Session {
         Ok(Broadcast { hash, warning })
     }
 }
+#[cfg(not(feature = "isolated-moderator"))]
 fn save_public_transaction(item: Value) -> Result<()> {
     let storage = web_sys::window()
         .ok_or("STORAGE_FAILED")?
@@ -581,6 +657,17 @@ fn save_public_transaction(item: Value) -> Result<()> {
         )
         .map_err(|_| "STORAGE_FAILED")
 }
+#[cfg(feature = "isolated-moderator")]
+fn history_rows(profile: &ModeratorProfile, voter: &str) -> Result<Vec<Value>> {
+    Ok(crate::moderator::requests::load(profile, voter)?
+        .into_iter()
+        .filter_map(|r| {
+            let hash = r.resolved_hash.or(r.hash)?;
+            Some(json!({"hash":hash,"action":r.action,"caseId":r.case_id}))
+        })
+        .collect())
+}
+#[cfg(not(feature = "isolated-moderator"))]
 fn history_rows(profile: &ModeratorProfile, voter: &str) -> Result<Vec<Value>> {
     let storage = web_sys::window()
         .ok_or("STORAGE_FAILED")?
@@ -637,6 +724,9 @@ pub(crate) fn public_history(profile: &ModeratorProfile, voter: &str) -> Result<
         .collect())
 }
 pub(crate) fn public_case_ids(profile: &ModeratorProfile, voter: &str) -> Result<Vec<Uint256>> {
+    #[cfg(feature = "isolated-moderator")]
+    let mut ids: Vec<Uint256> = Vec::new();
+    #[cfg(not(feature = "isolated-moderator"))]
     let mut ids: Vec<Uint256> = history_rows(profile, voter)?
         .iter()
         .filter_map(|r| {
@@ -659,6 +749,81 @@ pub(crate) fn public_case_ids(profile: &ModeratorProfile, voter: &str) -> Result
 }
 
 pub(crate) async fn receipt(profile: &ModeratorProfile, hash: &str) -> Result<ReceiptResult> {
+    check_receipt(profile, hash, None).await
+}
+pub(crate) async fn check_receipt(
+    profile: &ModeratorProfile,
+    hash: &str,
+    target: Option<(&crate::moderator::requests::Request, &dyn Fn() -> bool)>,
+) -> Result<ReceiptResult> {
+    let observed;
+    let target = if let Some((row, current)) = target {
+        if !current() {
+            return Err("CONTEXT_CHANGED");
+        }
+        // Capture the original nonce promptly, even when following a replacement.
+        // A lookup failure cannot override the saved intent or prevent a receipt check.
+        if let Some(original) = row.hash.as_deref().filter(|_| row.needs_nonce()) {
+            let _ =
+                crate::moderator::requests::observe(profile, original, &row.voter, current).await;
+            if !current() {
+                return Err("CONTEXT_CHANGED");
+            }
+            observed = crate::moderator::requests::load(profile, &row.voter)?
+                .into_iter()
+                .find(|saved| !saved.settled && saved.same_submission(row))
+                .ok_or("REQUEST_HISTORY_CONFLICT")?;
+            Some((&observed, current))
+        } else {
+            Some((row, current))
+        }
+    } else {
+        None
+    };
+    // A supplied hash is a hint. A canonical receipt for the original
+    // takes precedence, but missing original history cannot block recovery.
+    let original = target
+        .and_then(|(r, _)| r.hash.as_deref())
+        .filter(|h| !h.eq_ignore_ascii_case(hash));
+    let found = if let Some(saved) = original {
+        let result = canonical_receipt(profile, saved).await;
+        if target.is_some_and(|(_, current)| !current()) {
+            return Err("CONTEXT_CHANGED");
+        }
+        match result {
+            Ok(Some(receipt)) => Some((saved, receipt)),
+            Ok(None) => canonical_receipt(profile, hash).await?.map(|r| (hash, r)),
+            Err(error) => Some((hash, canonical_receipt(profile, hash).await?.ok_or(error)?)),
+        }
+    } else {
+        canonical_receipt(profile, hash).await?.map(|r| (hash, r))
+    };
+    let Some((hash, (raw, number, status))) = found else {
+        return Ok(ReceiptResult {
+            hash: hash.into(),
+            status: ReceiptStatus::Unavailable,
+            block: None,
+            journal_message: None,
+        });
+    };
+    let journal_message = if let Some((row, current)) = target {
+        crate::moderator::requests::reconcile(profile, row, hash, &raw, current).await?
+    } else {
+        // Inspecting an arbitrary hash must never change any account's journal.
+        None
+    };
+    Ok(ReceiptResult {
+        hash: hash.into(),
+        status,
+        block: Some(number),
+        journal_message,
+    })
+}
+
+async fn canonical_receipt(
+    profile: &ModeratorProfile,
+    hash: &str,
+) -> Result<Option<(Value, u64, ReceiptStatus)>> {
     if hash.len() != 66
         || !hash.starts_with("0x")
         || !hash[2..].bytes().all(|b| b.is_ascii_hexdigit())
@@ -671,17 +836,14 @@ pub(crate) async fn receipt(profile: &ModeratorProfile, hash: &str) -> Result<Re
     {
         return Err("SOURCE_CHAIN_CHANGED");
     }
-    crate::moderator::requests::observe(profile, hash).await?;
+
     let raw = rpc(profile, "eth_getTransactionReceipt", json!([hash])).await?;
     if raw.is_null() {
         check_receipt_chain(
             profile.deployment.chain_id,
             &rpc(profile, "eth_chainId", json!([])).await?,
         )?;
-        return Ok(ReceiptResult {
-            status: ReceiptStatus::Unavailable,
-            journal_message: None,
-        });
+        return Ok(None);
     }
     let (number, _) = receipt_anchor(&raw, hash)?;
     let canonical = rpc(
@@ -693,56 +855,7 @@ pub(crate) async fn receipt(profile: &ModeratorProfile, hash: &str) -> Result<Re
     let chain = rpc(profile, "eth_chainId", json!([])).await?;
     let status =
         canonical_receipt_status(&raw, hash, &canonical, profile.deployment.chain_id, &chain)?;
-    let journal_message = crate::moderator::requests::reconcile(profile, hash, &raw).await?;
-    Ok(ReceiptResult {
-        status,
-        journal_message,
-    })
-}
-
-/// Read-only chain checks for one exact durable vote request. Journal resolution
-/// retains the existing canonical/finality rules and the caller's context guard.
-pub(crate) async fn submission_receipt(
-    profile: &ModeratorProfile,
-    request: &crate::moderator::requests::Request,
-    current: &dyn Fn() -> bool,
-) -> Result<&'static str> {
-    let claim = request.action == "claim(uint256,address)";
-    if !current() {
-        return Err("CONTEXT_CHANGED");
-    }
-    let hash = request
-        .hash
-        .as_deref()
-        .ok_or("REQUEST_ORIGINAL_UNAVAILABLE")?;
-    check_receipt_chain(
-        profile.deployment.chain_id,
-        &rpc(profile, "eth_chainId", json!([])).await?,
-    )?;
-    let raw = rpc(profile, "eth_getTransactionReceipt", json!([hash])).await?;
-    if raw.is_null() {
-        check_receipt_chain(
-            profile.deployment.chain_id,
-            &rpc(profile, "eth_chainId", json!([])).await?,
-        )?;
-        if !current() {
-            return Err("CONTEXT_CHANGED");
-        }
-        return Ok(if claim {
-            "Settlement sent. No receipt is available yet. Another send stays blocked while this request is unresolved."
-        } else {
-            "Vote sent. No receipt is available yet. Another submission stays blocked while this request is unresolved."
-        });
-    }
-    match crate::moderator::requests::reconcile_submission(profile, request, &raw, current).await {
-        Ok(_) if claim && raw["status"] == "0x1" => Ok("Settlement transaction confirmed and final. The case's vote state shows whether its obligation is settled; no amount is inferred from the receipt status alone."),
-        Ok(_) if claim => Ok("Settlement transaction reverted and is final. It did not settle the vote. Refresh case evidence before another attempt."),
-        Ok(_) if raw["status"] == "0x1" => Ok("This vote submission transaction is confirmed and final. The case shows whether your vote is recorded and when to reveal."),
-        Ok(_) => Ok("Vote transaction reverted and is final. No vote was recorded by this transaction. Refresh case evidence before trying again."),
-        Err("REQUEST_WAIT_FINALITY") if claim => Ok("Settlement transaction mined, but not final. Waiting for finality; another send stays blocked."),
-        Err("REQUEST_WAIT_FINALITY") => Ok("Vote transaction mined, but not final. Waiting for finality; another submission stays blocked."),
-        Err(e) => Err(e),
-    }
+    Ok(Some((raw, number, status)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -753,7 +866,9 @@ pub(crate) enum ReceiptStatus {
 }
 
 pub(crate) struct ReceiptResult {
+    pub hash: String,
     pub status: ReceiptStatus,
+    pub block: Option<u64>,
     pub journal_message: Option<&'static str>,
 }
 

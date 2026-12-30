@@ -5,8 +5,8 @@ import {gzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
 import {createCollectionTar} from './collections.mjs';
 import {root,renderStyles,verifySearchVocabulary} from './package-websites.mjs';
-const [input,destination,role='publisher',mode='development']=process.argv.slice(2);
-if(!['publisher','search'].includes(role))throw Error('Invalid isolated role');
+const [input,destination,role='moderator',mode='development']=process.argv.slice(2);
+if(!['publisher','moderator','search'].includes(role))throw Error('Invalid isolated role');
 const publisher=role==='publisher', search=role==='search';
 if(!['development','release'].includes(mode))throw Error('Invalid viewer configuration');
 // Distribution repository: https://github.com/weeb-3-model-A/weeb-3
@@ -14,7 +14,7 @@ const origin=mode==='release'?'https://weeb-3-model-a.github.io':'https://localh
 if(!input||!destination)throw Error('Expected binding and output directories');
 const digest=(data,format='hex')=>createHash('sha256').update(data).digest(format);
 const bindings=await readFile(resolve(input,`swarm_${role}.js`),'utf8');
-const entry='start_isolated_'+role;
+const entry=role==='moderator'?'start_isolated':'start_isolated_'+role;
 const binary=await readFile(resolve(input,`swarm_${role}_bg.wasm`));
 if(!bindings.includes('export function '+entry+'(')||!bindings.includes('export function modelAOrigin(')||
    !binary.includes(origin)) throw Error('Wrong isolated role or build origin');
@@ -30,12 +30,13 @@ if(publisher){
 }
 const bridge=await readFile(join(root,'src/browser/isolated.js'),'utf8');
 const script=[bindings,bridge,storage,await source('isolated.js')].join('\n').replace(/\r\n?/g,'\n');
-const css=renderStyles(await source('style.css'),await readFile(join(root,'src/browser/common.css'),'utf8'));
+const css=renderStyles(await source('style.css'),await readFile(join(root,'src/browser/common.css'),'utf8'))+
+    (role==='moderator'?'\n#content-link,#wallet-picker,label[for="wallet-picker"]{display:none!important}':'');
 if(/<\/script/i.test(script)||/<\/style/i.test(css))throw Error('Invalid embedded asset');
 const connections='https://rpc.chiadochain.net'+(publisher?' https://ethereum-sepolia-rpc.publicnode.com':'');
 const policy="default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; worker-src 'none'; img-src blob:; connect-src "+connections+"; script-src 'wasm-unsafe-eval' 'sha256-"+digest(script,'base64')+"'; style-src 'sha256-"+digest(css,'base64')+"'";
 const wasm=gzipSync(binary,{level:9});
-const name=search?'Search':'Publish';
+const name=search?'Search':publisher?'Publish':'Review';
 const main=search?(await source('index.html')).match(/<main id="search-main">[\s\S]*?<\/main>/)?.[0]
     ?.replace(/<p id="boot"[^>]*>[^<]*<\/p>/,'').replace('<main ','<main inert aria-busy="true" '):
     '<main id="app" inert aria-busy="true"></main>';

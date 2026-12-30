@@ -45,6 +45,13 @@ fn digest(data: &str) -> Result<String> {
     ))
 }
 impl Request {
+    pub(crate) fn needs_nonce(&self) -> bool {
+        self.version == 1 && self.hash.is_some() && !self.settled
+    }
+    pub(crate) fn staking(&self) -> bool {
+        self.case_id.is_none()
+            && matches!(self.action.as_str(), "approveStake" | "stake" | "withdraw")
+    }
     pub(crate) fn unsent(&self) -> bool {
         self.settled && (self.rejected || self.not_sent)
     }
@@ -217,6 +224,18 @@ impl Request {
         Ok(cancelled)
     }
 }
+#[cfg(feature = "isolated-moderator")]
+mod isolated {
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(catch, js_namespace = moderatorJournal, js_name = read)]
+        pub fn read(contract: &str, voter: &str) -> Result<Option<String>, JsValue>;
+        #[wasm_bindgen(catch, js_namespace = moderatorJournal, js_name = save)]
+        pub async fn save(contract: &str, voter: &str, raw: &str) -> Result<JsValue, JsValue>;
+    }
+}
+#[cfg(not(feature = "isolated-moderator"))]
 fn storage() -> Result<web_sys::Storage> {
     web_sys::window()
         .ok_or("REQUEST_STORAGE_FAILED")?
@@ -224,6 +243,7 @@ fn storage() -> Result<web_sys::Storage> {
         .map_err(|_| "REQUEST_STORAGE_FAILED")?
         .ok_or("REQUEST_STORAGE_FAILED")
 }
+#[cfg(not(feature = "isolated-moderator"))]
 fn key(p: &ModeratorProfile, voter: &str) -> String {
     format!(
         "moderator-requests-v1:{}:{}:{}",
@@ -233,10 +253,17 @@ fn key(p: &ModeratorProfile, voter: &str) -> String {
     )
 }
 pub(crate) fn load(p: &ModeratorProfile, voter: &str) -> Result<Vec<Request>> {
-    let Some(raw) = storage()?
+    #[cfg(feature = "isolated-moderator")]
+    let raw = isolated::read(
+        &p.deployment.moderation.address.to_ascii_lowercase(),
+        &voter.to_ascii_lowercase(),
+    )
+    .map_err(|_| "REQUEST_STORAGE_FAILED")?;
+    #[cfg(not(feature = "isolated-moderator"))]
+    let raw = storage()?
         .get_item(&key(p, voter))
-        .map_err(|_| "REQUEST_STORAGE_FAILED")?
-    else {
+        .map_err(|_| "REQUEST_STORAGE_FAILED")?;
+    let Some(raw) = raw else {
         return Ok(vec![]);
     };
     parse(&raw, p, voter)
@@ -254,40 +281,155 @@ fn parse(raw: &str, p: &ModeratorProfile, voter: &str) -> Result<Vec<Request>> {
     }
     Ok(rows)
 }
-fn save(p: &ModeratorProfile, voter: &str, rows: &[Request]) -> Result<()> {
+async fn save(p: &ModeratorProfile, voter: &str, rows: &[Request]) -> Result<()> {
     let raw = serde_json::to_string(rows).map_err(|_| "REQUEST_STORAGE_FAILED")?;
     parse(&raw, p, voter)?;
-    let s = storage()?;
-    let k = key(p, voter);
-    s.set_item(&k, &raw).map_err(|_| "REQUEST_STORAGE_FAILED")?;
-    if s.get_item(&k)
-        .map_err(|_| "REQUEST_STORAGE_FAILED")?
-        .as_deref()
-        != Some(&raw)
+    #[cfg(feature = "isolated-moderator")]
+    isolated::save(
+        &p.deployment.moderation.address.to_ascii_lowercase(),
+        &voter.to_ascii_lowercase(),
+        &raw,
+    )
+    .await
+    .map_err(|_| "REQUEST_STORAGE_FAILED")?;
+    #[cfg(not(feature = "isolated-moderator"))]
     {
-        return Err("REQUEST_STORAGE_FAILED");
+        let s = storage()?;
+        let k = key(p, voter);
+        s.set_item(&k, &raw).map_err(|_| "REQUEST_STORAGE_FAILED")?;
+        if s.get_item(&k)
+            .map_err(|_| "REQUEST_STORAGE_FAILED")?
+            .as_deref()
+            != Some(&raw)
+        {
+            return Err("REQUEST_STORAGE_FAILED");
+        }
     }
     Ok(())
 }
-pub(crate) fn ensure_clear(p: &ModeratorProfile, voter: &str) -> Result<()> {
-    if load(p, voter)?.iter().any(|r| !r.settled) {
-        return Err("REQUEST_UNRESOLVED");
-    }
+pub(crate) async fn locked<T: 'static, F>(operation: impl Fn() -> F + 'static) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>> + 'static,
+{
+    crate::browser::coordination::run_if_available(
+        "swarm-moderator-requests-v1",
+        crate::browser::coordination::Errors {
+            unavailable: "REQUEST_COORDINATION_UNAVAILABLE",
+            busy: "REQUEST_BUSY_IN_ANOTHER_TAB",
+            failed: "REQUEST_COORDINATION_FAILED",
+        },
+        operation,
+    )
+    .await?
+}
+
+// Saved results are historical context. Only unresolved requests block a new send.
+#[derive(Default)]
+pub(crate) struct Family {
+    pub pending: Option<(ModeratorProfile, Request)>,
+    pub last_stake: Option<Request>,
+    pub finalized_reveal: bool,
+    pub finalized_refund: bool,
+}
+pub(crate) fn family(p: &ModeratorProfile, voter: &str) -> Result<Family> {
+    family_for_case(p, voter, None)
+}
+
+pub(crate) fn family_for_case(
+    p: &ModeratorProfile,
+    voter: &str,
+    case: Option<String>,
+) -> Result<Family> {
+    let mut snapshot = Family::default();
+    let mut collect = |profile: &ModeratorProfile| -> Result<()> {
+        let rows = load(profile, voter)?;
+        // Only the selected deployment can prove a reveal for this case number.
+        if case.is_some()
+            && profile
+                .deployment
+                .moderation
+                .address
+                .eq_ignore_ascii_case(&p.deployment.moderation.address)
+        {
+            snapshot.finalized_reveal = rows.iter().any(|r| {
+                r.case_id == case
+                    && r.action == "reveal"
+                    && r.resolved_outcome() == Some("confirmed")
+                    && r.resolved_hash.is_some()
+            });
+            snapshot.finalized_refund = rows.iter().any(|r| {
+                use swarm_core::moderator::{encode_action, Action, Uint256};
+                if r.case_id != case || r.action != Action::WithdrawRefund.signature()
+                    || !r.to.eq_ignore_ascii_case(&p.deployment.moderation.address)
+                    || r.resolved_outcome() != Some("confirmed") || r.resolved_hash.is_none()
+                {
+                    return false;
+                }
+                r.case_id.as_deref().and_then(|v| Uint256::decimal(v).ok())
+                    .and_then(|id| encode_action(Action::WithdrawRefund, id, &[]).ok())
+                    .and_then(|data| digest(&data).ok())
+                    .is_some_and(|expected| expected == r.digest)
+            });
+        }
+        if let Some(last) = rows
+            .iter()
+            .rev()
+            .find(|r| r.staking() && r.settled && r.resolved_hash.is_some())
+        {
+            if snapshot
+                .last_stake
+                .as_ref()
+                .is_none_or(|saved| last.after_block > saved.after_block)
+            {
+                snapshot.last_stake = Some(last.clone());
+            }
+        }
+        if snapshot.pending.is_none() {
+            snapshot.pending = rows
+                .into_iter()
+                .find(|r| !r.settled)
+                .map(|r| (profile.clone(), r));
+        }
+        Ok(())
+    };
+    collect(p)?;
     if let Some(family) = &p.deployment.persistent {
         for version in &family.versions {
-            if version
+            let address = &version.moderation.address;
+            if !address.eq_ignore_ascii_case(&p.deployment.moderation.address) {
+                collect(&swarm_core::versioning::select(p, address).map_err(|e| e.0)?)?;
+            }
+        }
+    }
+    Ok(snapshot)
+}
+pub(crate) fn blocking(
+    p: &ModeratorProfile,
+    voter: &str,
+) -> Result<Option<(ModeratorProfile, Request)>> {
+    Ok(family(p, voter)?.pending)
+}
+pub(crate) fn ensure_clear(p: &ModeratorProfile, voter: &str) -> Result<()> {
+    send_gate(p, blocking(p, voter))
+}
+
+fn send_gate(
+    p: &ModeratorProfile,
+    state: Result<Option<(ModeratorProfile, Request)>>,
+) -> Result<()> {
+    if let Some((origin, _)) = state? {
+        return Err(
+            if origin
+                .deployment
                 .moderation
                 .address
                 .eq_ignore_ascii_case(&p.deployment.moderation.address)
             {
-                continue;
-            }
-            let origin =
-                swarm_core::versioning::select(p, &version.moderation.address).map_err(|e| e.0)?;
-            if load(&origin, voter)?.iter().any(|r| !r.settled) {
-                return Err("OTHER_VERSION_REQUEST_UNRESOLVED");
-            }
-        }
+                "REQUEST_UNRESOLVED"
+            } else {
+                "OTHER_VERSION_REQUEST_UNRESOLVED"
+            },
+        );
     }
     Ok(())
 }
@@ -304,7 +446,7 @@ pub(crate) async fn boundary(p: &ModeratorProfile, voter: &str) -> Result<(u64, 
         quantity(nonce.as_str().ok_or("INVALID_RPC_RESULT")?)?,
     ))
 }
-pub(crate) fn begin(
+pub(crate) async fn begin(
     p: &ModeratorProfile,
     voter: &str,
     to: &str,
@@ -343,36 +485,51 @@ pub(crate) fn begin(
         rejected: false,
         not_sent: false,
     });
-    save(p, voter, &rows)?;
+    save(p, voter, &rows).await?;
     Ok(index)
 }
-fn without_send(p: &ModeratorProfile, voter: &str, index: usize, rejected: bool) -> Result<()> {
+async fn without_send(
+    p: &ModeratorProfile,
+    voter: &str,
+    index: usize,
+    rejected: bool,
+) -> Result<()> {
     let mut rows = load(p, voter)?;
     rows.get_mut(index)
         .ok_or("REQUEST_HISTORY_CONFLICT")?
         .finish_without_send(rejected)?;
-    save(p, voter, &rows)
+    save(p, voter, &rows).await
 }
-pub(crate) fn rejected(p: &ModeratorProfile, voter: &str, index: usize) -> Result<()> {
-    without_send(p, voter, index, true)
+pub(crate) async fn rejected(p: &ModeratorProfile, voter: &str, index: usize) -> Result<()> {
+    without_send(p, voter, index, true).await
 }
 /// Only the caller's still-running, pre-disclosure control flow can prove this.
 /// A page reload, missing receipt or latest chain absence must never call it.
-pub(crate) fn not_sent(p: &ModeratorProfile, voter: &str, index: usize) -> Result<()> {
-    without_send(p, voter, index, false)
+pub(crate) async fn not_sent(p: &ModeratorProfile, voter: &str, index: usize) -> Result<()> {
+    without_send(p, voter, index, false).await
 }
-pub(crate) fn sent(p: &ModeratorProfile, voter: &str, index: usize, hash: &str) -> Result<()> {
+pub(crate) async fn sent(
+    p: &ModeratorProfile,
+    voter: &str,
+    index: usize,
+    hash: &str,
+) -> Result<()> {
     let mut rows = load(p, voter)?;
     let row = rows
         .get_mut(index)
         .filter(|r| !r.settled && r.hash.is_none())
         .ok_or("REQUEST_HISTORY_CONFLICT")?;
     row.hash = Some(hash.into());
-    save(p, voter, &rows)
+    save(p, voter, &rows).await
 }
 /// Best-effort after broadcast; also retried by explicit receipt checks.
 /// A null lookup never authorizes clearing a request or substituting its estimate.
-pub(crate) async fn observe(p: &ModeratorProfile, hash: &str) -> Result<()> {
+pub(crate) async fn observe(
+    p: &ModeratorProfile,
+    hash: &str,
+    owner: &str,
+    current: &dyn Fn() -> bool,
+) -> Result<()> {
     let chain = rpc(p, "eth_chainId", json!([])).await?;
     if quantity(chain.as_str().ok_or("INVALID_RPC_RESULT")?)? != p.deployment.chain_id {
         return Err("SOURCE_CHAIN_CHANGED");
@@ -381,11 +538,17 @@ pub(crate) async fn observe(p: &ModeratorProfile, hash: &str) -> Result<()> {
     if tx.is_null() {
         return Ok(());
     }
+    if !tx["chainId"].is_null()
+        && quantity(tx["chainId"].as_str().ok_or("INVALID_RPC_RESULT")?)? != p.deployment.chain_id
+    {
+        return Err("SOURCE_CHAIN_CHANGED");
+    }
     let voter = tx["from"].as_str().ok_or("INVALID_RPC_RESULT")?;
-    if !hex(voter, 20) {
+    if !hex(voter, 20) || !voter.eq_ignore_ascii_case(owner) || !current() {
         return Err("INVALID_RPC_RESULT");
     }
     let mut rows = load(p, voter)?;
+    let before = rows.clone();
     let Some(row) = rows.iter_mut().find(|r| {
         !r.settled
             && r.hash
@@ -399,59 +562,34 @@ pub(crate) async fn observe(p: &ModeratorProfile, hash: &str) -> Result<()> {
     if quantity(chain.as_str().ok_or("INVALID_RPC_RESULT")?)? != p.deployment.chain_id {
         return Err("SOURCE_CHAIN_CHANGED");
     }
+    if !current() || load(p, voter)? != before {
+        return Err("CONTEXT_CHANGED");
+    }
     if row.version == 1 {
         row.nonce = nonce;
         row.version = 2;
-        save(p, voter, &rows)?;
+        save(p, voter, &rows).await?;
     }
     Ok(())
 }
-/// A hash supplied by the user is a hint, never authority to clear an unknown send.
+/// The journal entry, not the supplied hash or the selected screen, owns recovery.
 pub(crate) async fn reconcile(
     p: &ModeratorProfile,
-    hash: &str,
-    receipt: &Value,
-) -> Result<Option<&'static str>> {
-    reconcile_inner(p, hash, receipt, None, &|| true).await
-}
-
-pub(crate) async fn reconcile_submission(
-    p: &ModeratorProfile,
     expected: &Request,
+    hash: &str,
     receipt: &Value,
     current: &dyn Fn() -> bool,
 ) -> Result<Option<&'static str>> {
     expected.validate(p, &expected.voter)?;
-    if !matches!(
-        expected.action.as_str(),
-        "commit" | "claim(uint256,address)"
-    ) || expected.settled
-        || !expected
-            .to
-            .eq_ignore_ascii_case(&p.deployment.moderation.address)
+    if expected.settled
+        || (!expected.staking()
+            && (expected.case_id.is_none()
+                || !expected
+                    .to
+                    .eq_ignore_ascii_case(&p.deployment.moderation.address)))
     {
         return Err("REQUEST_TRANSACTION_MISMATCH");
     }
-    reconcile_inner(
-        p,
-        expected
-            .hash
-            .as_deref()
-            .ok_or("REQUEST_ORIGINAL_UNAVAILABLE")?,
-        receipt,
-        Some(expected),
-        current,
-    )
-    .await
-}
-
-async fn reconcile_inner(
-    p: &ModeratorProfile,
-    hash: &str,
-    receipt: &Value,
-    expected: Option<&Request>,
-    current: &dyn Fn() -> bool,
-) -> Result<Option<&'static str>> {
     if !current() {
         return Err("CONTEXT_CHANGED");
     }
@@ -460,7 +598,44 @@ async fn reconcile_inner(
     if !hex(voter, 20) {
         return Err("INVALID_RPC_RESULT");
     }
-    if let Some(expected) = expected {
+    // Cancellation is still required to prove the exact original nonce and
+    // request boundary in replacement() below.
+    let cancel = tx["to"]
+        .as_str()
+        .is_some_and(|a| a.eq_ignore_ascii_case(voter))
+        && tx["input"] == "0x"
+        && tx["value"] == "0x0"
+        && expected
+            .hash
+            .as_deref()
+            .is_none_or(|h| !hash.eq_ignore_ascii_case(h));
+    if expected.staking() || cancel {
+        let row = expected;
+        let destination = if !row.staking() {
+            &p.deployment.moderation.address
+        } else if row.action == "approveStake" {
+            &p.deployment.token.address
+        } else {
+            &p.deployment.stakes.address
+        };
+        if !voter.eq_ignore_ascii_case(&row.voter)
+            || !row.to.eq_ignore_ascii_case(destination)
+            || receipt["from"]
+                .as_str()
+                .is_none_or(|s| !s.eq_ignore_ascii_case(voter))
+            || receipt["to"]
+                .as_str()
+                .zip(tx["to"].as_str())
+                .is_none_or(|(a, b)| !a.eq_ignore_ascii_case(b))
+            || quantity(
+                tx["chainId"]
+                    .as_str()
+                    .ok_or("REQUEST_TRANSACTION_MISMATCH")?,
+            )? != row.chain
+        {
+            return Err("REQUEST_TRANSACTION_MISMATCH");
+        }
+    } else {
         let id = swarm_core::moderator::Uint256::decimal(
             expected
                 .case_id
@@ -487,7 +662,33 @@ async fn reconcile_inner(
         let selector_ok = match expected.action.as_str() {
             "commit" => commit_selector,
             "claim(uint256,address)" => claim_selector,
-            _ => false,
+            "reveal" => {
+                data.len() == 202
+                    && data.get(..10).is_some_and(|v| {
+                        v.eq_ignore_ascii_case(&swarm_core::selector(
+                            "reveal(uint256,uint8,bytes32)",
+                        ))
+                    })
+            }
+            signature => {
+                use swarm_core::moderator::Action::*;
+                [
+                    Challenge,
+                    CloseCommitA,
+                    CloseCommitB,
+                    CloseReveal,
+                    Draw,
+                    CacheOutcome,
+                    ExpireOutcome,
+                    CloseChallenge,
+                    WithdrawRefund,
+                ]
+                .iter()
+                .any(|a| a.signature() == signature)
+                    && data
+                        .get(..10)
+                        .is_some_and(|v| v.eq_ignore_ascii_case(&swarm_core::selector(signature)))
+            }
         };
         if !voter.eq_ignore_ascii_case(&expected.voter)
             || receipt["from"]
@@ -510,24 +711,11 @@ async fn reconcile_inner(
         }
     }
     let mut rows = load(p, voter)?;
-    let original = expected.map(|_| rows.clone());
-    if expected.is_some_and(|r| !rows.iter().any(|saved| saved == r)) {
-        return Err("REQUEST_HISTORY_CONFLICT");
-    }
-    let Some(index) = rows.iter().position(|r| !r.settled) else {
-        return Ok(rows
-            .iter()
-            .find(|r| {
-                r.resolved_hash.as_deref() == Some(hash)
-                    && r.outcome.as_deref() == Some("cancelled")
-            })
-            .map(|_| {
-                "Same-nonce cancellation verified. Refresh current evidence before another action."
-            }));
-    };
-    if expected.is_some_and(|r| rows[index] != *r) {
-        return Err("REQUEST_HISTORY_CONFLICT");
-    }
+    let original = rows.clone();
+    let index = rows
+        .iter()
+        .position(|r| !r.settled && r == expected)
+        .ok_or("REQUEST_HISTORY_CONFLICT")?;
     let block = quantity(receipt["blockNumber"].as_str().ok_or("INVALID_RECEIPT")?)?;
     let anchor = receipt["blockHash"].as_str().ok_or("INVALID_RECEIPT")?;
     let mut observed_nonce = None;
@@ -565,46 +753,48 @@ async fn reconcile_inner(
     )
     .await?;
     let chain = rpc(p, "eth_chainId", json!([])).await?;
-    crate::moderator::workflow::canonical_receipt_status(
+    let status = crate::moderator::workflow::canonical_receipt_status(
         receipt,
         hash,
         &canonical,
         p.deployment.chain_id,
         &chain,
     )?;
-    if !current()
-        || original
-            .as_ref()
-            .is_some_and(|before| load(p, voter).as_ref() != Ok(before))
-    {
+    if !current() || load(p, voter)? != original {
         return Err("CONTEXT_CHANGED");
     }
     if let Some(nonce) = observed_nonce {
         rows[index].nonce = nonce;
         rows[index].version = 2;
     }
-    if final_height < block {
-        if observed_nonce.is_some() {
-            save(p, voter, &rows)?;
-        }
-        return Err("REQUEST_WAIT_FINALITY");
+    let outcome = confirmed_outcome(status, block, final_height, cancelled);
+    if outcome.is_err() && observed_nonce.is_some() {
+        save(p, voter, &rows).await?;
     }
+    rows[index].outcome = Some(outcome?.into());
     rows[index].resolved_hash = Some(hash.into());
-    rows[index].outcome = Some(
-        if cancelled {
-            "cancelled"
-        } else if receipt["status"] == "0x1" {
-            "confirmed"
-        } else {
-            "reverted"
-        }
-        .into(),
-    );
     rows[index].settled = true;
-    save(p, voter, &rows)?;
+    save(p, voter, &rows).await?;
     Ok(cancelled.then_some(
         "Same-nonce cancellation verified. Refresh current evidence before another action.",
     ))
+}
+fn confirmed_outcome(
+    status: crate::moderator::workflow::ReceiptStatus,
+    block: u64,
+    final_height: u64,
+    cancelled: bool,
+) -> Result<&'static str> {
+    use crate::moderator::workflow::ReceiptStatus;
+    if final_height < block {
+        return Err("REQUEST_WAIT_FINALITY");
+    }
+    match status {
+        ReceiptStatus::Unavailable => Err("INVALID_RECEIPT"),
+        _ if cancelled => Ok("cancelled"),
+        ReceiptStatus::Confirmed => Ok("confirmed"),
+        ReceiptStatus::Reverted => Ok("reverted"),
+    }
 }
 pub(crate) fn label(action: &str) -> &'static str {
     match action {
@@ -626,15 +816,14 @@ pub(crate) fn label(action: &str) -> &'static str {
         _ => "moderator transaction",
     }
 }
-pub(crate) fn summary(p: &ModeratorProfile, voter: &str) -> Result<Option<String>> {
-    Ok(load(p, voter)?.iter().find(|r| !r.settled).map(|r| {
-        format!(
-            "Unfinished {}{}. Check it before sending again.",
-            label(&r.action),
-            r.case_id
-                .as_ref()
-                .map(|id| format!(" for case {id}"))
-                .unwrap_or_default()
-        )
-    }))
+pub(crate) fn summary(row: &Request) -> String {
+    let case = row
+        .case_id
+        .as_ref()
+        .map(|id| format!(" for case {id}"))
+        .unwrap_or_default();
+    format!(
+        "Unfinished {}{case}. Check it before sending again.",
+        label(&row.action)
+    )
 }

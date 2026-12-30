@@ -70,7 +70,7 @@ pub(crate) fn settlement_summary(s: &CaseSnapshot) -> String {
         )
     };
     if s.vote.settled {
-        return format!("{vote} This vote is settled. It no longer holds an outstanding stake obligation. Other votes and freezes may still prevent withdrawal; this does not mean all stake is withdrawable.");
+        return format!("{vote} This vote no longer holds your stake. Other votes or freezes may still prevent withdrawal.");
     }
     if ![5, 6].contains(&s.case.phase) {
         return format!("{vote} This vote remains unsettled. The decision is preliminary and may change; wait for the final outcome before claiming or settling.");
@@ -86,7 +86,7 @@ pub(crate) fn settlement_summary(s: &CaseSnapshot) -> String {
     } else {
         "The decision value is unavailable; the reward or freeze consequence cannot be described from this evidence."
     };
-    format!("{vote} {consequence} This vote still needs settlement to release its outstanding obligation. A network fee applies.")
+    format!("{vote} {consequence}")
 }
 
 pub(crate) fn deadline(s: &CaseSnapshot) -> Option<(&'static str, u64)> {
@@ -123,6 +123,16 @@ fn recorded_vote(s: &CaseSnapshot) -> bool {
     Uint256::hex(&s.vote.commitment).is_ok_and(|v| v != Uint256::ZERO)
 }
 
+// Includes an observed reveal while its receipt is still being followed.
+pub(crate) fn reveal_task(s: &CaseSnapshot) -> bool {
+    s.case.phase == 3
+        && s.case.outcome_seed_block == 0
+        && recorded_vote(s)
+        && matches!(s.vote.committee, 1 | 2)
+        && s.vote.round == s.case.challenges
+        && !s.vote.settled
+}
+
 /// Whether recovering a secret can still help this vote. This is presentation
 /// only; both disclosure guards remain mandatory at the actual reveal.
 pub(crate) fn can_return_to_reveal(s: &CaseSnapshot) -> bool {
@@ -137,11 +147,22 @@ pub(crate) fn can_return_to_reveal(s: &CaseSnapshot) -> bool {
                 && s.source.timestamp < s.case.phase_deadline)
 }
 
-pub(crate) fn reveal_hold_note(reason: &str) -> String {
+pub(crate) fn reveal_finality_issue(reason: &str) -> Option<&'static str> {
     match reason {
-        "FINALIZED_REVEAL_REQUIRED" => "Reveal is open in the latest evidence, but finalized evidence has not caught up. Nothing has been disclosed. This page checks again while open.".into(),
-        "WINDOW_EXPIRED" | "INCLUSION_BUDGET" => "No safe disclosure window remains at this check. Nothing has been disclosed; unlocking or restoring cannot extend the window. Keep recovery while the case completes. This page checks its remaining duty.".into(),
-        _ => format!("Reveal is on hold; nothing has been disclosed. {}", error(reason)),
+        "FINALIZED_TAG_CHANGED" => Some("The finalized block changed during verification. This can happen as the chain advances."),
+        "FINALIZED_HEADER_UNAVAILABLE" => Some("The network did not return a usable finalized block."),
+        "FINALIZED_REVEAL_REQUIRED" => Some("The finalized case does not yet show an open reveal window."),
+        _ => None,
+    }
+}
+
+pub(crate) fn reveal_hold_note(reason: &str) -> String {
+    if let Some(issue) = reveal_finality_issue(reason) {
+        return format!("{issue} Check reveal availability to read finalized and latest evidence again. This check sends nothing. The deadline still applies.");
+    }
+    match reason {
+        "WINDOW_EXPIRED" | "INCLUSION_BUDGET" => "No safe disclosure window remains at this check. Unlocking or restoring cannot extend the window. Keep your recovery file while the case completes.".into(),
+        _ => format!("Reveal readiness could not be verified. {}", error(reason)),
     }
 }
 
@@ -243,10 +264,10 @@ pub(crate) fn own_duty(s: &CaseSnapshot, eligibility: Eligibility) -> &'static s
             "Your vote is from an earlier round. Settle after the case finishes."
         }
         WorkKind::Waiting if s.vote.revealed != 0 => {
-            "Your vote is revealed. Return after the case finishes to settle."
+            "The latest case shows your reveal. Keep your recovery file until settlement."
         }
         WorkKind::Waiting if [1, 2].contains(&s.case.phase) => {
-            "Your vote is recorded. Revealing is not open yet; this page watches for the change while it is open."
+            "Your vote is recorded. Revealing is not open yet; checks pause when hidden and stop when you close this page or change accounts."
         }
         WorkKind::Waiting => {
             "Reveal is no longer available at this read. Keep recovery until settlement."
@@ -369,9 +390,9 @@ pub(crate) fn preparation_step(
     } else if !saved {
         "Choose your decision below. It stays private until you reveal it."
     } else if !covered {
-        "Save the encrypted backup, then select the saved file. The app checks it before you can submit."
+        "Save the encrypted recovery file and select the saved copy for verification."
     } else {
-        "Your saved choice and backup are ready. Submit your vote when you are ready to accept the reveal obligation."
+        "Recovery verified. Review your decision here, then approve the commitment in your wallet."
     }
 }
 
@@ -416,7 +437,7 @@ pub(crate) fn error(code: &str) -> String {
         "VOTE_CONFLICT" => "A different private choice is already saved for this vote context. No transaction was sent by preparation. Keep the existing recovery; this version does not replace saved choices.",
         "SECRET_MISMATCH" | "SECRET_NOT_FOUND" => "The matching private vote is missing. Import the recovery made for this account, deployment, case, round and committee.",
         "REVIEW_REQUIRED" => "Load the verified documents, review the declared metadata and content, and complete both acknowledgements before saving or committing.",
-        "WALLET_REJECTED" => "The wallet request was rejected. Read the current evidence before choosing another action.",
+        "WALLET_NOT_DISPATCHED" => "The request did not reach MetaMask. Refresh the current evidence and check the account and deadline before trying again.",
         "WALLET_NOT_CONNECTED" => "Connect the intended wallet account first.",
         "CHOICE_PROTECTED" => "This choice cannot be changed safely. Keep its recovery file and check any earlier transaction.",
           "SELECT_CASE_FIRST" => "Open a case from My work or the review queue first.",
@@ -468,7 +489,7 @@ pub(crate) fn eligibility_guidance(
         "Selection is fixed for the rest of this voting window.".to_string()
     } else if e.next_widen_at != 0 {
         format!(
-            "More moderators may qualify in {} · {}. This page checks for changes while open.",
+            "More moderators may qualify in {} · {}. This page checks for changes while visible.",
             duration(e.next_widen_at.saturating_sub(s.source.timestamp)),
             moment(e.next_widen_at)
         )

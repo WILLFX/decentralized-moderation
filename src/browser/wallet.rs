@@ -164,6 +164,25 @@ fn check_hex(value: &str, bytes: usize, nonzero: bool) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(feature = "isolated-moderator")]
+mod isolated {
+    use wasm_bindgen::prelude::*;
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(catch, js_namespace = moderatorJournal, js_name = checkWallet)]
+        pub async fn check(voter: &str) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(catch, js_namespace = moderatorJournal, js_name = submit)]
+        pub async fn submit(tx: &str, until: f64) -> Result<JsValue, JsValue>;
+    }
+}
+#[cfg(feature = "isolated-moderator")]
+pub(crate) async fn check(chain: u64, voter: &str) -> Result<()> {
+    if chain != 10200 || isolated::check(voter).await.ok().and_then(|v| v.as_bool()) != Some(true) {
+        return Err("WALLET_CONTEXT_CHANGED");
+    }
+    Ok(())
+}
+#[cfg(not(feature = "isolated-moderator"))]
 pub(crate) async fn check(chain: u64, voter: &str) -> Result<()> {
     let c = read("eth_chainId")
         .await?
@@ -193,7 +212,25 @@ pub(crate) async fn send_journaled(
     to: &str,
     data: &str,
     nonce: u64,
+    #[cfg(feature = "isolated-moderator")] until: f64,
 ) -> Result<String> {
+    #[cfg(feature = "isolated-moderator")]
+    {
+        if chain != 10200 {
+            return Err("WALLET_CHAIN_CHANGED");
+        }
+        let tx = transaction(chain, from, to, data, Some(nonce))?;
+        let result = isolated::submit(&tx.to_string(), until)
+            .await
+            .map_err(wallet_error)?;
+        if result.as_bool() == Some(false) {
+            return Err("WALLET_NOT_DISPATCHED");
+        }
+        let hash = result.as_string().ok_or("INVALID_TRANSACTION_HASH")?;
+        check_hex(&hash, 32, true)?;
+        return Ok(hash.to_ascii_lowercase());
+    }
+    #[cfg(not(feature = "isolated-moderator"))]
     send(chain, from, to, data, Some(nonce)).await
 }
 fn transaction(chain: u64, from: &str, to: &str, data: &str, nonce: Option<u64>) -> Result<Value> {

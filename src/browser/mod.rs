@@ -41,7 +41,11 @@ pub(crate) mod wallet;
 
 pub(crate) type BrowserResult<T> = std::result::Result<T, &'static str>;
 
-#[cfg(any(feature = "isolated-publisher", feature = "isolated-search"))]
+#[cfg(any(
+    feature = "isolated-moderator",
+    feature = "isolated-publisher",
+    feature = "isolated-search"
+))]
 pub(crate) mod isolated {
     use wasm_bindgen::prelude::*;
     #[cfg(feature = "model-a-release")]

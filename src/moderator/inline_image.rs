@@ -52,6 +52,14 @@ pub(super) fn render(app: &App) {
         if state.key == key {
             return false;
         }
+        // A new read invalidates pending downloads. Already verified public
+        // bytes remain usable for the exact same reference and raster type.
+        if state.url.is_some() && state.key.as_ref().zip(key.as_ref())
+            .is_some_and(|(old, new)| old.1 == new.1 && old.2 == new.2)
+        {
+            state.key = key;
+            return false;
+        }
         state.key = key;
         let image = element("submitted-image");
         let _ = image.set_attribute("hidden", "");
@@ -64,11 +72,13 @@ pub(super) fn render(app: &App) {
         return;
     }
     let panel = element("submitted-image-preview");
+    let _ = panel.remove_attribute("aria-busy");
     let Some((key, profile)) = selected else {
         let _ = panel.set_attribute("hidden", "");
         return;
     };
     let _ = panel.remove_attribute("hidden");
+    let _ = panel.set_attribute("aria-busy", "true");
     text(
         "submitted-image-status",
         "Loading the submitted photo from Swarm.",
@@ -110,6 +120,7 @@ pub(super) fn render(app: &App) {
                 "Photo bytes verified against this case.",
             );
         } else {
+            let _ = panel.remove_attribute("aria-busy");
             text(
                 "submitted-image-status",
                 "The photo couldn't be shown here. You can still open the original content separately.",

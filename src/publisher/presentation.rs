@@ -1,55 +1,49 @@
 //! Publisher request display uses saved intent, never mutable authoring fields.
 use super::*;
 pub(super) fn feedback(action: Action) -> &'static str {
+    use Action::*;
     match action {
-        Action::ReadRemoval
-        | Action::RemovalMinimum
-        | Action::ApproveRemoval
-        | Action::SubmitRemoval
-        | Action::CheckRemovalReceipt => "removal-feedback",
-        a if a.is_archive() => "archive-feedback",
-        Action::PublishDescription | Action::RepublishDescription | Action::CheckDescription => {
-            "description-feedback"
+        ReadRemoval | RemovalMinimum | ApproveRemoval | SubmitRemoval | CheckRemovalReceipt => {
+            "removal-feedback"
         }
-        Action::CheckContent | Action::DownloadContent => "inspection-feedback",
+        a if a.is_archive() => "archive-feedback",
+        PublishDescription | RepublishDescription | CheckDescription => "description-feedback",
+        CheckContent | DownloadContent => "inspection-feedback",
         a if a.is_content() => "content-feedback",
-        Action::OpenPublication => "publication-feedback",
-        Action::Connect => "setup-feedback",
-        Action::ReadFunds | Action::UseMinimum => "funds-feedback",
-        Action::PreviewDraft | Action::LoadGuidelines | Action::UseMimeType => "draft-feedback",
-        Action::ReadCase | Action::ReadOwned | Action::Refund => "case-feedback",
-        Action::CheckReceipt | Action::ReadHistory => "recovery-feedback",
+        OpenPublication => "publication-feedback",
+        Connect => "setup-feedback",
+        ReadFunds | UseMinimum => "funds-feedback",
+        PreviewDraft | LoadGuidelines | UseMimeType => "draft-feedback",
+        ReadCase | ReadOwned | Refund => "case-feedback",
+        CheckReceipt | ReadHistory => "recovery-feedback",
         _ => "transaction-feedback",
     }
 }
 // Capture the workspace before awaiting. A late result stays with its initiating task.
 pub(super) fn task_feedback(action: Action, view: journey::View) -> &'static str {
-    if action == Action::PreviewDraft {
+    use Action::*;
+    if action == PreviewDraft {
         return "prepare-feedback";
     }
     if action.is_authoring_file() {
         return "authoring-note";
     }
-    if action == Action::OpenPublication && view == journey::View::Review {
+    if action == OpenPublication && view == journey::View::Review {
         return "completion-feedback";
     }
     match view {
         journey::View::Removal => "removal-feedback",
-        journey::View::Source if action == Action::ApplyBee => "bee-feedback",
+        journey::View::Source if action == ApplyBee => "bee-feedback",
         journey::View::Source => "setup-feedback",
         journey::View::Records
             if matches!(
                 action,
-                Action::ReadHistory
-                    | Action::SaveHistory
-                    | Action::ImportHistory
-                    | Action::ExportHistory
+                ReadHistory | SaveHistory | ImportHistory | ExportHistory
             ) =>
         {
             "history-feedback"
         }
         journey::View::Records if !action.is_archive() => "recovery-feedback",
-        journey::View::Editor if action.is_authoring_file() => "authoring-note",
         _ => feedback(action),
     }
 }
@@ -77,15 +71,7 @@ pub(super) fn bind_requests(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsV
                 .ok_or("SAVED_REQUEST_NOT_FOUND")?;
             state.borrow_mut().recovery_target = Some(key);
             input("txhash").set_value(history::recovery_hash(record).unwrap_or(""));
-            journey::hidden(
-                "imported-decline-recovery",
-                !history::imported_decline(record) || record["declineAcknowledged"] == true,
-            );
-            text("selected-request", &summary(record, p.display.as_ref()));
-            text(
-                "selected-request-short",
-                &journey::request_summary(record, p.display.as_ref()),
-            );
+            show_selected(record, p.display.as_ref());
             text("recovery-feedback","Selected this saved request. Check its original hash, or paste the speed-up or cancellation hash from wallet activity. The application will verify the relationship before resolving it.");
             journey::open_records(&state);
             let _ = el("manual-followup").set_attribute("open", "");
@@ -104,33 +90,75 @@ pub(super) fn bind_requests(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsV
     Ok(())
 }
 
+fn show_selected(record: &Value, display: Option<&swarm_core::Display>) {
+    journey::hidden(
+        "imported-decline-recovery",
+        !history::imported_decline(record) || record["declineAcknowledged"] == true,
+    );
+    text("selected-request", &summary(record, display));
+    text(
+        "selected-request-short",
+        &journey::request_summary(record, display),
+    );
+}
+
 pub(super) fn summary(r: &Value, display: Option<&swarm_core::Display>) -> String {
-    let effect = match r["action"].as_str().unwrap_or("") {
+    let action = r["action"].as_str().unwrap_or("");
+    let field = |key: &str| r[key].as_str().unwrap_or("");
+    let amount = |value: Option<Uint256>| {
+        value
+            .map(|v| crate::browser::token_amounts::describe(v, display))
+            .unwrap_or_else(|| "Unavailable".into())
+    };
+    let effect = match action {
         "approve" => {
-            let data = r["data"].as_str().unwrap_or("");
-            let amount = data.get(74..138).and_then(|s| Uint256::hex(&format!("0x{s}")).ok()).map(|v|crate::browser::token_amounts::describe(v,display)).unwrap_or_else(||"Unavailable".into());
-            format!("Allow the moderation contract to spend exactly {amount}. This permission does not pay the publication fee.\nToken: {}",r["to"].as_str().unwrap_or(""))
-        },
-        "submit" => format!("Pay the publication fee and submit this content for moderation.\nFee: {}\nContent: {}\nMetadata: {}\nTopic keys: {}",r["intent"]["fee"].as_str().and_then(|v|Uint256::decimal(v).ok()).map(|v|crate::browser::token_amounts::describe(v,display)).unwrap_or_else(||"Unavailable".into()),r["intent"]["contentHash"].as_str().unwrap_or(""),r["intent"]["metaHash"].as_str().unwrap_or(""),r["intent"]["topics"]),
-        "remove" => format!("Pay {} for a removal review. Target approval: {} / Case {}. Newer approvals remain protected.\nContent: {}\nMetadata: {}\nTopic keys: {}",r["intent"]["fee"].as_str().and_then(|v|Uint256::decimal(v).ok()).map(|v|crate::browser::token_amounts::describe(v,display)).unwrap_or_else(||"Unavailable".into()),r["intent"]["targetModeration"].as_str().unwrap_or(""),r["intent"]["targetCaseId"].as_str().unwrap_or(""),r["intent"]["contentHash"].as_str().unwrap_or(""),r["intent"]["metaHash"].as_str().unwrap_or(""),r["intent"]["topics"]),
-        "refund" => format!("Return the fee to the account that opened Case {}.",r["caseId"].as_str().unwrap_or("")),
+            let allowance = amount(
+                field("data")
+                    .get(74..138)
+                    .and_then(|s| Uint256::hex(&format!("0x{s}")).ok()),
+            );
+            format!("Allow the moderation contract to spend exactly {allowance}. This permission does not pay the publication fee.\nToken: {}",field("to"))
+        }
+        "submit" | "remove" => {
+            let intent = &r["intent"];
+            let fee = amount(
+                intent["fee"]
+                    .as_str()
+                    .and_then(|v| Uint256::decimal(v).ok()),
+            );
+            let payment = if action == "submit" {
+                format!(
+                    "Pay the publication fee and submit this content for moderation.\nFee: {fee}"
+                )
+            } else {
+                format!("Pay {fee} for a removal review. Target approval: {} / Case {}. Newer approvals remain protected.",
+                    intent["targetModeration"].as_str().unwrap_or(""),intent["targetCaseId"].as_str().unwrap_or(""))
+            };
+            format!(
+                "{payment}\nContent: {}\nMetadata: {}\nTopic keys: {}",
+                intent["contentHash"].as_str().unwrap_or(""),
+                intent["metaHash"].as_str().unwrap_or(""),
+                intent["topics"]
+            )
+        }
+        "refund" => format!(
+            "Return the fee to the account that opened Case {}.",
+            field("caseId")
+        ),
         _ => "Unknown request. Do not send it.".into(),
     };
     format!("Action: {}\n{effect}\nAccount: {}\nChain: {}\nModeration: {}\nCall destination: {}\nNative value sent by this call: 0. The wallet estimates network gas separately.\nState: {}\nOriginal hash: {}\nVerified original nonce: {}",
-        r["action"].as_str().unwrap_or(""),r["publisher"].as_str().unwrap_or(""),r["chainId"],r["contract"].as_str().unwrap_or(""),r["to"].as_str().unwrap_or(""),r["state"].as_str().unwrap_or(""),r["hash"].as_str().unwrap_or("Not returned"),r["nonce"].as_str().unwrap_or("Not yet available"))
+        action,field("publisher"),r["chainId"],field("contract"),field("to"),field("state"),r["hash"].as_str().unwrap_or("Not returned"),r["nonce"].as_str().unwrap_or("Not yet available"))
 }
 pub(super) fn busy(a: &Rc<RefCell<App>>, operation: Option<Action>) {
+    use Action::*;
     let busy = operation.is_some();
     a.borrow_mut().busy = busy;
     let writing = operation.is_some_and(|action| {
         action.writes_history()
             || matches!(
                 action,
-                Action::UploadContent
-                    | Action::Connect
-                    | Action::ImportDraft
-                    | Action::ApplyBee
-                    | Action::SelectVersion
+                UploadContent | Connect | ImportDraft | ApplyBee | SelectVersion
             )
     });
     if let Some(panel) = doc().get_element_by_id("browser-storage") {
@@ -165,12 +193,12 @@ pub(super) fn busy(a: &Rc<RefCell<App>>, operation: Option<Action>) {
         if matches!(
             operation,
             Some(
-                Action::PreviewDraft
-                    | Action::LoadGuidelines
-                    | Action::ReadFunds
-                    | Action::CheckContent
-                    | Action::CheckDescription
-                    | Action::ReadCase
+                PreviewDraft
+                    | LoadGuidelines
+                    | ReadFunds
+                    | CheckContent
+                    | CheckDescription
+                    | ReadCase
             )
         ) && matches!(
             field.id().as_str(),
@@ -187,8 +215,7 @@ pub(super) fn busy(a: &Rc<RefCell<App>>, operation: Option<Action>) {
         let _ = field.set_attribute("data-task-lock", "");
         let _ = field.set_attribute("disabled", "");
     }
-    let value = busy;
-    if !value && !a.borrow().refund_ready {
+    if !busy && !a.borrow().refund_ready {
         el("refund").set_attribute("disabled", "").unwrap();
     }
 }
@@ -347,15 +374,7 @@ pub(super) fn render_history(a: &Rc<RefCell<App>>) -> Result<()> {
     if let Some(record) =
         selected.and_then(|key| records.iter().find(|r| recovery::identity(r) == key))
     {
-        journey::hidden(
-            "imported-decline-recovery",
-            !history::imported_decline(record) || record["declineAcknowledged"] == true,
-        );
-        text("selected-request", &summary(record, p.display.as_ref()));
-        text(
-            "selected-request-short",
-            &journey::request_summary(record, p.display.as_ref()),
-        );
+        show_selected(record, p.display.as_ref());
     }
     text(
         "request-list-note",

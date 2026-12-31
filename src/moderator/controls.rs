@@ -273,27 +273,29 @@ fn render_submission_status(app: &App) {
         return;
     };
     let claim = request.action == "claim(uint256,address)";
+    let c = &app.controls;
+    let transaction = c
+        .last_transaction
+        .as_ref()
+        .filter(|tx| request.hash.as_deref() == Some(tx.hash.as_str()));
     if !claim
         && request.settled
-        && app
-            .controls
-            .selected
+        && c.selected
             .as_ref()
             .is_some_and(|e| [5, 6].contains(&e.snapshot.case.phase))
     {
-        if app
-            .controls
-            .last_transaction
-            .as_ref()
-            .is_some_and(|tx| request.hash.as_deref() == Some(tx.hash.as_str()))
-        {
+        if transaction.is_some() {
             journey::hidden("case-send-status", true);
         }
         return;
     }
-    let prefix = if claim { "settlement" } else { "commit" };
-    journey::hidden(&format!("{prefix}-status"), false);
-    if claim && app.controls.selected.is_none() {
+    let status = if claim {
+        "settlement-status"
+    } else {
+        "commit-status"
+    };
+    journey::hidden(status, false);
+    if claim && c.selected.is_none() {
         journey::hidden("settlement-controls", false);
         journey::hidden("claim", true);
         text("settlement-heading", "Saved settlement request");
@@ -302,7 +304,8 @@ fn render_submission_status(app: &App) {
     if claim && !request.settled {
         text("settlement-note", "");
     }
-    let progress = app.controls.following(&request);
+    let progress = c.following(&request);
+    let awaiting = c.awaiting_wallet.as_ref() == Some(&request);
     let message = if claim && request.unsent() {
         "Settlement request stopped before sending. No transaction was sent by this request."
     } else if request.unsent() {
@@ -318,7 +321,7 @@ fn render_submission_status(app: &App) {
             Some("reverted") => "Commitment reverted and final. This transaction recorded no vote. Check the current case.",
             _ => "Commitment result unavailable. Check the saved request before taking another action.",
         }
-    } else if app.controls.awaiting_wallet.as_ref() == Some(&request) {
+    } else if awaiting {
         if claim {
             "Waiting for wallet approval of the settlement transaction."
         } else {
@@ -335,14 +338,19 @@ fn render_submission_status(app: &App) {
     } else {
         "Vote submission is uncertain: no transaction hash was saved. A second send is blocked because the first may have reached the network. Recover this request from wallet activity; do not submit again."
     };
-    if progress.is_some() && !request.settled && app.controls.awaiting_wallet.as_ref() != Some(&request) {
-        let action = if claim { "Settlement transaction" } else { "Commitment" };
-        text(&format!("{prefix}-status-text"), &format!("{action} · {message}"));
+    let detail = format!("{status}-text");
+    if progress.is_some() && !request.settled && !awaiting {
+        let action = if claim {
+            "Settlement transaction"
+        } else {
+            "Commitment"
+        };
+        text(&detail, &format!("{action} · {message}"));
     } else {
-        text(&format!("{prefix}-status-text"), message);
+        text(&detail, message);
     }
     text(
-        &format!("{prefix}-status-identity"),
+        &format!("{status}-identity"),
         &format!(
             "Account {} · chain {} · contract {} · case {}",
             request.voter,
@@ -352,19 +360,20 @@ fn render_submission_status(app: &App) {
         ),
     );
     text(
-        &format!("{prefix}-status-hash"),
+        &format!("{status}-hash"),
         request
             .resolved_hash
             .as_deref()
             .or(request.hash.as_deref())
             .unwrap_or("No hash saved."),
     );
-    journey::hidden(&format!("{prefix}-status-check"), request.settled);
+    let check = format!("{status}-check");
+    journey::hidden(&check, request.settled);
     if claim && request.resolved_outcome() == Some("confirmed") {
         journey::hidden("claim", true);
     }
     text(
-        &format!("{prefix}-status-check"),
+        &check,
         if claim && request.hash.is_some() {
             "Check receipt"
         } else if request.hash.is_some() {
@@ -373,16 +382,12 @@ fn render_submission_status(app: &App) {
             "Recover this request"
         },
     );
-    disabled(
-        &format!("{prefix}-status-check"),
-        app.busy || progress.is_some_and(|p| p.running),
-    );
+    disabled(&check, app.busy || progress.is_some_and(|p| p.running));
     if !request.settled {
         journey::hidden("unfinished-request", true);
     }
-    if app.controls.last_transaction.as_ref().is_some_and(|tx| {
+    if transaction.is_some_and(|tx| {
         tx.case_id.map(|id| id.to_decimal()).as_deref() == request.case_id.as_deref()
-            && request.hash.as_deref() == Some(tx.hash.as_str())
     }) {
         journey::hidden("case-send-status", true);
     }
@@ -3566,11 +3571,9 @@ fn input(id: &str) -> HtmlInputElement {
     element(id).dyn_into().unwrap()
 }
 fn disabled(id: &str, value: bool) {
-    if value {
-        element(id).set_attribute("disabled", "").unwrap();
-    } else {
-        element(id).remove_attribute("disabled").unwrap();
-    }
+    element(id)
+        .toggle_attribute_with_force("disabled", value)
+        .unwrap();
 }
 pub(super) fn set_busy(value: bool) {
     for id in IDS {
@@ -3583,11 +3586,9 @@ pub(super) fn set_busy(value: bool) {
         let buttons = element(list).get_elements_by_tag_name("button");
         for i in 0..buttons.length() {
             if let Some(button) = buttons.item(i) {
-                if value {
-                    button.set_attribute("disabled", "").unwrap();
-                } else {
-                    button.remove_attribute("disabled").unwrap();
-                }
+                button
+                    .toggle_attribute_with_force("disabled", value)
+                    .unwrap();
             }
         }
     }
@@ -3773,31 +3774,30 @@ fn render_controls(app: &App, journal: &Result<crate::moderator::requests::Famil
         return;
     }
     set_busy(false);
-    if app.controls.pending.is_some() {
+    let state = &app.controls;
+    if state.pending.is_some() {
         set_busy(true);
         return;
     }
     let current = app.wallet.connected;
-    disabled("refresh-stake", !current || app.controls.staking.reading);
-    disabled("load-cases", app.controls.discovery_loading);
-    disabled("include-closed-cases", app.controls.discovery_loading);
+    disabled("refresh-stake", !current || state.staking.reading);
+    disabled("load-cases", state.discovery_loading);
+    disabled("include-closed-cases", state.discovery_loading);
     disabled(
         "next-cases",
-        app.controls.discovery_loading || app.controls.next.is_none(),
+        state.discovery_loading || state.next.is_none(),
     );
     disabled("read-case", false);
     disabled(
         "load-review",
-        app.controls.review_loading
-            || app.controls.selected.is_none() && app.controls.reading.is_none(),
+        state.review_loading || state.selected.is_none() && state.reading.is_none(),
     );
     disabled("my-work", !current);
     disabled("receipt", app.profile.is_none() || !current);
     render_pending(app, journal);
-    let pending = match journal {
-        Ok(family) => family.pending.as_ref().map(|_| ()),
-        Err(_) => Some(()),
-    };
+    let pending = journal
+        .as_ref()
+        .map_or(true, |family| family.pending.is_some());
 
     if let (Some(profile), Some(voter)) = (&app.profile, &app.wallet.account) {
         if current {
@@ -3830,19 +3830,13 @@ fn render_controls(app: &App, journal: &Result<crate::moderator::requests::Famil
     for (id, _) in ACTIONS {
         disabled(id, true);
     }
-    disabled(
-        "refresh-vote-time",
-        !current || app.controls.selected.is_none(),
-    );
-    disabled(
-        "refresh-action-time",
-        !current || app.controls.selected.is_none(),
-    );
+    let no_selection = !current || state.selected.is_none();
+    disabled("refresh-vote-time", no_selection);
+    disabled("refresh-action-time", no_selection);
     disabled(
         "refresh-removal-status",
         !current
-            || app
-                .controls
+            || state
                 .selected
                 .as_ref()
                 .is_none_or(|e| e.snapshot.case.action_type != 1 || e.target_moderation.is_none()),
@@ -3853,76 +3847,71 @@ fn render_controls(app: &App, journal: &Result<crate::moderator::requests::Famil
 
     disabled(
         "load-review",
-        app.controls.review_loading
-            || !app.controls.case_current
-            || app.controls.selected.is_none(),
+        state.review_loading || !state.case_current || state.selected.is_none(),
     );
     disabled(
         "guidelines-read",
-        !app.controls.case_current
-            || !app.controls.reading.as_ref().is_some_and(|r| {
+        !state.case_current
+            || !state.reading.as_ref().is_some_and(|r| {
                 r.review
                     .as_ref()
                     .is_some_and(|v| v.guidelines_text.is_some())
             }),
     );
-    disabled("content-read", !app.controls.case_current);
-    disabled(
-        "refresh-stale-case",
-        !current || app.controls.selected.is_none(),
-    );
+    disabled("content-read", !state.case_current);
+    disabled("refresh-stale-case", no_selection);
     let Ok(e) = selected(app) else {
         return;
     };
-    let actions = case_actions(&e.snapshot, e.eligibility);
-    let c = &e.snapshot.case;
+    let snapshot = &e.snapshot;
+    let actions = case_actions(snapshot, e.eligibility);
+    let c = &snapshot.case;
     text("draft-approve", view::choice(c.action_type, 1));
     text("draft-reject", view::choice(c.action_type, 2));
 
     for (id, action) in ACTIONS {
         disabled(
             id,
-            pending.is_some()
+            pending
                 || !actions.allowed(*action)
-                || matches!(*action, Action::Claim | Action::Challenge | Action::WithdrawRefund)
-                    && app.controls.history_unavailable(app.profile.as_ref())
+                || matches!(
+                    *action,
+                    Action::Claim | Action::Challenge | Action::WithdrawRefund
+                ) && state.history_unavailable(app.profile.as_ref())
                 || *action == Action::Claim
-                    && monitor::freshness(e.snapshot.source.timestamp, journey::wall(), None)
+                    && monitor::freshness(snapshot.source.timestamp, journey::wall(), None)
                         != monitor::Status::Verified
                 || *action == Action::Challenge && !review_opportunity(e)
                 || [Action::Draw, Action::CacheOutcome].contains(action)
-                    && view::draw_request_hold(&e.snapshot).is_some(),
+                    && view::draw_request_hold(snapshot).is_some(),
         );
     }
     journey::hidden(
         "cache-outcome",
-        !actions.allowed(Action::CacheOutcome) || view::draw_request_hold(&e.snapshot).is_some(),
+        !actions.allowed(Action::CacheOutcome) || view::draw_request_hold(snapshot).is_some(),
     );
     journey::hidden("expire-outcome", !actions.allowed(Action::ExpireOutcome));
     let unlocked = app.vault.is_unlocked();
-    disabled(
-        "draft-approve",
-        !unlocked || !actions.allowed(Action::Commit) || !review_allowed(app, e, 1),
-    );
-    disabled(
-        "draft-reject",
-        !unlocked || !actions.allowed(Action::Commit) || !review_allowed(app, e, 2),
-    );
+    for (id, vote) in [("draft-approve", 1), ("draft-reject", 2)] {
+        disabled(
+            id,
+            !unlocked || !actions.allowed(Action::Commit) || !review_allowed(app, e, vote),
+        );
+    }
     let saved = local_record(app, e);
-    let correctable = pending.is_none()
+    let correctable = !pending
         && actions.allowed(Action::Commit)
         && saved.as_ref().is_ok_and(|v| app.vault.can_correct(v));
     let editing = correctable
-        && app
-            .controls
+        && state
             .changing
             .as_ref()
             .is_some_and(|v| saved.as_ref().is_ok_and(|current| current == v));
-    let participation_note = view::participation_block(&e.snapshot, e.eligibility)
-        .map(|block| view::participation_note(block, &moment(e.snapshot.moderator.frozen_until)));
+    let participation_note = view::participation_block(snapshot, e.eligibility)
+        .map(|block| view::participation_note(block, &moment(snapshot.moderator.frozen_until)));
     text(
         "next-step",
-        if pending.is_some() {
+        if pending {
             "Check the unfinished transaction before another send."
         } else if editing {
             "Choose the correction, then Save change. Cancel keeps your saved choice."
@@ -3952,7 +3941,7 @@ fn render_controls(app: &App, journal: &Result<crate::moderator::requests::Famil
         } else if let Some(note) = participation_note.as_deref() {
             note
         } else {
-            view::own_duty(&e.snapshot, e.eligibility)
+            view::own_duty(snapshot, e.eligibility)
         },
     );
     journey::hidden("change-choice", !correctable || editing);
@@ -3981,7 +3970,7 @@ fn render_controls(app: &App, journal: &Result<crate::moderator::requests::Famil
         disabled("draft-approve", true);
         disabled("draft-reject", true);
     }
-    if e.snapshot.vote.settled {
+    if snapshot.vote.settled {
         text(
             "saved-vote",
             "Your vote is settled. No further vote transaction is required for this case.",
@@ -3997,17 +3986,15 @@ fn render_controls(app: &App, journal: &Result<crate::moderator::requests::Famil
     }
     if let Ok(v) = &saved {
         let covered = app.vault.is_backed_up(&v.context()).unwrap_or(false);
+        let choice = view::choice(c.action_type, v.vote);
         text(
             "saved-vote",
-            &if [1, 2].contains(&e.snapshot.vote.committee) {
-                format!(
-                    "Saved choice: {}. Keep recovery until settlement.",
-                    view::choice(c.action_type, v.vote)
-                )
+            &if [1, 2].contains(&snapshot.vote.committee) {
+                format!("Saved choice: {}. Keep recovery until settlement.", choice)
             } else {
                 format!(
                     "Private choice: {}.\n{}",
-                    view::choice(c.action_type, v.vote),
+                    choice,
                     if covered {
                         "Recovery verified."
                     } else {
@@ -4018,8 +4005,8 @@ fn render_controls(app: &App, journal: &Result<crate::moderator::requests::Famil
         );
         disabled(
             "commit-vote",
-            pending.is_some()
-                || app.controls.history_unavailable(app.profile.as_ref())
+            pending
+                || state.history_unavailable(app.profile.as_ref())
                 || !actions.allowed(Action::Commit)
                 || !covered
                 || !review_allowed(app, e, v.vote),
@@ -4029,7 +4016,7 @@ fn render_controls(app: &App, journal: &Result<crate::moderator::requests::Famil
             "saved-vote",
             if saved.as_ref().err() == Some(&"SECRET_MISMATCH") {
                 "The saved vote does not match your on-chain commitment. Import the matching recovery file."
-            } else if [1, 2].contains(&e.snapshot.vote.committee) {
+            } else if [1, 2].contains(&snapshot.vote.committee) {
                 "No saved secret matches your committed vote. Import the recovery file made for this vote."
             } else {
                 "No saved draft for this case, round and committee. Prepare a vote when commit is available, or import an existing recovery file."

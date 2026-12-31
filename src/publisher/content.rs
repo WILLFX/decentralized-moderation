@@ -63,11 +63,7 @@ impl ContentState {
         if code != "UPLOAD_CONTENT_MISMATCH" || current_raw != Some(expected) {
             return false;
         }
-        if let Some(url) = self.preview_url.take() {
-            let _ = web_sys::Url::revoke_object_url(&url);
-        }
-        el("checked-image").remove_attribute("src").unwrap();
-        journey::hidden("checked-preview", true);
+        clear_preview(self.preview_url.take());
         *self = Self {
             local: self.local.take(),
             mismatch: true,
@@ -79,11 +75,8 @@ impl ContentState {
 pub(super) fn clear(a: &Rc<RefCell<App>>) {
     a.borrow_mut().content.forget_selection();
     input("enlarge").set_checked(false);
-    if let Some(url) = a.borrow_mut().content.preview_url.take() {
-        let _ = web_sys::Url::revoke_object_url(&url);
-    }
-    el("checked-image").remove_attribute("src").unwrap();
-    journey::hidden("checked-preview", true);
+    let preview = a.borrow_mut().content.preview_url.take();
+    clear_preview(preview);
     a.borrow_mut().content = ContentState::default();
 
     input("contentack").set_checked(false);
@@ -97,10 +90,11 @@ pub(super) fn description_changed(a: &Rc<RefCell<App>>) {
         input("localack").set_checked(false);
     }
     if a.borrow().content.acknowledged.is_some() {
+        let reason = "The description changed. Confirm it still describes the same inspected content; no reupload is needed.";
         a.borrow_mut().content.acknowledged = None;
-        a.borrow_mut().content.ack_reason = Some("The description changed. Confirm it still describes the same inspected content; no reupload is needed.");
+        a.borrow_mut().content.ack_reason = Some(reason);
         input("contentack").set_checked(false);
-        text("content-ack-help", "The description changed. Confirm it still describes the same inspected content; no reupload is needed.");
+        text("content-ack-help", reason);
     }
 }
 fn raster_type(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
@@ -117,31 +111,42 @@ fn raster_type(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     }
 }
 fn image_url(bytes: &[u8]) -> Result<Option<String>> {
-    let Some((mime, _)) = raster_type(bytes) else {
-        return Ok(None);
-    };
+    raster_type(bytes)
+        .map(|(mime, _)| object_url(bytes, mime))
+        .transpose()
+}
+
+fn object_url(bytes: &[u8], mime: &str) -> Result<String> {
     let parts = js_sys::Array::new();
     parts.push(&js_sys::Uint8Array::from(bytes));
     let options = web_sys::BlobPropertyBag::new();
     options.set_type(mime);
     let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options)
         .map_err(|_| "EXPORT_FAILED")?;
-    web_sys::Url::create_object_url_with_blob(&blob)
-        .map(Some)
-        .map_err(|_| "EXPORT_FAILED")
+    web_sys::Url::create_object_url_with_blob(&blob).map_err(|_| "EXPORT_FAILED")
 }
 
-fn show_checked(a: &Rc<RefCell<App>>) -> Result<()> {
-    if let Some(url) = a.borrow_mut().content.preview_url.take() {
+fn clear_preview(url: Option<String>) {
+    if let Some(url) = url {
         let _ = web_sys::Url::revoke_object_url(&url);
     }
     el("checked-image").remove_attribute("src").unwrap();
     journey::hidden("checked-preview", true);
-    let s = a.borrow();
-    let (r, bytes) = s.content.checked.as_ref().ok_or("CONTENT_BYTES_REQUIRED")?;
-    if reference()?.as_str() != r {
+}
+
+fn checked_bytes(content: &ContentState) -> Result<(&str, &[u8])> {
+    let (saved, bytes) = content.checked.as_ref().ok_or("CONTENT_BYTES_REQUIRED")?;
+    if reference()?.as_str() != saved {
         return Err("CONTENT_INSPECTION_REQUIRED");
     }
+    Ok((saved, bytes))
+}
+
+fn show_checked(a: &Rc<RefCell<App>>) -> Result<()> {
+    let preview = a.borrow_mut().content.preview_url.take();
+    clear_preview(preview);
+    let s = a.borrow();
+    let (_, bytes) = checked_bytes(&s.content)?;
     let Some(url) = image_url(bytes)? else {
         return Ok(());
     };
@@ -679,18 +684,9 @@ fn install_verified(
 
 pub(super) fn download(a: &Rc<RefCell<App>>) -> Result<String> {
     let s = a.borrow();
-    let (r, bytes) = s.content.checked.as_ref().ok_or("CONTENT_BYTES_REQUIRED")?;
-    if *r != reference()? {
-        return Err("CONTENT_INSPECTION_REQUIRED");
-    }
-    let parts = js_sys::Array::new();
-    parts.push(&js_sys::Uint8Array::from(bytes.as_slice()));
-    let options = web_sys::BlobPropertyBag::new();
+    let (r, bytes) = checked_bytes(&s.content)?;
     let (mime, extension) = raster_type(bytes).unwrap_or(("application/octet-stream", "bin"));
-    options.set_type(mime);
-    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options)
-        .map_err(|_| "EXPORT_FAILED")?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(|_| "EXPORT_FAILED")?;
+    let url = object_url(bytes, mime)?;
     let link = doc()
         .create_element("a")
         .unwrap()
@@ -871,20 +867,26 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
     })?;
     Ok(())
 }
+fn place(node: &Element, parent: &Element) {
+    if node.parent_element().as_ref() != Some(parent) {
+        let _ = parent.append_child(node);
+    }
+}
+
 pub(super) fn render(a: &Rc<RefCell<App>>) {
+    use assets::LocalRecovery;
+    use journey::hidden;
     let s = a.borrow();
+    let review = s.journey.view == journey::View::Review;
+    let editor = s.journey.view == journey::View::Editor;
+    let isolated = cfg!(feature = "isolated-publisher");
     let inspection = el("content-inspection");
-    let inspection_host = el(if s.journey.view == journey::View::Review {
+    let inspection_host = el(if review {
         "review-inspection"
     } else {
         "editor-inspection"
     });
-    if inspection
-        .parent_element()
-        .is_none_or(|p| p != inspection_host)
-    {
-        let _ = inspection_host.append_child(&inspection);
-    }
+    place(&inspection, &inspection_host);
     let browser = s
         .upload
         .as_ref()
@@ -895,7 +897,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     let assets = &s.assets;
     let active_label = assets.active_label(&current, input("contentcollection").checked());
     text("active-content", &active_label);
-    journey::hidden("editor-asset", current.is_empty());
+    hidden("editor-asset", current.is_empty());
     let typed = value("reference-entry");
     let is_name =
         !typed.is_empty() && !typed.contains("://") && typed.contains('.') && !typed.contains('/');
@@ -911,24 +913,24 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     let reselect = assets.pending.is_some() && selected.is_none();
     let previous = !assets.file_reference.is_empty()
         && (assets.file_reference != current || input("contentcollection").checked());
-    let recovering = selected.is_some() && assets.recovery != assets::LocalRecovery::None;
+    let recovering = selected.is_some() && assets.recovery != LocalRecovery::None;
     let upload = selected.is_some()
-        && (assets.recovery == assets::LocalRecovery::Retry
-            || assets.pending.is_some() && assets.recovery == assets::LocalRecovery::None);
+        && (assets.recovery == LocalRecovery::Retry
+            || assets.pending.is_some() && assets.recovery == LocalRecovery::None);
     let in_file = browser && !s.journey.reference_route && upload;
     if in_file {
         if let Some(file) = &selected {
             text("storage-file-name", &file.name());
         }
     }
-    journey::hidden("content-upload-actions", !upload);
+    hidden("content-upload-actions", !upload);
     let sending = if browser {
         matches!(storage_action.as_str(), "upload" | "retry")
     } else {
         s.upload.is_some() && !s.content.bee_check
     };
     let needs_inspection = upload && s.content.needs_inspection();
-    journey::hidden(
+    hidden(
         "local-inspection",
         !upload || s.content.local.is_none() || (!needs_inspection && !input("localack").checked()),
     );
@@ -948,7 +950,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             "I inspected this exact content and the description matches it."
         },
     );
-    journey::hidden("use-saved-file", !previous && !recovering);
+    hidden("use-saved-file", !previous && !recovering);
     text(
         "use-saved-file",
         &format!(
@@ -962,8 +964,8 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             }
         ),
     );
-    journey::hidden("keep-content", !assets.replacing() && !recovering);
-    journey::hidden("entry-external-label", cfg!(feature = "isolated-publisher"));
+    hidden("keep-content", !assets.replacing() && !recovering);
+    hidden("entry-external-label", isolated);
     text(
         "keep-content",
         if current.is_empty() {
@@ -972,10 +974,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             "Keep current content"
         },
     );
-    journey::hidden(
-        "entry-collection-label",
-        cfg!(feature = "isolated-publisher"),
-    );
+    hidden("entry-collection-label", isolated);
     text(
         "use-reference",
         if input("entry-collection").checked() || input("entry-external").checked() {
@@ -984,7 +983,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             "Verify & use reference"
         },
     );
-    let pending = if recovering && assets.recovery == assets::LocalRecovery::Retry {
+    let pending = if recovering && assets.recovery == LocalRecovery::Retry {
         "Your matching local file is kept. Retry the read or explicitly upload the same bytes."
             .into()
     } else if recovering {
@@ -1036,10 +1035,10 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             .set_attribute("data-browser-storage", tag)
             .unwrap();
     }
-    journey::hidden("content-storage-inline", !in_file);
-    journey::hidden(
+    hidden("content-storage-inline", !in_file);
+    hidden(
         "isolated-collection",
-        !cfg!(feature = "isolated-publisher") || !input("contentcollection").checked(),
+        !isolated || !input("contentcollection").checked(),
     );
     let tools = el("inspection-tools");
     let host = el(if s.content.candidate.is_some() {
@@ -1047,28 +1046,24 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     } else {
         "active-inspection-tools"
     });
-    if tools.parent_element().is_none_or(|p| p != host) {
-        let _ = host.append_child(&tools);
-    }
-    journey::hidden("inspection-tools", cfg!(feature = "isolated-publisher"));
-    journey::hidden("isolated-limit", !cfg!(feature = "isolated-publisher"));
-    journey::hidden("standalone-limit", cfg!(feature = "isolated-publisher"));
+    place(&tools, &host);
+    hidden("inspection-tools", isolated);
+    hidden("isolated-limit", !isolated);
+    hidden("standalone-limit", isolated);
 
-    journey::hidden("own-bee-setup", browser);
+    hidden("own-bee-setup", browser);
     if let Some(panel) = doc().get_element_by_id("browser-storage") {
-        let host = el(if in_file && s.journey.view == journey::View::Editor {
+        let host = el(if in_file && editor {
             "content-storage-inline"
-        } else if browser && s.journey.view == journey::View::Review {
+        } else if browser && review {
             "review-storage"
         } else {
             "account-storage"
         });
-        if panel.parent_element().is_none_or(|p| p != host) {
-            let _ = host.append_child(&panel);
-        }
+        place(&panel, &host);
         text(
             "postage-resume",
-            if s.journey.view == journey::View::Review {
+            if review {
                 "Back to description"
             } else {
                 match storage_action.as_str() {
@@ -1079,9 +1074,9 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             },
         );
     }
-    let wallet_host = if s.journey.view == journey::View::Review {
+    let wallet_host = if review {
         el("review-wallet-slot")
-    } else if in_file && s.journey.view == journey::View::Editor {
+    } else if in_file && editor {
         doc()
             .get_element_by_id("postage-wallet-slot")
             .unwrap_or_else(|| el("source-wallet-slot"))
@@ -1089,10 +1084,8 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         el("source-wallet-slot")
     };
     let wallet = el("publishing-wallet");
-    if wallet.parent_element().is_none_or(|p| p != wallet_host) {
-        let _ = wallet_host.append_child(&wallet);
-    }
-    journey::hidden("uploadcontent", browser && storage_action == "uploaded");
+    place(&wallet, &wallet_host);
+    hidden("uploadcontent", browser && storage_action == "uploaded");
     text(
         "uploadcontent",
         if !browser {
@@ -1132,12 +1125,12 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     let has_ref = reference().is_ok();
     let external = external_confirmed(&s.content);
     let accessible = s.content.checked.is_some() || external;
-    journey::hidden(
+    hidden(
         "checked-preview",
         s.content.preview_url.is_none() || s.content.mismatch,
     );
-    journey::hidden("downloadcontent", s.content.checked.is_none());
-    journey::hidden(
+    hidden("downloadcontent", s.content.checked.is_none());
+    hidden(
         "checkcontent",
         s.content.checked.is_some() || input("contentcollection").checked(),
     );
@@ -1148,7 +1141,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             "The bytes did not match this reference. Correct the reference or access settings and verify again."
         } else if !has_ref {
             "Upload your file or enter its existing reference first."
-        } else if cfg!(feature = "isolated-publisher") && input("contentcollection").checked() {
+        } else if isolated && input("contentcollection").checked() {
             "This is a collection. Inspect it in standalone Publisher or select a raw file."
         } else if !accessible && input("contentcollection").checked() {
             "This collection must be inspected through the separate viewer. Changing this option is not a verification step."
@@ -1170,7 +1163,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             "Exact content and current description acknowledged."
         },
     );
-    if cfg!(feature = "isolated-publisher") {
+    if isolated {
         text(
             "connect",
             if s.account.is_some() {
@@ -1179,22 +1172,20 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
                 "Connect MetaMask on Chiado"
             },
         );
-        journey::hidden("wallet-picker", true);
-        journey::hidden("picker-label", true);
+        hidden("wallet-picker", true);
+        hidden("picker-label", true);
         if doc().get_element_by_id("postage-return").is_some() {
-            journey::hidden("postage-return", true);
+            hidden("postage-return", true);
         }
     } else if let Some(button) = doc().get_element_by_id("postage-return") {
-        let target = if s.journey.view == journey::View::Review {
+        let target = if review {
             el("review-wallet-slot")
         } else {
             doc().get_element_by_id("browser-storage").unwrap()
         };
-        if button.parent_element().is_none_or(|p| p != target) {
-            let _ = target.append_child(&button);
-        }
-        if s.journey.view == journey::View::Review {
-            journey::hidden(
+        place(&button, &target);
+        if review {
+            hidden(
                 "postage-return",
                 s.wallet_chain.is_none_or(|chain| {
                     s.profile
@@ -1204,13 +1195,11 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             );
             text("postage-return", "Switch selected wallet to Chiado");
             if let Some(status) = doc().get_element_by_id("postage-network-status") {
-                if status.parent_element().is_none_or(|p| p != target) {
-                    let _ = target.append_child(&status);
-                }
+                place(&status, &target);
             }
-            journey::hidden("postage-network-status", s.account.is_some());
+            hidden("postage-network-status", s.account.is_some());
         } else if let Some(status) = doc().get_element_by_id("postage-network-status") {
-            journey::hidden("postage-network-status", false);
+            hidden("postage-network-status", false);
             if let Some(wallet) = doc().get_element_by_id("postage-wallet") {
                 let parent = wallet.parent_element().unwrap();
                 if status.parent_element().is_none_or(|p| p != parent) {
@@ -1219,17 +1208,12 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             }
         }
     }
-    journey::hidden(
+    hidden(
         "publishing-wallet",
-        s.journey.view == journey::View::Review && s.account.is_some()
-            || cfg!(feature = "isolated-publisher") && s.journey.view == journey::View::Editor,
+        review && s.account.is_some() || isolated && editor,
     );
-    journey::hidden(
-        "readfunds",
-        s.journey.view == journey::View::Review
-            || in_file && s.journey.view == journey::View::Editor,
-    );
-    journey::hidden("wallet-capability", wallet::provider().is_ok());
+    hidden("readfunds", review || in_file && editor);
+    hidden("wallet-capability", wallet::provider().is_ok());
     for (id, on) in [
         (
             "uploadcontent",
@@ -1252,11 +1236,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             accessible && !s.content.mismatch && !area("description").value().trim().is_empty(),
         ),
     ] {
-        if on && (!s.busy || id == "downloadcontent") {
-            el(id).remove_attribute("disabled").unwrap();
-        } else {
-            el(id).set_attribute("disabled", "").unwrap();
-        }
+        progress::enabled(id, on && (!s.busy || id == "downloadcontent"));
     }
     let target = viewer_target(&s.content);
     let requested = target
@@ -1264,7 +1244,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         .is_ok_and(|(_, key)| s.content.requested.as_ref() == Some(key));
     let candidate = s.content.candidate.as_ref();
     let blocked = s.content.mismatch && candidate.is_none_or(|(address, _)| address == &current);
-    journey::hidden("accept-external", !requested || blocked);
+    hidden("accept-external", !requested || blocked);
     text(
         "accept-external",
         if candidate.is_some() {

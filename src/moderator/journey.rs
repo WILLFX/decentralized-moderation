@@ -80,11 +80,7 @@ pub(super) struct State {
     pub return_to_vote: Option<Uint256>,
 }
 pub(super) fn hidden(id: &str, yes: bool) {
-    if yes {
-        let _ = element(id).set_attribute("hidden", "");
-    } else {
-        let _ = element(id).remove_attribute("hidden");
-    }
+    let _ = element(id).toggle_attribute_with_force("hidden", yes);
 }
 pub(super) fn focus(id: &str) {
     let e = element(id);
@@ -118,6 +114,23 @@ pub(super) fn show_notice(value: &str) {
     // Their result remains owned by Source, rather than appearing in that task.
     text("notice-source", value);
 }
+impl State {
+    fn navigate(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+    fn dismiss_support(&mut self, user: bool) {
+        self.support = None;
+        self.maintenance = false;
+        self.return_to_vote = None;
+        if user {
+            self.navigate();
+        }
+    }
+}
+
+fn maintenance_dialog() -> web_sys::HtmlDialogElement {
+    element("maintenance-dialog").unchecked_into()
+}
 pub(super) fn show(app: &Rc<RefCell<App>>, view: View, user: bool) {
     {
         let mut a = app.borrow_mut();
@@ -133,16 +146,9 @@ pub(super) fn show(app: &Rc<RefCell<App>>, view: View, user: bool) {
             a.controls.remember_position();
         }
         a.controls.journey.view = view;
-        a.controls.journey.support = None;
-        a.controls.journey.maintenance = false;
-        a.controls.journey.return_to_vote = None;
-        if user {
-            a.controls.journey.revision = a.controls.journey.revision.wrapping_add(1);
-        }
+        a.controls.journey.dismiss_support(user);
     }
-    element("maintenance-dialog")
-        .unchecked_into::<web_sys::HtmlDialogElement>()
-        .close();
+    maintenance_dialog().close();
     if view == View::Home && user {
         if let Ok(history) = web_sys::window().unwrap().history() {
             let _ = history.push_state_with_url(&JsValue::NULL, "", Some("#home"));
@@ -159,36 +165,31 @@ pub(super) fn open_support(app: &Rc<RefCell<App>>, support: Support) {
     {
         let mut a = app.borrow_mut();
         a.controls.pending_import = None;
-        a.controls.journey.focus_return = if a.controls.journey.maintenance {
+        let c = &mut a.controls;
+        let j = &mut c.journey;
+        j.focus_return = if j.maintenance {
             Some("account-menu-summary".into())
         } else {
             document().active_element().map(|e| e.id())
         };
-        a.controls.journey.support = Some(support);
-        if a.controls.journey.maintenance || support != Support::Recovery {
-            a.controls.journey.return_to_vote = None;
+        j.support = Some(support);
+        if j.maintenance || support != Support::Recovery {
+            j.return_to_vote = None;
         }
-        a.controls.journey.revision = a.controls.journey.revision.wrapping_add(1);
-        if support == Support::Recovery
-            && a.controls.journey.view == View::Case
-            && !a.controls.journey.maintenance
-        {
-            a.controls.journey.return_to_vote =
-                a.controls.selected.as_ref().map(|e| e.snapshot.case_id);
+        j.navigate();
+        if support == Support::Recovery && j.view == View::Case && !j.maintenance {
+            j.return_to_vote = c.selected.as_ref().map(|e| e.snapshot.case_id);
         }
     }
     render(&app.borrow());
+    let dialog = maintenance_dialog();
     if app.borrow().controls.journey.maintenance {
-        let dialog = element("maintenance-dialog").unchecked_into::<web_sys::HtmlDialogElement>();
         let _ = dialog.set_attribute("aria-labelledby", support.heading());
         if !dialog.open() {
             let _ = dialog.show_modal();
         }
-    } else {
-        let dialog = element("maintenance-dialog").unchecked_into::<web_sys::HtmlDialogElement>();
-        if dialog.open() {
-            dialog.close();
-        }
+    } else if dialog.open() {
+        dialog.close();
     }
     focus(support.heading());
     if matches!(support, Support::Stake | Support::Records) && !app.borrow().wallet.connected {
@@ -223,20 +224,15 @@ fn close_support(app: &Rc<RefCell<App>>) {
     let target = {
         let mut a = app.borrow_mut();
         a.controls.pending_import = None;
-        a.controls.journey.support = None;
-        a.controls.journey.maintenance = false;
-        a.controls.journey.return_to_vote = None;
-        a.controls.journey.revision = a.controls.journey.revision.wrapping_add(1);
+        a.controls.journey.dismiss_support(true);
         if !a.busy {
             a.controls.pending = None;
             a.controls.journey.operation = None;
-        clear_action_review();
+            clear_action_review();
         }
         a.controls.journey.focus_return.take()
     };
-    element("maintenance-dialog")
-        .unchecked_into::<web_sys::HtmlDialogElement>()
-        .close();
+    maintenance_dialog().close();
     render(&app.borrow());
     if let Some(id) = target.filter(|id| {
         document()
@@ -246,6 +242,12 @@ fn close_support(app: &Rc<RefCell<App>>) {
         focus(&id);
     } else {
         focus_current(&app.borrow());
+    }
+}
+fn place(id: &str, host: &web_sys::Element) {
+    let child = element(id);
+    if child.parent_element().is_none_or(|p| p.id() != host.id()) {
+        let _ = host.append_child(&child);
     }
 }
 fn support_panels(app: &App) {
@@ -263,29 +265,19 @@ fn support_panels(app: &App) {
         Support::Recovery,
         Support::Records,
     ] {
-        let panel = element(support.panel());
         let active = (j.support == Some(support)
             && (support != Support::Stake || app.wallet.connected))
             || (!app.wallet.connected
                 && support == Support::Wallet
                 && matches!(j.support, Some(Support::Stake | Support::Records)));
-        let destination = if active {
-            host.clone()
+        if active {
+            place(support.panel(), &host);
         } else {
-            element("support-store")
-        };
-        if panel
-            .parent_element()
-            .is_none_or(|p| p.id() != destination.id())
-        {
-            let _ = destination.append_child(&panel);
+            place(support.panel(), &element("support-store"));
         }
         hidden(support.panel(), !active);
     }
-    let close = element("close-task-support");
-    if close.parent_element().is_none_or(|p| p.id() != host.id()) {
-        let _ = host.append_child(&close);
-    }
+    place("close-task-support", &host);
     hidden("close-task-support", j.support.is_none());
 }
 pub(super) fn now() -> Option<f64> {
@@ -305,46 +297,46 @@ pub(super) fn render(app: &App) {
 pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests::Family>) {
     monitoring(app);
     super::inline_image::render(app);
-    let j = &app.controls.journey;
+    let c = &app.controls;
+    let j = &c.journey;
+    let current = c.case_current;
+    let e = c.selected.as_ref();
+    let reading = c.reading.as_ref();
+    let recovery = j.support == Some(Support::Recovery);
+
     hidden("case-back", j.view != View::Case);
     // Home entry points keep the same position with or without a wallet.
     support_panels(app);
-    hidden(
-        "stale-case",
-        j.view != View::Case || app.controls.selected.is_none() || app.controls.case_current,
-    );
+    hidden("stale-case", j.view != View::Case || e.is_none() || current);
     text(
         "stale-case-note",
-        if app.controls.case_needs_review {
+        if c.case_needs_review {
             "The round or review material changed. Your previous review is retained. Refresh the current case to review the change before acting."
         } else {
             "Current case evidence is not verified. Refresh it before reviewing or acting; saved choices and acknowledgements are retained."
         },
     );
-    hidden("review-acknowledgements", !app.controls.case_current);
+    hidden("review-acknowledgements", !current);
     hidden("case-continue", true);
-    disabled("case-continue", app.busy || app.controls.case_loading);
-    hidden("cancel-case-read", !app.controls.case_loading);
-    if app.controls.case_loading {
+    disabled("case-continue", app.busy || c.case_loading);
+    hidden("cancel-case-read", !c.case_loading);
+    if c.case_loading {
         text("case-note", "Loading authenticated case material…");
     }
     stake::render(app, journal);
     text("lookup-source",&app.profile.as_ref().map(|p|format!("Looking in contract {}. Saved-work links select their original contract automatically.",p.deployment.moderation.address)).unwrap_or_default());
     text(
         "cancel-home-read",
-        if app.controls.home_paused {
+        if c.home_paused {
             "Resume case discovery"
         } else {
             "Pause case discovery"
         },
     );
     hidden("cancel-home-read", false);
-    hidden(
-        "load-cases",
-        app.controls.home_paused || !app.controls.discovery_error,
-    );
-    hidden("my-work", !app.controls.work_error);
-    hidden("next-cases", app.controls.next.is_none());
+    hidden("load-cases", c.home_paused || !c.discovery_error);
+    hidden("my-work", !c.work_error);
+    hidden("next-cases", c.next.is_none());
     let vote_backup = backup_is_vote_step(app);
     let covered = vote_backup && selected(app)
         .and_then(|e| local_record(app, e))
@@ -355,12 +347,9 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
     } else {
         "Select a saved recovery file"
     });
-    let restoring = j.support == Some(Support::Recovery) && j.restore_backup;
+    let restoring = recovery && j.restore_backup;
     hidden("vault-duty", restoring || j.maintenance);
-    hidden(
-        "backup-heading",
-        restoring || (j.maintenance && j.support == Some(Support::Recovery)),
-    );
+    hidden("backup-heading", restoring || (j.maintenance && recovery));
     text(
         "backup-password-help",
         if app.vault.is_unlocked() {
@@ -369,16 +358,16 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
             "Enter the password used to protect this backup."
         },
     );
-    text("unlock-vault", if app.vault.has_saved_data() == Ok(false) {
-        "Create private storage"
-    } else {
-        "Unlock private storage"
-    });
-    let unlocking_new = j.view == View::Case
-        && !j.maintenance
-        && j.support == Some(Support::Recovery)
-        && !j.restore_backup
-        && !vote_backup;
+    text(
+        "unlock-vault",
+        if app.vault.has_saved_data() == Ok(false) {
+            "Create private storage"
+        } else {
+            "Unlock private storage"
+        },
+    );
+    let unlocking_new =
+        j.view == View::Case && !j.maintenance && recovery && !j.restore_backup && !vote_backup;
     hidden("export-vault", restoring || unlocking_new);
     hidden("verify-backup", restoring || unlocking_new);
     text("verify-backup", "Verify selected file");
@@ -403,7 +392,7 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
         },
     );
     if let Some(id) = j.return_to_vote.filter(|_| {
-        app.controls.selected.as_ref().is_some_and(|e| {
+        e.is_some_and(|e| {
             [1, 2].contains(&e.snapshot.vote.committee)
                 && Uint256::hex(&e.snapshot.vote.commitment).is_ok_and(|v| v != Uint256::ZERO)
         })
@@ -443,41 +432,25 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
         },
     );
     if j.view != View::Case {
-        let backup = element("backup-controls");
-        if backup
-            .parent_element()
-            .is_none_or(|p| p.id() != "backup-home")
-        {
-            let _ = element("backup-home").append_child(&backup);
-        }
+        place("backup-controls", &element("backup-home"));
         hidden("backup-controls", false);
     }
     let _ = element("moderator-skip").set_attribute("href", &format!("#{}", j.view.heading()));
-    let nodes = element("app").query_selector_all("[data-view]").unwrap();
-    for i in 0..nodes.length() {
-        if let Some(node) = nodes
-            .item(i)
-            .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
+    let root = element("app");
+    for (attribute, link) in [("data-view", false), ("data-view-link", true)] {
+        let nodes = root.query_selector_all(&format!("[{attribute}]")).unwrap();
+        for node in
+            (0..nodes.length()).filter_map(|i| nodes.item(i)?.dyn_into::<web_sys::Element>().ok())
         {
-            if node.get_attribute("data-view").as_deref() == Some(j.view.name()) {
-                let _ = node.remove_attribute("hidden");
+            let active = node.get_attribute(attribute).as_deref() == Some(j.view.name());
+            if link {
+                if active {
+                    let _ = node.set_attribute("aria-current", "page");
+                } else {
+                    let _ = node.remove_attribute("aria-current");
+                }
             } else {
-                let _ = node.set_attribute("hidden", "");
-            }
-        }
-    }
-    let nodes = element("app")
-        .query_selector_all("[data-view-link]")
-        .unwrap();
-    for i in 0..nodes.length() {
-        if let Some(node) = nodes
-            .item(i)
-            .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
-        {
-            if node.get_attribute("data-view-link").as_deref() == Some(j.view.name()) {
-                let _ = node.set_attribute("aria-current", "page");
-            } else {
-                let _ = node.remove_attribute("aria-current");
+                let _ = node.toggle_attribute_with_force("hidden", !active);
             }
         }
     }
@@ -513,14 +486,10 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
     hidden(
         "work-setup",
         app.wallet.connected
-            || j.view == View::Home
-                && j.support == Some(Support::Recovery)
-                && j.restore_backup
-                && !j.maintenance,
+            || j.view == View::Home && recovery && j.restore_backup && !j.maintenance,
     );
     hidden("work-connected", !app.wallet.connected);
-    let tx = app
-        .controls
+    let tx = c
         .last_transaction
         .as_ref()
         .filter(|tx| tx.hash.eq_ignore_ascii_case(&input("receipt-hash").value()));
@@ -553,7 +522,6 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
             || !app.wallet.connected,
     );
 
-    let e = app.controls.selected.as_ref();
     // Keep existing receipt recovery beside the current duty, including after reload.
     // Home and case-loading states retain their original feedback locations.
     for (id, fallback) in [
@@ -575,43 +543,31 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
     hidden(
         "resume-selected-case",
         j.view == View::Case
-            || e.is_none()
-                && app.controls.reading.is_none()
-                && j.follow_case.is_none()
-                && app.controls.resume.is_none(),
+            || e.is_none() && reading.is_none() && j.follow_case.is_none() && c.resume.is_none(),
     );
+    let resume = e
+        .map(|e| e.snapshot.case_id)
+        .or(j.follow_case)
+        .or_else(|| c.resume.as_ref().map(|r| r.id));
     text(
         "resume-selected-case",
-        &e.map(|e| format!("Resume Case {}", e.snapshot.case_id))
-            .or_else(|| j.follow_case.map(|id| format!("Resume Case {id}")))
-            .or_else(|| {
-                app.controls
-                    .resume
-                    .as_ref()
-                    .map(|r| format!("Resume Case {}", r.id))
-            })
+        &resume
+            .map(|id| format!("Resume Case {id}"))
             .unwrap_or_default(),
     );
-    hidden("operator-section", e.is_none());
-    hidden("challenge-section", e.is_none());
-    hidden("case-content", e.is_none());
+    for id in ["operator-section", "challenge-section", "case-content"] {
+        hidden(id, e.is_none());
+    }
     hidden(
         "case-empty",
-        e.is_some()
-            || app.controls.reading.is_some()
-            || app.controls.case_loading
-            || j.follow_case.is_some(),
+        e.is_some() || reading.is_some() || c.case_loading || j.follow_case.is_some(),
     );
     hidden(
         "resume-case",
         j.follow_case.is_none()
-            || app.controls.case_loading
+            || c.case_loading
             || e.is_some()
-            || app
-                .controls
-                .reading
-                .as_ref()
-                .is_some_and(|r| r.review.is_some()),
+            || c.reading.as_ref().is_some_and(|r| r.review.is_some()),
     );
     text(
         "resume-case",
@@ -623,14 +579,14 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
     );
     text(
         "case-back",
-        if e.is_none() && app.controls.reading.is_none() && j.follow_case.is_some() {
+        if e.is_none() && reading.is_none() && j.follow_case.is_some() {
             "Back to lookup"
         } else {
             "Workspace"
         },
     );
     removal_status(app, e);
-    let reading = app.controls.reading.as_ref();
+
     let header = e.map(|e| {
         let s = &e.snapshot;
         let profile: &ModeratorProfile = app.profile.as_ref().unwrap();
@@ -646,7 +602,7 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
         text("case-question", &view::question(case));
         let topics = match meta {
             Some(m) => format!("Topics: {}", m.topics.join(" · ")),
-            None if app.controls.review_loading => "Loading description and topic names…".into(),
+            None if c.review_loading => "Loading description and topic names…".into(),
             None => "Topic names unavailable. Retry the review material.".into(),
         };
         text("case-topics", &topics);
@@ -655,13 +611,13 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
         }
     } else {
         let title = match j.follow_case {
-            Some(id) if app.controls.case_loading => format!("Looking up case {id}"),
+            Some(id) if c.case_loading => format!("Looking up case {id}"),
             Some(id) => format!("Case {id}"),
             None => "Case workspace".into(),
         };
         text("case-title", &title);
     }
-    let show_note = app.controls.reading.as_ref().is_some_and(|reading| {
+    let show_note = reading.is_some_and(|reading| {
         reading
             .review
             .as_ref()
@@ -675,33 +631,31 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
             crate::browser::presentation::CHIADO_DEC18_NOTE,
         );
     }
-    if e.is_none() && app.controls.reading.is_some() {
+    if e.is_none() && reading.is_some() {
         public_case(app);
         return;
     }
-    if e.is_none() || !app.controls.case_current {
+    if e.is_none() || !current {
         crate::browser::presentation::clear_tally(&element("case-tally"));
     }
     if let Some(e) = e {
         let s = &e.snapshot;
-        outcome(&s.case, s.source.number, app.controls.case_current);
-        if app.controls.case_current {
+        outcome(&s.case, s.source.number, current);
+        if current {
             crate::browser::presentation::tally(element("case-tally"), app.profile.as_ref().unwrap(),
                 s.case_id, &s.case, &s.source, e.target_moderation.as_deref(), s.outcome_recovery.as_ref());
         }
         let actions = case_actions(s, e.eligibility);
         hidden(
             "load-review",
-            !app.controls.case_current
-                || app
-                    .controls
-                    .review
+            !current
+                || c.review
                     .as_ref()
                     .is_some_and(|r| r.metadata_valid && r.guidelines_valid),
         );
         text(
             "load-review",
-            if app.controls.review_loading {
+            if c.review_loading {
                 "Loading materials…"
             } else {
                 "Retry materials"
@@ -721,7 +675,7 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
         );
         hidden(
             "challenge-section",
-            !app.controls.case_current || !actions.allowed(Action::Challenge),
+            !current || !actions.allowed(Action::Challenge),
         );
         hidden("challenge-limit", e.challenge_bound);
         hidden(
@@ -748,7 +702,7 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
         let recorded = Uint256::hex(&s.vote.commitment).is_ok_and(|n| n != Uint256::ZERO);
         hidden(
             "review-acknowledgements",
-            !app.controls.case_current || recorded || ![1, 2].contains(&s.case.phase),
+            !current || recorded || ![1, 2].contains(&s.case.phase),
         );
         review_slot(recorded);
         text(
@@ -761,7 +715,7 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
         );
         text(
             "case-state",
-            &if app.controls.case_current {
+            &if current {
                 view::phase_label(s).to_owned()
             } else {
                 format!("Last verified: {}", view::phase_label(s))
@@ -857,35 +811,32 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
         );
         hidden(
             "participation-links",
-            participation.is_none()
-                || !app.controls.case_current
-                || j.support == Some(Support::Stake),
+            participation.is_none() || !current || j.support == Some(Support::Stake),
         );
         hidden("participation-stake", !stake_route);
         hidden("participation-browse", stake_route);
-        let prepare = app.controls.case_current && !recorded && actions.allowed(Action::Commit) && review_opportunity(e);
-        let host = element(
-            if j.view == View::Case && prepare && j.support != Some(Support::Recovery) {
-                "commit-backup-slot"
-            } else {
-                "backup-home"
-            },
-        );
-        let backup = element("backup-controls");
-        if backup.parent_element().is_none_or(|p| p.id() != host.id()) {
-            let _ = host.append_child(&backup);
-        }
+        let prepare =
+            current && !recorded && actions.allowed(Action::Commit) && review_opportunity(e);
+        let host = element(if j.view == View::Case && prepare && !recovery {
+            "commit-backup-slot"
+        } else {
+            "backup-home"
+        });
+        place("backup-controls", &host);
         let terminal = matches!(s.case.phase, 5 | 6);
-        let refund = app.controls.case_current && actions.allowed(Action::WithdrawRefund);
-        let advance = app.controls.case_current && [
-            Action::CloseCommitA,
-            Action::CloseCommitB,
-            Action::CloseReveal,
-            Action::Draw,
-            Action::CacheOutcome,
-            Action::ExpireOutcome,
-            Action::CloseChallenge,
-        ].iter().any(|action| actions.allowed(*action));
+        let refund = current && actions.allowed(Action::WithdrawRefund);
+        let advance = current
+            && [
+                Action::CloseCommitA,
+                Action::CloseCommitB,
+                Action::CloseReveal,
+                Action::Draw,
+                Action::CacheOutcome,
+                Action::ExpireOutcome,
+                Action::CloseChallenge,
+            ]
+            .iter()
+            .any(|action| actions.allowed(*action));
         hidden("operator-section", terminal && !refund);
         hidden("operator-route", !advance && !refund);
         if !refund {
@@ -895,17 +846,19 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
         hidden("operator-explanation", terminal);
         hidden("advance-hint", terminal);
         hidden("operator-refund-summary", !refund);
-        text("operator-route", if terminal {
-            "Optional submission refund"
+        let (route, heading, progress) = if terminal {
+            let refund = "Optional submission refund";
+            (refund, refund, "Return the submission fee")
         } else {
-            "View optional case actions"
-        });
-        text("operator-heading", if terminal {
-            "Optional submission refund"
-        } else {
-            "Optional: help complete this case"
-        });
-        text("progress-heading", if terminal { "Return the submission fee" } else { "Advance the case" });
+            (
+                "View optional case actions",
+                "Optional: help complete this case",
+                "Advance the case",
+            )
+        };
+        text("operator-route", route);
+        text("operator-heading", heading);
+        text("progress-heading", progress);
         let saved = local_record(app, e);
         hidden(
             "reveal-result",
@@ -913,11 +866,9 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
         );
         hidden(
             "backup-controls",
-            j.view == View::Case
-                && j.support != Some(Support::Recovery)
-                && (saved.is_err() || !app.vault.is_unlocked()),
+            j.view == View::Case && !recovery && (saved.is_err() || !app.vault.is_unlocked()),
         );
-        let editing = app.controls.changing.as_ref().is_some_and(|old| {
+        let editing = c.changing.as_ref().is_some_and(|old| {
             saved.as_ref().is_ok_and(|v| v == old) && app.vault.can_correct(old)
         });
         let reviewed = j.reviewed && review_allowed(app, e, 2);
@@ -928,7 +879,7 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
         hidden("commit-controls", !prepare || saved.is_err() || editing);
         hidden("saved-vote-section", saved.is_err());
         if j.support != Some(Support::Stake)
-            && app.controls.case_current
+            && current
             && !recorded
             && (1..=2).contains(&s.case.phase)
             && saved.is_err()
@@ -946,10 +897,7 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
                     "Choose your decision below"
                 },
             );
-            if reviewed && app.vault.is_unlocked() && prepare {
-                hidden("case-continue", true);
-            }
-            if s.moderator.staked && !prepare {
+            if reviewed && app.vault.is_unlocked() && prepare || s.moderator.staked && !prepare {
                 hidden("case-continue", true);
             }
         }
@@ -978,7 +926,7 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
         if !view::reveal_task(s) {
             hidden(
                 "unlock-saved-vote",
-                !(app.controls.case_current
+                !(current
                     && view::can_return_to_reveal(s)
                     && (!app.vault.is_unlocked() || saved.is_err())),
             );
@@ -1006,18 +954,16 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
             String::new()
         });
 
+        let summary = view::settlement_summary(s);
         text(
             "settlement-summary",
-            &if app.controls.case_current {
-                view::settlement_summary(s)
+            &if current {
+                summary
             } else {
-                format!(
-                    "Previous evidence only: {} Refresh the case before acting.",
-                    view::settlement_summary(s)
-                )
+                format!("Previous evidence only: {summary} Refresh the case before acting.")
             },
         );
-        if app.controls.case_current && s.vote.settled {
+        if current && s.vote.settled {
             for id in [
                 "saved-vote-section",
                 "commit-controls",
@@ -1028,14 +974,14 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
             ] {
                 hidden(id, true);
             }
-            if j.support != Some(Support::Recovery) && !j.maintenance {
+            if !recovery && !j.maintenance {
                 hidden("backup-controls", true);
             }
         } else if s.case.phase == 4 {
             text("settlement-heading", "Your vote · awaiting final outcome");
         }
 
-        if !app.controls.case_current {
+        if !current {
             hidden("progress-controls", true);
             text(
                 "case-timing",
@@ -1257,7 +1203,7 @@ fn elapsed_with(app:&App){
         );
         let time = prior_window
             .map(historical_window)
-            .unwrap_or_else(|| historical_time(&e.snapshot, e.reveal_schedule.as_ref()));
+            .unwrap_or_else(|| timing(&e.snapshot, e.reveal_schedule.as_ref(), true));
         text(
             "case-timing",
             &format!(
@@ -1366,11 +1312,7 @@ fn field(card: &web_sys::Element, selector: &str, value: &str) {
     if node.text_content().as_deref() != Some(value) {
         node.set_text_content(Some(value));
     }
-    if value.is_empty() {
-        let _ = node.set_attribute("hidden", "");
-    } else {
-        let _ = node.remove_attribute("hidden");
-    }
+    let _ = node.toggle_attribute_with_force("hidden", value.is_empty());
 }
 fn action(button: &web_sys::Element, id: Uint256, contract: &str, label: &str) {
     button
@@ -1384,24 +1326,22 @@ fn action(button: &web_sys::Element, id: Uint256, contract: &str, label: &str) {
     }
 }
 
-fn timing(e: &evidence::Participation) -> String {
-    let s = &e.snapshot;
-    if let Some(t) = e
-        .reveal_schedule
-        .as_ref()
-        .filter(|_| view::can_return_to_reveal(s))
-    {
+fn timing(s: &CaseSnapshot, schedule: Option<&RevealSchedule>, historical: bool) -> String {
+    if let Some(t) = schedule.filter(|_| view::can_return_to_reveal(s)) {
         if s.case.phase == 2 && s.case.commits_b >= 3 {
-            return format!(
-                "Reveal opens {} · Due by {}",
-                moment(t.opens_at),
-                moment(t.deadline)
-            );
+            let (opens, deadline) = (moment(t.opens_at), moment(t.deadline));
+            return if historical {
+                format!("Previous reveal window: {opens} to {deadline}")
+            } else {
+                format!("Reveal opens {opens} · Due by {deadline}")
+            };
         }
-        return format!(
-            "Check back by {} · Timing can change",
-            moment(earliest_reveal(s, t))
-        );
+        let earliest = moment(earliest_reveal(s, t));
+        return if historical {
+            format!("Earlier check-back estimate: {earliest}. Reveal time unverified.")
+        } else {
+            format!("Check back by {earliest} · Timing can change")
+        };
     }
     view::deadline(s)
         .map(|(label, at)| format!("{label} · {}", moment(at)))
@@ -1419,25 +1359,6 @@ fn duty_status(
     row.status(s.source.timestamp, wall(), end)
 }
 
-fn historical_time(s: &CaseSnapshot, schedule: Option<&RevealSchedule>) -> String {
-    if let Some(t) = schedule.filter(|_| view::can_return_to_reveal(s)) {
-        if s.case.phase == 2 && s.case.commits_b >= 3 {
-            return format!(
-                "Previous reveal window: {} to {}",
-                moment(t.opens_at),
-                moment(t.deadline)
-            );
-        }
-        return format!(
-            "Earlier check-back estimate: {}. Reveal time unverified.",
-            moment(earliest_reveal(s, t))
-        );
-    }
-    view::deadline(s)
-        .map(|(label, at)| format!("{label} · {}", moment(at)))
-        .unwrap_or_default()
-}
-
 fn work_time(e: &evidence::Participation, status: monitor::Status) -> String {
     let s = &e.snapshot;
     let line = if reveal_due(e) {
@@ -1447,14 +1368,14 @@ fn work_time(e: &evidence::Participation, status: monitor::Status) -> String {
             s.case.phase_deadline.saturating_sub(wall()),
         )
     } else if status != monitor::Status::Verified {
-        let prior = historical_time(s, e.reveal_schedule.as_ref());
+        let prior = timing(s, e.reveal_schedule.as_ref(), true);
         if prior.is_empty() {
             "Last verified status".into()
         } else {
             format!("Last verified · {prior}")
         }
     } else {
-        timing(e)
+        timing(s, e.reveal_schedule.as_ref(), false)
     };
     let at = format!("Block {} · {}", s.source.number, moment(s.source.timestamp));
     if line.is_empty() {
@@ -2720,11 +2641,14 @@ fn public_status(app: &App, r: &Reading) {
 }
 
 fn review_slot(recorded: bool) {
-    let docs = element("review-documents");
-    let slot = element(if recorded { "review-reference-slot" } else { "review-first-slot" });
-    if docs.parent_element().is_none_or(|p| p.id() != slot.id()) {
-        let _ = slot.append_child(&docs);
-    }
+    place(
+        "review-documents",
+        &element(if recorded {
+            "review-reference-slot"
+        } else {
+            "review-first-slot"
+        }),
+    );
 }
 
 fn public_case(app: &App) {

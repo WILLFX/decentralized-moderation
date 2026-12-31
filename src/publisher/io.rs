@@ -104,18 +104,39 @@ pub(super) async fn upload(config: &Value, draft: &Draft, retry: bool) -> Result
 pub(super) async fn upload_bytes(config: &Value, bytes: &[u8], reference: &str) -> Result<()> {
     send_bytes(config, bytes, reference, "swarmUploadBytes").await
 }
-async fn send_bytes(config: &Value, bytes: &[u8], reference: &str, method: &str) -> Result<()> {
-    if config["browser"] == true {
-        let readback = super::storage::invoke(method, bytes, reference).await?;
-        if readback != bytes {
-            return Err("UPLOAD_CONTENT_MISMATCH");
-        }
-        return swarm_core::review::verify_reference(&readback, reference).map_err(|e| e.0);
-    }
+fn bytes_url(config: &Value, reference: &str) -> Result<String> {
     let endpoint = config["endpoint"]
         .as_str()
         .ok_or("UPLOAD_CONFIG_REQUIRED")?;
-    let url = swarm_core::review::resource_url(endpoint, "bytes", reference).map_err(|e| e.0)?;
+    swarm_core::review::resource_url(endpoint, "bytes", reference).map_err(|e| e.0)
+}
+
+fn read_request(config: &Value, error: &'static str) -> Result<web_sys::RequestInit> {
+    let init = web_sys::RequestInit::new();
+    let h = web_sys::Headers::new().map_err(|_| error)?;
+    h.set("Accept", "application/octet-stream")
+        .map_err(|_| error)?;
+    h.set("swarm-redundancy-level", "0").map_err(|_| error)?;
+    if let Some(auth) = config["authorization"].as_str() {
+        h.set("Authorization", auth).map_err(|_| error)?;
+    }
+    init.set_headers(h.as_ref());
+    Ok(init)
+}
+
+async fn browser_readback(method: &str, bytes: &[u8], reference: &str) -> Result<()> {
+    let readback = super::storage::invoke(method, bytes, reference).await?;
+    if readback != bytes {
+        return Err("UPLOAD_CONTENT_MISMATCH");
+    }
+    swarm_core::review::verify_reference(&readback, reference).map_err(|e| e.0)
+}
+
+async fn send_bytes(config: &Value, bytes: &[u8], reference: &str, method: &str) -> Result<()> {
+    if config["browser"] == true {
+        return browser_readback(method, bytes, reference).await;
+    }
+    let url = bytes_url(config, reference)?;
     let post = url.rsplit_once('/').ok_or("INVALID_UPLOAD_ENDPOINT")?.0;
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
@@ -164,30 +185,10 @@ async fn send_bytes(config: &Value, bytes: &[u8], reference: &str, method: &str)
 }
 pub(super) async fn verify_upload(config: &Value, bytes: &[u8], reference: &str) -> Result<()> {
     if config["browser"] == true {
-        let readback = super::storage::invoke("swarmVerifyUpload", bytes, reference).await?;
-        if readback != bytes {
-            return Err("UPLOAD_CONTENT_MISMATCH");
-        }
-        return swarm_core::review::verify_reference(&readback, reference).map_err(|e| e.0);
+        return browser_readback("swarmVerifyUpload", bytes, reference).await;
     }
-    let endpoint = config["endpoint"]
-        .as_str()
-        .ok_or("UPLOAD_CONFIG_REQUIRED")?;
-    let url = swarm_core::review::resource_url(endpoint, "bytes", reference).map_err(|e| e.0)?;
-    let get = web_sys::RequestInit::new();
-    let read_headers = web_sys::Headers::new().map_err(|_| "UPLOAD_FAILED")?;
-    read_headers
-        .set("Accept", "application/octet-stream")
-        .map_err(|_| "UPLOAD_FAILED")?;
-    read_headers
-        .set("swarm-redundancy-level", "0")
-        .map_err(|_| "UPLOAD_FAILED")?;
-    if let Some(auth) = config["authorization"].as_str() {
-        read_headers
-            .set("Authorization", auth)
-            .map_err(|_| "UPLOAD_FAILED")?;
-    }
-    get.set_headers(read_headers.as_ref());
+    let url = bytes_url(config, reference)?;
+    let get = read_request(config, "UPLOAD_FAILED")?;
     let (status, readback) = crate::browser::transport::fetch_with_status(
         &url,
         &get,
@@ -204,21 +205,8 @@ pub(super) async fn verify_upload(config: &Value, bytes: &[u8], reference: &str)
     Ok(())
 }
 pub(super) async fn content_bytes(config: &Value, reference: &str) -> Result<Vec<u8>> {
-    let endpoint = config["endpoint"]
-        .as_str()
-        .ok_or("UPLOAD_CONFIG_REQUIRED")?;
-    let url = swarm_core::review::resource_url(endpoint, "bytes", reference).map_err(|e| e.0)?;
-    let init = web_sys::RequestInit::new();
-    let h = web_sys::Headers::new().map_err(|_| "RESOURCE_READ_FAILED")?;
-    h.set("Accept", "application/octet-stream")
-        .map_err(|_| "RESOURCE_READ_FAILED")?;
-    h.set("swarm-redundancy-level", "0")
-        .map_err(|_| "RESOURCE_READ_FAILED")?;
-    if let Some(auth) = config["authorization"].as_str() {
-        h.set("Authorization", auth)
-            .map_err(|_| "RESOURCE_READ_FAILED")?;
-    }
-    init.set_headers(h.as_ref());
+    let url = bytes_url(config, reference)?;
+    let init = read_request(config, "RESOURCE_READ_FAILED")?;
     crate::browser::transport::fetch(&url, &init, swarm_core::review::MAX_REVIEW_BYTES).await
 }
 pub(super) async fn submission_receipt(

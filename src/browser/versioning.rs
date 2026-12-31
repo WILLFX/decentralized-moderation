@@ -77,6 +77,7 @@ pub(crate) async fn case(
     pin: &Value,
     id: Uint256,
     c: &CaseInfo,
+    refund: Option<core::RefundEvidence<'_>>,
 ) -> Result<Option<String>> {
     let Some(family) = &p.deployment.persistent else {
         return Ok(None);
@@ -90,7 +91,7 @@ pub(crate) async fn case(
         &args,
     )
     .await?;
-    core::verify_registration(&p.deployment, c, &raw).map_err(|e| e.0)
+    core::verify_registration_at(&p.deployment, c, &raw, refund).map_err(|e| e.0)
 }
 pub(crate) async fn active_address(p: &ModeratorProfile, pin: &Value) -> Result<Option<String>> {
     let Some(family) = &p.deployment.persistent else {

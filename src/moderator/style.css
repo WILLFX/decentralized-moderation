@@ -163,6 +163,8 @@ html:has(#workspace-alert:not([hidden])) { scroll-padding-top: 12rem; }
 #maintenance-body .recovery-layout, .task-support .recovery-layout { display: block; }
 .action-review-copy { white-space: pre-line; overflow-wrap: anywhere; }
 #submitted-image-preview { margin: 1rem 0; }
+#submitted-reference { user-select: all; overflow-wrap: anywhere; }
+#submitted-text { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 #submitted-image:not([hidden]) { display: block; max-width: 100%; max-height: min(52vh, 520px); width: auto; height: auto; object-fit: contain; margin: 0 auto .5rem; }
 .stake-summary { padding: 1rem; border-radius: var(--radius); background: var(--soft); }
 #stake-section[data-active="true"] .stake-summary { background: var(--success-bg); color: var(--success-ink); }

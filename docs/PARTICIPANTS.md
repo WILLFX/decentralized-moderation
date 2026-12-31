@@ -30,29 +30,34 @@ Each Chiado transaction also needs test xDAI for gas. An allowance lets a contra
 
 ## Request removal
 
-In Publisher, choose **More → Request removal**. Check the original approval contract, case and affected topics before paying. No new upload is needed. An approved removal affects only topics still owned by that approval. A newer listing can remain visible.
+In Publisher, choose **More → Request removal**. Check the original approval contract, case and affected topics before paying. No new upload is needed. An approved removal affects only topics still owned by that approval. A newer listing can remain visible. A decision in either direction costs the review fee. If the initial case ends unresolved, the account that requested removal gets the refund, even when someone else published the listing. Anyone can trigger the transfer and pay the gas.
 
 ## Moderate content
 
 [Open Review](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/19122d16e7f10d33b32166358e4bf9059de5a4fc9c9c78f3c41b9f8b289ad7d0/isolated-moderator). Use **Browse cases** or **Open case** without a wallet. Connect to check eligibility and **Your work**. The app knows about saved requests and unlocked votes. An empty list can miss work from another browser or account.
 
 1. Inspect the content, description and [guidelines](../MODERATION_GUIDELINES.md). Check safety, accuracy and topic fit. A removal asks whether the listing should stay in the index.
+   Review can check raw files up to 256 KiB. For files without a preview, choose **Check file on Swarm** and inspect the verified download in a separate viewer. A matching reference does not make a file safe. Never run it. If you cannot inspect the content, leave the case unvoted.
 2. Check eligibility on the case. Your uninterrupted stake must predate the selection block. Eligibility can widen, but staking late cannot qualify you for that group. You can vote once per case. Withdrawing and staking again starts a new eligibility period.
 3. Save your decision. Download the encrypted backup and select the saved file so Review can check that it contains this vote. Keep it and its password until settlement.
 4. **Commit private vote** records a hidden choice. Check for confirmation. Note when to return. Voting can close earlier as others commit. Monitoring pauses when hidden and stops when closed.
 5. Return through **Your work**. Unlock or restore the matching vote. **Reveal** makes your vote and secret public in a second transaction. Both transactions cost gas. Neither requires another stake deposit.
 
-**Return early in the 30-minute reveal window.** Review needs finalized evidence and time for inclusion. A frozen account must still reveal. Each missed reveal or vote against the final outcome adds eight days of frozen time. You keep the stake.
+**Return early in the 30-minute reveal window.** Review needs finalized evidence and time for inclusion. A frozen account must still reveal. When a vote is settled, each missed reveal or vote against the final outcome adds eight days of frozen time. You keep the stake.
 
 ### After the vote
 
-A preliminary result normally allows one hour for a challenge. Each case permits up to two challenges. An eligible participant who hasn't voted can oppose it publicly. That vote needs no reveal but can freeze stake. Gas applies. Optional case operations cost gas and can help a stalled case finish.
+A preliminary result normally allows one hour for a challenge. Each case permits up to two challenges. An eligible participant who hasn't voted can oppose the result publicly. This costs gas and needs no separate reveal. Each new group must reveal at least three votes for a new draw. If either falls short, the previous result becomes final and the challenger incurs a freeze at settlement.
 
-Once the case closes, **claim or settle** your vote.
+Optional case operations cost gas and can help a stalled case finish. Once the case closes, **claim or settle** your vote.
 
-- **Final verdict.** Matching votes share the fee.
-- **Unresolved.** Revealed votes earn no reward or penalty. A missed reveal still counts. The original submitter can withdraw the refund.
+- **Final verdict.** Votes matching the final result share the fee. The draw is probabilistic and profit is uncertain.
+- **Unresolved.** Revealed votes earn no reward or penalty. A missed reveal still counts. The refund goes to the account that opened the case, which for a removal is the removal requester.
 - **Frozen stake.** You cannot make new commitments or challenges. Other unsettled votes or freezes can still prevent withdrawal.
+
+**How the 18 December Chiado release differs from the [pinned v1 text](../MODERATION_GUIDELINES.md)**
+
+The challenge minimum and refund exception above apply even where v1 describes a redraw without new votes or a fee for every removal. The [release record](releases/TESTNET_MVP.md#chiado-deployment) names a founder-controlled Safe. Two of its three signers can propose a replacement contract for future cases. Anyone can activate that exact proposal after ten minutes. Existing cases keep their original contract and guidelines.
 
 ## Return after an interruption
 

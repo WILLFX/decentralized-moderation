@@ -339,7 +339,7 @@ pub(crate) fn draw_phase_note(s: &CaseSnapshot) -> Option<String> {
     if let Some(r) = &s.outcome_recovery {
         if r.expired {
             return Some(if s.case.challenges == 0 {
-                "Initial draw expired: unresolved. The submitter can withdraw the fee; settle recorded votes. Non-reveal penalties remain.".into()
+                "Initial draw expired: unresolved. The account that opened this case can recover the fee. Settle recorded votes. Non-reveal penalties remain.".into()
             } else {
                 "Expired draw: last completed outcome finalized. Ordinary rewards and freezes follow that fallback; they do not prove responsibility for draw failure. Settle recorded votes.".into()
             });
@@ -431,6 +431,7 @@ pub(crate) fn error(code: &str) -> String {
         "COMMIT_CAPABILITY_UNSUPPORTED" => "This contract reports an unsupported commitment version. Use a compatible client; no legacy transaction was prepared.",
         "RPC_READ_FAILED" => "Could not read chain evidence. Refresh to try again.",
         "VAULT_LOCKED" => "Private storage is locked. Unlock the existing vault first. If its password is unavailable, keep its data and restore your recovery file in a separate browser profile with fresh site storage. Do not clear this vault.",
+        "NO_VALID_VOTE_RECORDS" => "None of the vote secrets matched their commitments. Nothing was imported or verified. Keep this file and try another backup.",
         "BACKUP_AUTHENTICATION_FAILED" => "The recovery file could not be opened. Check that you selected the intended file and entered its recovery password.",
         "SELECT_RECOVERY_FILE" => "Choose the encrypted recovery file saved on your device first.",
         "BACKUP_REQUIRED" => "Export the encrypted recovery, select the saved file, and verify that it covers this exact vote before committing.",

@@ -1,14 +1,41 @@
-//! Inline preview of the selected case's verified raster image.
+//! Inspect raw Swarm files without loading active content into the app.
 use super::*;
+use journey::hidden;
 
-#[derive(Default)]
-struct Preview {
-    key: Option<(u64, String, String)>,
-    url: Option<String>,
+#[derive(PartialEq)]
+struct Selection {
+    epoch: u64,
+    owner: Option<(String, u64)>,
+    deployment: DeploymentId,
+    round: u8,
+    phase: u8,
+    deadline: u64,
+    case: Uint256,
+    reference: String,
+    declared: String,
+}
+
+impl Selection {
+    fn plain_text(&self) -> bool {
+        let mut fields = self.declared.split(';');
+        fields.next() == Some("text/plain")
+            && fields
+                .next()
+                .is_none_or(|p| p.trim().eq_ignore_ascii_case("charset=utf-8"))
+            && fields.next().is_none()
+    }
+
+    fn previewable(&self) -> bool {
+        self.plain_text()
+            || matches!(
+                self.declared.as_str(),
+                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+            )
+    }
 }
 
 thread_local! {
-    static PREVIEW: RefCell<Preview> = RefCell::new(Preview::default());
+    static SELECTED: RefCell<Option<Rc<Selection>>> = const { RefCell::new(None) };
 }
 
 fn raster_mime(bytes: &[u8]) -> Option<&'static str> {
@@ -25,71 +52,117 @@ fn raster_mime(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-pub(super) fn render(app: &App) {
-    let selected = app.controls.reading.as_ref().and_then(|reading| {
-        let metadata = reading.review.as_ref()?.metadata.as_ref()?;
-        (app.controls.journey.view == journey::View::Case
-            && reading.profile.browser_swarm_network == Some(10)
-            && matches!(
-                metadata.content_type.as_str(),
-                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-            ))
-        .then(|| {
-            (
-                (
-                    app.controls.case_epoch.get(),
-                    reading.case.case.content_hash.clone(),
-                    metadata.content_type.clone(),
-                ),
-                reading.profile.clone(),
-            )
-        })
-    });
+fn object_url(bytes: &[u8], mime: &str) -> Option<String> {
+    let parts = Array::new();
+    parts.push(&js_sys::Uint8Array::from(bytes));
+    let options = web_sys::BlobPropertyBag::new();
+    options.set_type(mime);
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options).ok()?;
+    web_sys::Url::create_object_url_with_blob(&blob).ok()
+}
 
-    let key = selected.as_ref().map(|(key, _)| key.clone());
-    if !PREVIEW.with(|state| {
-        let mut state = state.borrow_mut();
-        if state.key == key {
-            return false;
-        }
-        // A new read invalidates pending downloads. Already verified public
-        // bytes remain usable for the exact same reference and raster type.
-        if state.url.is_some() && state.key.as_ref().zip(key.as_ref())
-            .is_some_and(|(old, new)| old.1 == new.1 && old.2 == new.2)
-        {
-            state.key = key;
-            return false;
-        }
-        state.key = key;
-        let image = element("submitted-image");
-        let _ = image.set_attribute("hidden", "");
-        let _ = image.remove_attribute("src");
-        if let Some(url) = state.url.take() {
+pub(super) fn clear() {
+    SELECTED.with(|s| s.borrow_mut().take());
+    for (id, attr) in [("submitted-image", "src"), ("submitted-download", "href")] {
+        let node = element(id);
+        hidden(id, true);
+        if let Some(url) = node.get_attribute(attr) {
+            let _ = node.remove_attribute(attr);
             let _ = web_sys::Url::revoke_object_url(&url);
         }
-        true
-    }) {
+    }
+    text("submitted-reference", "");
+    text("submitted-image-status", "");
+    hidden("submitted-check", true);
+    let _ = element("submitted-download").remove_attribute("download");
+    text("submitted-text", "");
+    hidden("submitted-text", true);
+    hidden("submitted-image-preview", true);
+    let _ = element("submitted-image-preview").remove_attribute("aria-busy");
+}
+
+pub(super) fn install(app: &Rc<RefCell<App>>) {
+    let app = app.clone();
+    let check = Closure::<dyn FnMut()>::new(move || update(&app.borrow(), true));
+    element("submitted-check")
+        .add_event_listener_with_callback("click", check.as_ref().unchecked_ref())
+        .unwrap();
+    check.forget();
+}
+
+pub(super) fn render(app: &App) {
+    update(app, false);
+}
+
+fn update(app: &App, requested: bool) {
+    let c = &app.controls;
+    let reading = c.reading.as_ref().filter(|r| {
+        c.journey.view == journey::View::Case && r.profile.browser_swarm_network == Some(10)
+    });
+    let key = reading.map(|r| Selection {
+        epoch: c.case_epoch.get(),
+        owner: c.review_owner.clone(),
+        deployment: deployment_id(&r.profile),
+        round: r.case.case.challenges,
+        phase: r.case.case.phase,
+        deadline: r.case.case.phase_deadline,
+        case: r.case.id,
+        reference: r.case.case.content_hash.clone(),
+        declared: r
+            .review
+            .as_ref()
+            .and_then(|v| v.metadata.as_ref())
+            .map(|m| m.content_type.clone())
+            .unwrap_or_default(),
+    });
+    let same = SELECTED.with(|s| s.borrow().as_deref() == key.as_ref());
+    if same && !requested {
         return;
     }
-    let panel = element("submitted-image-preview");
-    let _ = panel.remove_attribute("aria-busy");
-    let Some((key, profile)) = selected else {
-        let _ = panel.set_attribute("hidden", "");
+    clear();
+    let (Some(key), Some(reading)) = (key, reading) else {
         return;
     };
-    let _ = panel.remove_attribute("hidden");
-    let _ = panel.set_attribute("aria-busy", "true");
+    let key = Rc::new(key);
+    SELECTED.with(|s| s.replace(Some(key.clone())));
+    hidden("submitted-image-preview", false);
+    text(
+        "submitted-reference",
+        key.reference.trim_start_matches("0x"),
+    );
+    if !key.previewable() && !(same && requested) {
+        hidden("submitted-check", false);
+        text("submitted-check", "Check file on Swarm");
+        text(
+            "submitted-image-status",
+            "Check the file to download it for separate inspection. Raw files up to 256 KiB.",
+        );
+        return;
+    }
+    hidden("submitted-check", true);
+    let _ = element("submitted-image-preview").set_attribute("aria-busy", "true");
     text(
         "submitted-image-status",
-        "Loading the submitted photo from Swarm.",
+        "Checking the submitted file against its Swarm reference…",
     );
 
+    let epoch = c.case_epoch.clone();
+    let profile = reading.profile.clone();
     spawn_local(async move {
         let expected = key.clone();
-        let current = move || PREVIEW.with(|state| state.borrow().key.as_ref() == Some(&expected));
-        let bytes = crate::browser::transport::read_swarm_resource(
+        // A new attempt has a distinct identity even after leaving and reopening this case.
+        let current = move || {
+            epoch.get() == expected.epoch
+                && SELECTED.with(|s| {
+                    s.borrow()
+                        .as_ref()
+                        .is_some_and(|k| Rc::ptr_eq(k, &expected))
+                })
+        };
+        // The browser Swarm branch verifies the full raw reference and caps reads at 256 KiB.
+        let result = crate::browser::transport::read_swarm_resource(
             &profile,
-            &key.1,
+            &key.reference,
             current.clone(),
             |_| {},
         )
@@ -97,34 +170,58 @@ pub(super) fn render(app: &App) {
         if !current() {
             return;
         }
-        let url = bytes.ok().and_then(|bytes| {
-            let mime = raster_mime(&bytes)?;
-            if mime != key.2 {
-                return None;
-            }
-            let parts = Array::new();
-            parts.push(&js_sys::Uint8Array::from(bytes.as_slice()));
-            let options = web_sys::BlobPropertyBag::new();
-            options.set_type(mime);
-            let blob =
-                web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options).ok()?;
-            web_sys::Url::create_object_url_with_blob(&blob).ok()
-        });
-        if let Some(url) = url {
-            let image = element("submitted-image");
-            let _ = image.set_attribute("src", &url);
-            let _ = image.remove_attribute("hidden");
-            PREVIEW.with(|state| state.borrow_mut().url = Some(url));
-            text(
-                "submitted-image-status",
-                "Photo bytes verified against this case.",
-            );
-        } else {
-            let _ = panel.remove_attribute("aria-busy");
-            text(
-                "submitted-image-status",
-                "The photo couldn't be shown here. You can still open the original content separately.",
-            );
-        }
+        let error = match result {
+            Ok(bytes) if show_file(&bytes, &key) => return,
+            Ok(_) => "Could not prepare the file. Retry or use the Swarm reference.",
+            Err("SWARM_REFERENCE_MISMATCH") => "The bytes did not match this case's Swarm reference. No preview or download is available.",
+            Err(_) => "Could not check this file (limit 256 KiB). Retry or use the Swarm reference. A failed read alone does not mean the file is gone.",
+        };
+        let _ = element("submitted-image-preview").remove_attribute("aria-busy");
+        text("submitted-image-status", error);
+        text("submitted-check", "Retry file");
+        hidden("submitted-check", false);
     });
+}
+
+fn show_file(bytes: &[u8], key: &Selection) -> bool {
+    // Never trust a publisher's filename or MIME type for a download. A matching
+    // reference authenticates the bytes, not the safety of opening the file.
+    let Some(file) = object_url(bytes, "application/octet-stream") else {
+        return false;
+    };
+    let link = element("submitted-download").unchecked_into::<HtmlAnchorElement>();
+    link.set_download(&format!(
+        "swarm-{}.bin",
+        key.reference.trim_start_matches("0x")
+    ));
+    link.set_href(&file);
+    hidden("submitted-download", false);
+    text("submitted-image-status", "Bytes match the Swarm reference. If the preview fails, inspect the download in a separate viewer. Never run it.");
+    if let Some(mime) = raster_mime(bytes).filter(|mime| *mime == key.declared) {
+        if let Some(url) = object_url(bytes, mime) {
+            if element("submitted-image")
+                .set_attribute("src", &url)
+                .is_ok()
+            {
+                hidden("submitted-image", false);
+                return true; // Position tracking clears aria-busy after image load or error.
+            }
+            let _ = web_sys::Url::revoke_object_url(&url);
+        }
+    }
+    let _ = element("submitted-image-preview").remove_attribute("aria-busy");
+    if key.plain_text() {
+        if let Ok(plain) = std::str::from_utf8(bytes) {
+            text("submitted-text", plain);
+            hidden("submitted-text", false);
+            return true;
+        }
+    }
+    let message = if key.previewable() {
+        "Bytes match the Swarm reference. Could not preview the declared format. Inspect the .bin file separately. Never run it."
+    } else {
+        "Bytes match the Swarm reference. Inspect the .bin file in a separate viewer. Never run it."
+    };
+    text("submitted-image-status", message);
+    true
 }

@@ -206,7 +206,8 @@ fn refund_summary(app: &App, s: &CaseSnapshot) -> String {
     let amount = crate::browser::token_amounts::describe(
         s.refund_owed, app.profile.as_ref().and_then(|p| p.display.as_ref())
     );
-    format!("Anyone can return {amount} to the original submitter, {}. You pay the network fee if you send this transaction. It does not affect your vote or reward.", s.case.submitter)
+    let recipient = if s.case.action_type == 1 { "removal requester" } else { "listing submitter" };
+    format!("Anyone can return {amount} to the {recipient}, {}. You pay the network fee if you send this transaction. It does not affect your vote or reward.", s.case.submitter)
 }
 
 fn render_settlement(app: &App, request: Option<&crate::moderator::requests::Request>) {
@@ -3142,6 +3143,7 @@ fn bind_home(app: Rc<RefCell<App>>) {
 
 pub(super) fn mount(app: Rc<RefCell<App>>) {
     position::install(&app);
+    inline_image::install(&app);
     stake::mount_history(&app);
     let confirm_app = app.clone();
     let confirm = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
@@ -3583,6 +3585,7 @@ fn clear_action_review() {
     text("action-review-text", "");
 }
 pub(super) fn clear_dom() {
+    inline_image::clear();
     element("place-limit").unchecked_into::<web_sys::HtmlDialogElement>().close();
     clear_transaction();
     clear_action_review();
@@ -4186,7 +4189,7 @@ fn render_refund(app: &App, journal: &Result<crate::moderator::requests::Family>
         let _ = button.remove_attribute("aria-disabled");
         disabled("refund", blocked);
     }
-    text("refund", if confirmed { "Refund confirmed" } else { "Send refund to submitter" });
+    text("refund", if confirmed { "Refund confirmed" } else { "Refund the case requester" });
     text("refresh-action-time", if confirmed { "Check refund status" } else { "Refresh case evidence" });
     if confirmed {
         text("operator-refund-summary", &format!(
@@ -4365,14 +4368,19 @@ fn confirmation(app: &App, command: Command) -> Option<String> {
             context.and_then(|e| local_record(app, e).ok().map(|v| view::choice(e.snapshot.case.action_type, v.vote))).unwrap_or("No matching choice")
         ),
         Command::Reveal => "This publishes your saved decision and its secret salt to prove it matches the commitment. Moderator rechecks finality and time remaining before sharing it with the wallet. Settle after the case ends.".into(),
-        Command::Action(Action::Challenge) => format!(
-            "Record a public vote for {} and start a new round. No separate reveal is needed. You must settle this vote. A loss can freeze your stake or extend an existing freeze.",
-            context.map(|e| view::choice(e.snapshot.case.action_type, match e.snapshot.case.preliminary { 1 => 2, 2 => 1, _ => 0 })).unwrap_or("No outcome selected")
-        ),
+        Command::Action(Action::Challenge) => {
+            let choice = context.map(|e| view::choice(e.snapshot.case.action_type, match e.snapshot.case.preliminary { 1 => 2, 2 => 1, _ => 0 })).unwrap_or("No outcome selected");
+            let risk = if app.profile.as_ref().is_some_and(|p| swarm_core::versioning::is_chiado_dec18(&p.deployment)) {
+                "If either new group has fewer than three reveals, the previous decision stands. A loss adds eight frozen days at settlement."
+            } else {
+                "A loss can freeze your stake or extend an existing freeze."
+            };
+            format!("Record a public vote for {choice} and start a new round. No separate reveal is needed. You must settle this vote. {risk}")
+        }
         Command::Action(Action::CacheOutcome) => "Save the original draw hash on chain. This does not draw an outcome or move the fee.".into(),
         Command::Action(Action::ExpireOutcome) => {
             match app.controls.selected.as_ref().map(|e| e.snapshot.case.challenges) {
-                Some(0) => "End this expired initial draw as unresolved. The submitter can recover the fee; revealers get no reward or outcome freeze. Non-reveal penalties remain.".into(),
+                Some(0) => "End this expired initial draw as unresolved. The account that opened the case can recover the fee. revealers get no reward or outcome freeze. Non-reveal penalties remain.".into(),
                 _ => app.controls.selected.as_ref().map(|e| format!(
                     "Finalize the last completed outcome: {}. Ordinary rewards and freezes apply to all votes, including the challenger. This fallback does not prove responsibility for the failed draw.",
                     view::choice(e.snapshot.case.action_type, e.snapshot.case.preliminary)
@@ -4620,7 +4628,7 @@ fn command_name(command: Command) -> &'static str {
         Command::Reveal => "Reveal saved vote",
         Command::Action(Action::Challenge) => "Challenge outcome",
         Command::Action(Action::Claim) => "Settle vote",
-        Command::Action(Action::WithdrawRefund) => "Send refund to submitter",
+        Command::Action(Action::WithdrawRefund) => "Refund the case requester",
         Command::Action(Action::CacheOutcome) => "Save original draw hash",
         Command::Action(Action::ExpireOutcome) => "Complete expired draw",
         Command::Action(Action::CloseCommitA) => "Close first voting window",
@@ -5622,11 +5630,14 @@ async fn execute(app: &Rc<RefCell<App>>, command: Command) -> Result<String> {
                 return Err("CONTEXT_CHANGED");
             }
             let p = if p.is_empty() { None } else { Some(p.as_str()) };
-            let n = if matches!(command, Command::Import) {
+            let (n, skipped) = if matches!(command, Command::Import) {
                 vault.import_backup(&raw, p).await?
             } else {
                 vault.verify_backup(&raw, p, expected.as_ref()).await?
             };
+            if skipped > 0 {
+                return Ok(format!("Verified {n} matching records. Skipped {skipped} records whose secrets did not match. Keep the original file and check your saved votes."));
+            }
             if let Some(vote) = expected {
             return Ok(format!("This file contains your exact vote for Case {}. Keep the file and password until settlement. Review the vote here before wallet approval.", vote.case_id));
         }

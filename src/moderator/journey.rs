@@ -654,6 +654,20 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
         .unwrap_or_else(|| "Case workspace".into()),
     );
     removal_status(app, e);
+    let show_note = app.controls.reading.as_ref().is_some_and(|reading| {
+        reading
+            .review
+            .as_ref()
+            .is_some_and(|r| r.guidelines_text.is_some())
+            && swarm_core::versioning::is_chiado_dec18(&reading.profile.deployment)
+    });
+    hidden("chiado-note", !show_note);
+    if show_note && !element("chiado-terms").has_child_nodes() {
+        text(
+            "chiado-terms",
+            crate::browser::presentation::CHIADO_DEC18_NOTE,
+        );
+    }
     if e.is_none() && app.controls.reading.is_some() {
         public_case(app);
         return;
@@ -721,6 +735,12 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
             !app.controls.case_current || !actions.allowed(Action::Challenge),
         );
         hidden("challenge-limit", e.challenge_bound);
+        hidden(
+            "challenge-floor",
+            !app.profile
+                .as_ref()
+                .is_some_and(|p| swarm_core::versioning::is_chiado_dec18(&p.deployment)),
+        );
         text(
             "challenge",
             &if [1, 2].contains(&s.case.preliminary) {
@@ -2227,7 +2247,7 @@ pub(super) fn case_receipt(app: &App) -> bool {
                     Some("reveal") => "confirmed and final. Keep your recovery file. Check settlement when the case ends.",
                     Some("commit") => "confirmed and final. Check the current case for reveal timing. Keep your backup.",
                     Some("challenge(uint256,uint8,uint8)" | "challenge(uint256)") => "confirmed and final. Your challenge vote is public. Settle after the final outcome.",
-                    Some("withdrawRefund(uint256)") => "confirmed and final. The refund went to the original submitter.",
+                    Some("withdrawRefund(uint256)") => "confirmed and final. The refund went to the account that opened this case.",
                     _ => "confirmed and final. Check the current case for any remaining duty.",
                 },
                 Some("reverted") => "reverted and final. The action failed. Check the current case.",

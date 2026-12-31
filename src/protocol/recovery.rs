@@ -96,6 +96,26 @@ impl VoteRecord {
     pub fn json_bytes(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("record serialization")
     }
+    /// Recompute from the secret and its original signing context.
+    pub fn check_commitment(&self) -> Result<crate::moderator::Uint256> {
+        use crate::moderator::{make_commitment, Uint256};
+        let id = Uint256::decimal(&self.case_id)?;
+        let expected = make_commitment(
+            self.chain_id
+                .parse()
+                .map_err(|_| CoreError("INVALID_RECORD"))?,
+            &self.contract,
+            id,
+            self.round,
+            &self.voter,
+            self.vote,
+            &self.salt,
+        )?;
+        if self.commitment != expected {
+            return Err(CoreError("SECRET_MISMATCH"));
+        }
+        Ok(id)
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -121,6 +141,7 @@ impl Payload {
     /// Replace only the exact active record. The caller must also prove it unsent.
     pub fn corrected(&self, original: &VoteRecord, replacement: VoteRecord) -> Result<Self> {
         let replacement = replacement.normalized()?;
+        replacement.check_commitment()?;
         let index = self
             .votes
             .iter()
@@ -143,11 +164,36 @@ impl Payload {
         Self::parse(&serde_json::to_vec(&next).map_err(|_| CoreError("INVALID_BACKUP"))?)
     }
     pub fn merged(&self, incoming: &Self) -> Result<Self> {
+        // Validate the whole incoming set first, including unique active contexts.
+        // Archive membership is evidence of a retained secret, never of an unsent vote.
+        let incoming = incoming.clone().validate(true)?;
+        for record in incoming.all_votes() {
+            record.check_commitment()?;
+        }
         let mut next = self.clone();
         for v in &incoming.votes {
-            // An old file may contain an earlier active choice that is now archived.
-            if !next.all_votes().any(|old| old == v) {
-                next.votes = merge(&next.votes, &[v.clone()])?;
+            let context = v.context();
+            if let Some(old) = next.votes.iter_mut().find(|o| o.context() == context) {
+                if old == v {
+                    continue;
+                }
+                // Only one direction may establish a correction. Require the exact
+                // predecessor, including its salt. Reject independent or cyclic choices.
+                let old_retained = incoming.archived_votes.contains(old);
+                let new_retained = self.archived_votes.contains(v);
+                if old_retained == new_retained
+                    || old.commitment == v.commitment
+                    || old.salt == v.salt
+                {
+                    return Err(CoreError("VOTE_CONFLICT"));
+                }
+                old.check_commitment()?;
+                if old_retained {
+                    // The archive pass below also restores the previous active record.
+                    *old = v.clone();
+                }
+            } else if !next.archived_votes.contains(v) {
+                next.votes.push(v.clone());
             }
         }
         for v in &incoming.archived_votes {
@@ -158,12 +204,11 @@ impl Payload {
         if !next.archived_votes.is_empty() {
             next.version = 2;
         }
-        let raw = serde_json::to_vec(&next).map_err(|_| CoreError("INVALID_BACKUP"))?;
-        if next.votes == self.votes && next.archived_votes == self.archived_votes {
-            Self::parse_recovery(&raw)
-        } else {
-            Self::parse(&raw)
+        let unchanged = next.votes == self.votes && next.archived_votes == self.archived_votes;
+        if !unchanged && next.all_votes().count() > MAX_RECORDS {
+            return Err(CoreError("VAULT_FULL"));
         }
+        next.validate(unchanged)
     }
     pub fn parse(raw: &[u8]) -> Result<Self> {
         Self::parse_bounded(raw, false)
@@ -176,7 +221,11 @@ impl Payload {
         Self::parse_bounded(raw, true)
     }
     fn parse_bounded(raw: &[u8], recover_old_overflow: bool) -> Result<Self> {
-        let mut p: Self = serde_json::from_slice(raw).map_err(|_| CoreError("INVALID_BACKUP"))?;
+        let p: Self = serde_json::from_slice(raw).map_err(|_| CoreError("INVALID_BACKUP"))?;
+        p.validate(recover_old_overflow)
+    }
+    fn validate(self, recover_old_overflow: bool) -> Result<Self> {
+        let mut p = self;
         let limit = if recover_old_overflow
             && p.version == 2
             && p.votes.len() <= MAX_RECORDS

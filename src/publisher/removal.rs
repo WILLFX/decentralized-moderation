@@ -45,7 +45,7 @@ pub(super) async fn target(
         |error, _| error,
     )
     .await?;
-    let (case, _, topics) = io::case(&origin, ctx, id).await?;
+    let io::CaseRead { case, topics, .. } = io::case(&origin, ctx, id).await?;
     let binding = swarm_core::search::candidate(id, &case, topics)
         .map_err(|e| e.0)?
         .ok_or("REMOVAL_APPROVED_LIST_REQUIRED")?;
@@ -192,18 +192,11 @@ pub(super) fn minimum(a: &Rc<RefCell<App>>) -> Result<()> {
     input("removal-ack").set_checked(false);
     Ok(())
 }
-pub(super) async fn verify_target(
-    p: &ModeratorProfile,
-    ctx: &io::Context,
-    id: Uint256,
-    c: &CaseInfo,
-    intent: &Value,
-) -> Result<()> {
+pub(super) fn verify_target(target: Option<&str>, intent: &Value) -> Result<()> {
     if !is_intent(intent) {
         return Ok(());
     }
-    let target = crate::browser::versioning::case(p, &ctx.pin, id, c).await?;
-    if !target.as_deref().is_some_and(|t| {
+    if !target.is_some_and(|t| {
         intent["targetModeration"]
             .as_str()
             .is_some_and(|expected| t.eq_ignore_ascii_case(expected))

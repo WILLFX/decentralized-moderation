@@ -113,7 +113,7 @@ pub(super) fn summary(r: &Value, display: Option<&swarm_core::Display>) -> Strin
         },
         "submit" => format!("Pay the publication fee and submit this content for moderation.\nFee: {}\nContent: {}\nMetadata: {}\nTopic keys: {}",r["intent"]["fee"].as_str().and_then(|v|Uint256::decimal(v).ok()).map(|v|crate::browser::token_amounts::describe(v,display)).unwrap_or_else(||"Unavailable".into()),r["intent"]["contentHash"].as_str().unwrap_or(""),r["intent"]["metaHash"].as_str().unwrap_or(""),r["intent"]["topics"]),
         "remove" => format!("Pay {} for a removal review. Target approval: {} / Case {}. Newer approvals remain protected.\nContent: {}\nMetadata: {}\nTopic keys: {}",r["intent"]["fee"].as_str().and_then(|v|Uint256::decimal(v).ok()).map(|v|crate::browser::token_amounts::describe(v,display)).unwrap_or_else(||"Unavailable".into()),r["intent"]["targetModeration"].as_str().unwrap_or(""),r["intent"]["targetCaseId"].as_str().unwrap_or(""),r["intent"]["contentHash"].as_str().unwrap_or(""),r["intent"]["metaHash"].as_str().unwrap_or(""),r["intent"]["topics"]),
-        "refund" => format!("Withdraw the existing fee refund for Case {} to its original submitter.",r["caseId"].as_str().unwrap_or("")),
+        "refund" => format!("Return the fee to the account that opened Case {}.",r["caseId"].as_str().unwrap_or("")),
         _ => "Unknown request. Do not send it.".into(),
     };
     format!("Action: {}\n{effect}\nAccount: {}\nChain: {}\nModeration: {}\nCall destination: {}\nNative value sent by this call: 0. The wallet estimates network gas separately.\nState: {}\nOriginal hash: {}\nVerified original nonce: {}",

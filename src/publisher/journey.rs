@@ -431,6 +431,15 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     hidden("review-empty", s.draft.is_some());
     hidden("review-preparation", s.draft.is_none() || complete);
     hidden("guideline-reader", !s.guidelines);
+    let chiado = p.is_some_and(|p| swarm_core::versioning::is_chiado_dec18(&p.deployment));
+    hidden("removal-refund", !chiado);
+    hidden("chiado-note", !chiado || !s.guidelines);
+    if chiado && s.guidelines {
+        text(
+            "chiado-terms",
+            crate::browser::presentation::CHIADO_DEC18_NOTE,
+        );
+    }
     text(
         "review-identity",
         &format!("Swarm · {}", value("reference")),
@@ -910,7 +919,7 @@ pub(super) fn request_summary(r: &Value, display: Option<&swarm_core::Display>) 
             r["intent"]["targetModeration"].as_str().unwrap_or("")
         ),
         "refund" => format!(
-            "Withdraw existing refund for Case {} to the original submitter",
+            "Return the fee to the account that opened Case {}",
             r["caseId"].as_str().unwrap_or("")
         ),
         _ => "Inspect the full saved request.".into(),

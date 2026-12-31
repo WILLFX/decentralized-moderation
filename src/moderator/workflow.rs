@@ -51,21 +51,7 @@ impl Session {
         {
             return Err("CONTEXT_CHANGED");
         }
-        let id = Uint256::decimal(&value.case_id).map_err(|e| e.0)?;
-        let computed = make_commitment(
-            self.profile.deployment.chain_id,
-            &value.contract,
-            id,
-            value.round,
-            &value.voter,
-            value.vote,
-            &value.salt,
-        )
-        .map_err(|e| e.0)?;
-        if computed != value.commitment {
-            return Err("SECRET_MISMATCH");
-        }
-        Ok(id)
+        value.check_commitment().map_err(|e| e.0)
     }
     fn stored(&self, v: &VoteRecord, backup: bool) -> Result<()> {
         self.current()?;

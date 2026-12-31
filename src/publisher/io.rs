@@ -3,8 +3,11 @@ use crate::browser::{
     BrowserResult as Result,
 };
 use serde_json::{json, Value};
-use swarm_core::moderator::{decode_case, decode_topics, CaseInfo, Uint256};
+use swarm_core::moderator::{
+    decode_case, decode_schedule, decode_topics, CaseInfo, PairSchedule, Uint256,
+};
 use swarm_core::publisher::Draft;
+use swarm_core::versioning::{needs_refund_evidence, RefundEvidence};
 use swarm_core::{selector, ModeratorProfile};
 #[derive(Clone)]
 pub(super) struct Context {
@@ -98,20 +101,42 @@ pub(super) async fn funds(
         )?,
     ))
 }
-pub(super) async fn case(
-    p: &ModeratorProfile,
-    c: &Context,
-    id: Uint256,
-) -> Result<(CaseInfo, Uint256, Vec<String>)> {
+pub(super) struct CaseRead {
+    pub case: CaseInfo,
+    pub owed: Uint256,
+    pub topics: Vec<String>,
+    pub target: Option<String>,
+    pub schedule: Option<PairSchedule>,
+}
+
+pub(super) async fn case(p: &ModeratorProfile, c: &Context, id: Uint256) -> Result<CaseRead> {
     let d = &p.deployment.moderation.address;
     let case =
         decode_case(&view(p, c, d, "caseInfo(uint256)", &id.abi()).await?).map_err(|e| e.0)?;
-    crate::browser::versioning::case(p, &c.pin, id, &case).await?;
-    Ok((
+    let owed = amount(&view(p, c, d, "refundOwed(uint256)", &id.abi()).await?)?;
+    let schedule = if p.deployment.persistent.is_some() && needs_refund_evidence(&case) {
+        Some(
+            decode_schedule(&view(p, c, d, "pairScheduleOf(uint256)", &id.abi()).await?)
+                .map_err(|e| e.0)?,
+        )
+    } else {
+        None
+    };
+    let timestamp = quantity(as_str(&c.source["timestamp"])?)?;
+    let evidence = schedule.as_ref().map(|schedule| RefundEvidence {
+        timestamp,
+        schedule,
+        owed,
+    });
+    let target = crate::browser::versioning::case(p, &c.pin, id, &case, evidence).await?;
+    Ok(CaseRead {
         case,
-        amount(&view(p, c, d, "refundOwed(uint256)", &id.abi()).await?)?,
-        decode_topics(&view(p, c, d, "topicsOf(uint256)", &id.abi()).await?).map_err(|e| e.0)?,
-    ))
+        owed,
+        topics: decode_topics(&view(p, c, d, "topicsOf(uint256)", &id.abi()).await?)
+            .map_err(|e| e.0)?,
+        target,
+        schedule,
+    })
 }
 pub(super) async fn upload(config: &Value, draft: &Draft, retry: bool) -> Result<()> {
     let method = if retry {
@@ -320,13 +345,18 @@ pub(super) async fn submission_receipt(
         if !removing && l["data"] != claim {
             return Err("SUBMISSION_MISMATCH");
         }
-        let (c, _, topics) = case(p, &ctx, id).await?;
+        let CaseRead {
+            case: c,
+            topics,
+            target,
+            ..
+        } = case(p, &ctx, id).await?;
         if !super::publications::matches(&c, &topics, intent, who)
             || c.pot != swarm_core::publisher::fee(as_str(&intent["fee"])?).map_err(|e| e.0)?
         {
             return Err("SUBMISSION_MISMATCH");
         }
-        super::removal::verify_target(p, &ctx, id, &c, intent).await?;
+        super::removal::verify_target(target.as_deref(), intent)?;
         if removing {
             let cross =
                 swarm_core::keccak256_hex(b"CrossVersionRemovalSubmitted(uint256,address,uint256)");

@@ -1,5 +1,5 @@
 //! Explicit version identity. No discovery from an untrusted active address.
-use crate::moderator::{CaseInfo, Uint256};
+use crate::moderator::{CaseInfo, PairSchedule, Uint256};
 use crate::{ContractPin, CoreError, Deployment, Guidelines, LinkCheck, ModeratorProfile};
 use serde::{Deserialize, Serialize};
 
@@ -178,12 +178,110 @@ fn words(raw: &str, n: usize) -> Result<Vec<&str>> {
     }
     Ok((0..n).map(|i| &raw[2 + 64 * i..2 + 64 * (i + 1)]).collect())
 }
+/// Only enable the exception for the reviewed Chiado implementation.
+/// This identifies a profile. Callers must still authenticate runtime, links,
+/// authority words and guidelines at the same block as the case.
+pub fn is_chiado_dec18(d: &Deployment) -> bool {
+    let Ok(v) = version(d, &d.moderation.address) else {
+        return false;
+    };
+    d.chain_id == 10200
+        && d.persistent.as_ref().is_some_and(|p| {
+            p.authority
+                .address
+                .eq_ignore_ascii_case("0x14885cd0e1fc2f403e8dc4d867fa6c1e5567c1e0")
+                && p.authority.code_hash.eq_ignore_ascii_case(
+                    "0x849ea4497f6e47180d19b3c4d1d2cce0ba0ec39f3330dad706701a384fc2f779",
+                )
+        })
+        && d.moderation
+            .address
+            .eq_ignore_ascii_case("0xfc4033d802c21123b7227d65ff479fddd8605c09")
+        && d.moderation.code_hash.eq_ignore_ascii_case(
+            "0xd0b59bb5a6431742a83db784d3e867d1e15b86c83718df7c9df9d886b33cf215",
+        )
+        && v.moderation
+            .code_hash
+            .eq_ignore_ascii_case(&d.moderation.code_hash)
+        && v.rules_hash.eq_ignore_ascii_case(
+            "0xb7b7b1146d70d7368edf265f580869078f62126418ca6b55ef85a428e36d4ff0",
+        )
+        && d.guidelines.version == 1
+        && d.guidelines.hash.eq_ignore_ascii_case(
+            "0x780247619462ac3dcc846780bffd6e527329ff20673bafe0e33ffc6ecd23b00f",
+        )
+        && d.guidelines == v.guidelines
+}
+
+pub struct RefundEvidence<'a> {
+    pub timestamp: u64,
+    pub schedule: &'a PairSchedule,
+    pub owed: Uint256,
+}
+
+pub fn needs_refund_evidence(c: &CaseInfo) -> bool {
+    c.phase == 6 && c.finalized_at == 0
+}
+
+// _effectivePhase can expose UNRESOLVED before _toUnresolved clears the pot
+// and completes the registration. With no commits the original pair schedule
+// is untouched. Each tier lasts 30 minutes and the seed step is five seconds.
+fn scheduled_refund(d: &Deployment, c: &CaseInfo, e: RefundEvidence<'_>) -> bool {
+    let s = e.schedule;
+    let wait = (u64::from(c.elig_bits) + 1) * 1800;
+    is_chiado_dec18(d)
+        && (1..=5).contains(&c.topic_count)
+        && crate::fixed_hex(&c.submitter, 20, true)
+        && c.challenges == 0
+        && !c.ever_challenged
+        && c.commits_a == 0
+        && c.commits_b == 0
+        && c.reveals_a == 0
+        && c.reveals_b == 0
+        && c.pooled_approve == 0
+        && c.pooled_reject == 0
+        && c.preliminary == 0
+        && c.tickets_approve == 0
+        && c.outcome_seed_block == 0
+        && c.pot > Uint256::ZERO
+        && e.owed == c.pot
+        && !s.revised
+        && Uint256::hex(&s.entropy_b) == Ok(Uint256::ZERO)
+        && c.phase_deadline == s.deadline_a
+        && s.deadline_a >= wait
+        && s.deadline_a <= e.timestamp
+        && s.deadline_b.checked_sub(s.deadline_a) == Some(wait)
+        && c.seed_block_a > 0
+        && c.seed_block_b.checked_sub(c.seed_block_a) == Some(wait / 5)
+}
+
 pub fn verify_registration(d: &Deployment, c: &CaseInfo, raw: &str) -> Result<Option<String>> {
+    verify_registration_at(d, c, raw, None)
+}
+
+pub fn verify_registration_at(
+    d: &Deployment,
+    c: &CaseInfo,
+    raw: &str,
+    refund: Option<RefundEvidence<'_>>,
+) -> Result<Option<String>> {
     let w = words(raw, 4)?;
     let number = |s| crate::decode_uint(&format!("0x{s}"));
     let target = crate::decode_address(&format!("0x{}", w[2]))?;
     let target_id = Uint256::hex(&format!("0x{}", w[3]))?;
-    if number(w[0])? != 1 || number(w[1])? != u64::from(matches!(c.phase, 5 | 6)) {
+    let terminal = if needs_refund_evidence(c) {
+        if !refund.is_some_and(|e| scheduled_refund(d, c, e)) {
+            return Err(CoreError("CASE_VERSION_MISMATCH"));
+        }
+        false
+    } else {
+        // A recorded UNRESOLVED on this version always moved the pot to credit.
+        if c.phase == 6 && c.pot != Uint256::ZERO && is_chiado_dec18(d) {
+            return Err(CoreError("CASE_VERSION_MISMATCH"));
+        }
+        matches!(c.phase, 5 | 6)
+    };
+    if number(w[0])? != 1 || number(w[1])? != u64::from(terminal) {
         return Err(CoreError("CASE_VERSION_MISMATCH"));
     }
     match c.action_type {

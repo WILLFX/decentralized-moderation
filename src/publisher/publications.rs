@@ -507,30 +507,35 @@ async fn read_case_inner(
     let (p, who, epoch) = context(a)?;
     let ctx = io::begin(&p).await?;
     active(a, epoch)?;
-    let (case, owed, topics) = io::case(&p, &ctx, id).await?;
+    let io::CaseRead {
+        case,
+        owed,
+        topics,
+        target,
+        schedule,
+    } = io::case(&p, &ctx, id).await?;
     if expected.is_some_and(|intent| !matches(&case, &topics, intent, &who)) {
         return Err("SUBMISSION_MISMATCH");
     }
     if let Some(intent) = expected {
-        removal::verify_target(&p, &ctx, id, &case, intent).await?;
+        removal::verify_target(target.as_deref(), intent)?;
     }
-    let schedule = decode_schedule(
-        &io::view(
-            &p,
-            &ctx,
-            &p.deployment.moderation.address,
-            "pairScheduleOf(uint256)",
-            &id.abi(),
+    let schedule = match schedule {
+        Some(schedule) => schedule,
+        None => decode_schedule(
+            &io::view(
+                &p,
+                &ctx,
+                &p.deployment.moderation.address,
+                "pairScheduleOf(uint256)",
+                &id.abi(),
+            )
+            .await?,
         )
-        .await?,
-    )
-    .map_err(|e| e.0)?;
+        .map_err(|e| e.0)?,
+    };
     let target_contract = if case.action_type == 1 {
-        Some(
-            crate::browser::versioning::case(&p, &ctx.pin, id, &case)
-                .await?
-                .unwrap_or_else(|| p.deployment.moderation.address.clone()),
-        )
+        Some(target.unwrap_or_else(|| p.deployment.moderation.address.clone()))
     } else {
         None
     };
@@ -609,7 +614,11 @@ async fn read_case_inner(
         crate::browser::presentation::choice(case.action_type, case.preliminary)
     };
     let next = if owed != Uint256::ZERO {
-        "A submission refund is available. The refund control pays the original submitter; it does not pay another connected account."
+        if case.action_type == 1 {
+            "The refund goes to the account that requested removal. Anyone can trigger the transfer."
+        } else {
+            "The refund goes to the account that submitted this listing. Anyone can trigger the transfer."
+        }
     } else if case.phase == 6 {
         "No submission refund remains owed at this read. There is no final moderation outcome."
     } else if case.phase == 5 {

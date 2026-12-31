@@ -1,6 +1,17 @@
 //! Shared descriptions only; these functions never authorize actions.
 use swarm_core::moderator::CaseInfo;
 
+// An app explanation alongside the verified document, never part of its bytes.
+pub(crate) const CHIADO_DEC18_NOTE: &str = concat!(
+    "A challenge needs three reveals in each new group for another draw. Otherwise the previous result stands. ",
+    "If the initial case is unresolved, anyone can trigger a refund to the account that opened it. For removals, this is the removal requester. ",
+    "Matching votes share the fee. Profit is uncertain. ",
+    "At settlement, each loss or missed reveal adds eight days to the remaining freeze, starting then if none remains. ",
+    "You must still reveal other votes while frozen. ",
+    "The founders’ 2-of-3 Safe can propose a new contract for future cases with ten minutes’ notice. ",
+    "Existing cases keep their rules."
+);
+
 pub(crate) fn choice(action_type: u8, vote: u8) -> &'static str {
     match (action_type, vote) {
         (0, 1) => "List this content",

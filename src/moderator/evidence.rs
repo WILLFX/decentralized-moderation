@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use swarm_core::moderator::*;
 use swarm_core::review::{parse_metadata, verify_guideline_bytes, Metadata, MAX_REVIEW_BYTES};
+use swarm_core::versioning::{needs_refund_evidence, RefundEvidence};
 use swarm_core::{selector, ModeratorProfile};
 use web_sys::RequestInit;
 
@@ -284,6 +285,26 @@ fn snapshot(
         outcome_recovery: None,
     })
 }
+fn refund_evidence(s: &CaseSnapshot) -> Result<Option<RefundEvidence<'_>>> {
+    if !needs_refund_evidence(&s.case) {
+        return Ok(None);
+    }
+    let v = &s.vote;
+    if Uint256::hex(&v.commitment).map_err(|e| e.0)? != Uint256::ZERO
+        || v.committee != 0
+        || v.round != 0
+        || v.revealed != 0
+        || v.settled
+    {
+        return Err("CASE_VERSION_MISMATCH");
+    }
+    Ok(Some(RefundEvidence {
+        timestamp: s.source.timestamp,
+        schedule: &s.schedule,
+        owed: s.refund_owed,
+    }))
+}
+
 async fn case_at(
     profile: &ModeratorProfile,
     ctx: &Context,
@@ -308,7 +329,6 @@ async fn case_at(
     .await
     .into_iter();
     let case = decode_case(&reads.next().unwrap()?).map_err(|e| e.0)?;
-    let target_moderation = crate::browser::versioning::case(profile, &ctx.pin, id, &case).await?;
     let vote = reads.next().unwrap()?;
     let schedule = reads.next().unwrap()?;
     let topics = topic_values(&case, &reads.next().unwrap()?)?;
@@ -328,6 +348,14 @@ async fn case_at(
         InitialCommitteeRule::Legacy
     };
     let mut snapshot = snapshot(ctx, id, case, moderator, floor, [&vote, &schedule, &refund])?;
+    let target_moderation = crate::browser::versioning::case(
+        profile,
+        &ctx.pin,
+        id,
+        &snapshot.case,
+        refund_evidence(&snapshot)?,
+    )
+    .await?;
     snapshot.outcome_recovery = outcome_recovery;
     let eligibility = if committee_at(&snapshot).is_none() {
         Eligibility::NotOpen
@@ -900,7 +928,9 @@ async fn queue_rows(
             .is_ok_and(|s| challenge_intent_supported(&s));
     for group in cases.chunks(4) {
         let mut calls = Vec::new();
-        for (id, _) in group {
+        let mut ranges = Vec::new();
+        for (id, case) in group {
+            let start = calls.len();
             let args = id.abi();
             calls.push((
                 "eth_call",
@@ -920,14 +950,17 @@ async fn queue_rows(
             }
             if let Some((who, _)) = account {
                 let v = format!("{args}{}", address_word(who)?);
-                for (sig, arg) in [
-                    ("voteOf(uint256,address)", &v),
-                    ("pairScheduleOf(uint256)", &args),
-                    ("refundOwed(uint256)", &args),
-                ] {
-                    calls.push(("eth_call", call_params(target, sig, arg, &ctx.pin)));
+                calls.push((
+                    "eth_call",
+                    call_params(target, "voteOf(uint256,address)", &v, &ctx.pin),
+                ));
+            }
+            if account.is_some() || (d.persistent.is_some() && needs_refund_evidence(case)) {
+                for sig in ["pairScheduleOf(uint256)", "refundOwed(uint256)"] {
+                    calls.push(("eth_call", call_params(target, sig, &args, &ctx.pin)));
                 }
             }
+            ranges.push(start..calls.len());
         }
         // Preserve slots even if a single RPC call failed. A malformed batch
         // envelope cannot establish identity and is rejected as a unit.
@@ -938,9 +971,9 @@ async fn queue_rows(
                 continue;
             }
         };
-        let width = calls.len() / group.len();
-        for ((id, case), raw) in group.iter().zip(rows.chunks_exact(width)) {
+        for ((id, case), range) in group.iter().zip(ranges) {
             let parsed = (|| -> Result<Opportunity> {
+                let raw = rows.get(range).ok_or("INVALID_RPC_RESPONSE")?;
                 let mut slots = raw.iter();
                 let mut take = || {
                     as_str(
@@ -952,8 +985,34 @@ async fn queue_rows(
                     )
                 };
                 let topics = topic_values(case, take()?)?;
-                let target_moderation = if d.persistent.is_some() {
-                    swarm_core::versioning::verify_registration(d, case, take()?)
+                let registration = d.persistent.as_ref().map(|_| take()).transpose()?;
+                let snapshot = if let Some((_, m)) = account {
+                    Some(snapshot(
+                        ctx,
+                        *id,
+                        case.clone(),
+                        m.clone(),
+                        floor,
+                        [take()?, take()?, take()?],
+                    )?)
+                } else {
+                    None
+                };
+                let target_moderation = if let Some(registration) = registration {
+                    let schedule;
+                    let refund = if let Some(s) = &snapshot {
+                        refund_evidence(s)?
+                    } else if needs_refund_evidence(case) {
+                        schedule = decode_schedule(take()?).map_err(|e| e.0)?;
+                        Some(RefundEvidence {
+                            timestamp: ctx.source.timestamp,
+                            schedule: &schedule,
+                            owed: Uint256::hex(take()?).map_err(|e| e.0)?,
+                        })
+                    } else {
+                        None
+                    };
+                    swarm_core::versioning::verify_registration_at(d, case, registration, refund)
                         .map_err(|e| e.0)?
                 } else {
                     None
@@ -965,15 +1024,7 @@ async fn queue_rows(
                     source: ctx.source.clone(),
                     target_moderation,
                 };
-                let personal = if let Some((_, m)) = account {
-                    let snapshot = snapshot(
-                        ctx,
-                        *id,
-                        case.clone(),
-                        m.clone(),
-                        floor,
-                        [take()?, take()?, take()?],
-                    )?;
+                let personal = if let Some(snapshot) = snapshot {
                     let uncertain =
                         !snapshot.initial_committee_floor.known() || case.phase == 4 && !bound;
                     Some(Participation {
@@ -1277,7 +1328,25 @@ async fn public_case_at(
     let target = &profile.deployment.moderation.address;
     let case = decode_case(&view(profile, ctx, target, "caseInfo(uint256)", &id.abi()).await?)
         .map_err(|e| e.0)?;
-    let target_moderation = crate::browser::versioning::case(profile, &ctx.pin, id, &case).await?;
+    let schedule;
+    let refund = if profile.deployment.persistent.is_some() && needs_refund_evidence(&case) {
+        schedule = decode_schedule(
+            &view(profile, ctx, target, "pairScheduleOf(uint256)", &id.abi()).await?,
+        )
+        .map_err(|e| e.0)?;
+        Some(RefundEvidence {
+            timestamp: ctx.source.timestamp,
+            schedule: &schedule,
+            owed: Uint256::hex(
+                &view(profile, ctx, target, "refundOwed(uint256)", &id.abi()).await?,
+            )
+            .map_err(|e| e.0)?,
+        })
+    } else {
+        None
+    };
+    let target_moderation =
+        crate::browser::versioning::case(profile, &ctx.pin, id, &case, refund).await?;
     let topics = topic_values(
         &case,
         &view(profile, ctx, target, "topicsOf(uint256)", &id.abi()).await?,

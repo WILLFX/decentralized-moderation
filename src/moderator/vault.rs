@@ -214,6 +214,28 @@ async fn decrypt(envelope: &Envelope, key: &JsValue) -> BrowserResult<Payload> {
     raw.fill(0, 0, raw.length());
     payload
 }
+// Filter only authenticated external input. Never rewrite or discard local
+// secrets on unlock, and never promote an archive to replace a rejected vote.
+fn checked_backup(mut p: Payload) -> BrowserResult<(Payload, usize)> {
+    let total = p.all_votes().count();
+    p.backed_up.clear();
+    p.votes.retain(|v| v.check_commitment().is_ok());
+    p.archived_votes.retain(|v| v.check_commitment().is_ok());
+    let skipped = total - p.all_votes().count();
+    if skipped > 0 && skipped == total {
+        return Err("NO_VALID_VOTE_RECORDS");
+    }
+    Ok((p, skipped))
+}
+
+async fn fingerprints(payload: &Payload) -> BrowserResult<Vec<String>> {
+    let mut ids = Vec::new();
+    for record in payload.all_votes() {
+        ids.push(fingerprint(record).await?);
+    }
+    Ok(ids)
+}
+
 async fn fingerprint(record: &VoteRecord) -> BrowserResult<String> {
     let raw = Uint8Array::from(record.json_bytes().as_slice());
     let result = call(
@@ -336,10 +358,7 @@ impl VoteVault {
         {
             return Err("VAULT_FULL");
         }
-        let mut fingerprints = vec![];
-        for v in payload.all_votes() {
-            fingerprints.push(fingerprint(v).await?);
-        }
+        let fingerprints = fingerprints(&payload).await?;
         op.current()?;
         let text = encrypt(&payload, &key, &kdf).await?;
         op.current()?;
@@ -373,16 +392,25 @@ impl VoteVault {
             },
         };
         let key = derive(password, &kdf).await?;
-        let payload = match envelope {
+        let mut payload = match envelope {
             Some(ref e) => decrypt(e, &key).await?,
             None => Payload::empty(),
         };
-        let mut fingerprints = vec![];
-        for v in payload.all_votes() {
-            fingerprints.push(fingerprint(v).await?);
-        }
+        let fingerprints = fingerprints(&payload).await?;
         if payload.backed_up.iter().any(|f| !fingerprints.contains(f)) {
             return Err("INVALID_BACKUP");
+        }
+        // Old vaults may already have coverage for an invalid secret. Keep the
+        // record for recovery, but never present that fingerprint as verified.
+        for (record, id) in payload
+            .votes
+            .iter()
+            .chain(&payload.archived_votes)
+            .zip(&fingerprints)
+        {
+            if payload.backed_up.contains(id) && record.check_commitment().is_err() {
+                payload.backed_up.retain(|f| f != id);
+            }
         }
         let text = match &stored {
             Some(t) => t.clone(),
@@ -407,6 +435,7 @@ impl VoteVault {
     }
     pub async fn save_vote(&self, record: VoteRecord) -> BrowserResult<VoteRecord> {
         let record = record.normalized().map_err(|e| e.0)?;
+        record.check_commitment().map_err(|e| e.0)?;
         let op = self.begin(false)?;
         let mut p = self.active()?.2;
         if let Some(existing) = self.get_vote(&record.context())? {
@@ -457,7 +486,11 @@ impl VoteVault {
         op.current()?;
         Ok(text)
     }
-    async fn open_backup(&self, text: &str, password: Option<&str>) -> BrowserResult<Payload> {
+    async fn open_backup(
+        &self,
+        text: &str,
+        password: Option<&str>,
+    ) -> BrowserResult<(Payload, usize)> {
         let e = Envelope::parse(text).map_err(|e| e.0)?;
         let key = if let Some(p) = password {
             derive(p, &e.kdf).await?
@@ -468,16 +501,16 @@ impl VoteVault {
             }
             key
         };
-        decrypt(&e, &key).await
+        checked_backup(decrypt(&e, &key).await?)
     }
     pub async fn verify_backup(
         &self,
         text: &str,
         password: Option<&str>,
         expected: Option<&VoteRecord>,
-    ) -> BrowserResult<usize> {
+    ) -> BrowserResult<(usize, usize)> {
         let op = self.begin(false)?;
-        let backup = self.open_backup(text, password).await?;
+        let (backup, skipped) = self.open_backup(text, password).await?;
         // Check this file itself, not coverage retained from an earlier file.
         // A mismatch does not import, replace or remove any saved decision.
         if expected.is_some_and(|vote| !backup.all_votes().any(|v| v == vote)) {
@@ -496,9 +529,13 @@ impl VoteVault {
             }
         }
         self.persist(p, &op).await?;
-        Ok(matches.len())
+        Ok((matches.len(), skipped))
     }
-    pub async fn import_backup(&self, text: &str, password: Option<&str>) -> BrowserResult<usize> {
+    pub async fn import_backup(
+        &self,
+        text: &str,
+        password: Option<&str>,
+    ) -> BrowserResult<(usize, usize)> {
         let op = self.begin(true)?;
         self.0.borrow_mut().fresh.clear();
         if !self.is_unlocked() {
@@ -507,11 +544,8 @@ impl VoteVault {
             }
             let envelope = Envelope::parse(text).map_err(|e| e.0)?;
             let key = derive(password.ok_or("BACKUP_PASSWORD_REQUIRED")?, &envelope.kdf).await?;
-            let mut p = decrypt(&envelope, &key).await?;
-            let mut fingerprints = vec![];
-            for v in p.all_votes() {
-                fingerprints.push(fingerprint(v).await?);
-            }
+            let (mut p, skipped) = checked_backup(decrypt(&envelope, &key).await?)?;
+            let fingerprints = fingerprints(&p).await?;
             p.backed_up = fingerprints.clone();
             let encrypted = encrypt(&p, &key, &envelope.kdf).await?;
             op.current()?;
@@ -520,16 +554,16 @@ impl VoteVault {
             }
             write(&encrypted).await?;
             op.current()?;
-            let count = p.votes.len();
+            let count = fingerprints.len();
             let mut s = self.0.borrow_mut();
             s.key = Some(key);
             s.kdf = Some(envelope.kdf);
             s.payload = Some(p);
             s.fingerprints = fingerprints;
             s.stored = Some(encrypted);
-            return Ok(count);
+            return Ok((count, skipped));
         }
-        let backup = self.open_backup(text, password).await?;
+        let (backup, skipped) = self.open_backup(text, password).await?;
         let mut p = self.active()?.2;
         p = p.merged(&backup).map_err(|e| e.0)?;
         for v in backup.all_votes() {
@@ -539,6 +573,6 @@ impl VoteVault {
             }
         }
         self.persist(p, &op).await?;
-        Ok(backup.votes.len())
+        Ok((backup.all_votes().count(), skipped))
     }
 }

@@ -251,7 +251,7 @@ actual stored transitions, not an event emitted by the passage of time itself.
 No new storage fields are needed. The refund mapping retains its slot and type;
 its ABI getter also reports a scheduled zero-A refund before materialization.
 `withdrawRefund` materializes zero-A completion, releases its authority case slot,
-and pays the original submitter in that same explicit transaction. `closeReveal`
+and pays the account that opened the case in the same transaction. `closeReveal`
 can also materialize zero-A completion. Without a completing transaction, views
 can show unresolved with `finalizedAt == 0`; the authority's case slot is not yet
 released. This distinction is not an outcome draw or an automatic token transfer.
@@ -403,9 +403,10 @@ stake away. The same stake can support concurrent cases; each settled contrary
 vote or non-reveal can add another freeze period.
 
 An unresolved case puts its full pot in `refundOwed` and clears the pot.
-`withdrawRefund(caseId)` transfers it once to the original submitter. The caller
-cannot redirect it. Finalized rejection is not an unresolved case and has no
-publisher refund. These rules apply to both listing and removal submissions.
+Anyone can call `withdrawRefund(caseId)` once a refund is due. The contract pays
+the account that opened that case, even if another account calls. For a listing,
+that is the listing submitter. For a removal, it is the removal requester.
+The caller cannot redirect the payment. Finalized rejection carries no refund.
 
 ## 7. Index
 
@@ -424,7 +425,7 @@ membership; a removal case is not a new listing origin.
 A removal names a finalized approved listing case. It copies that case's references
 and topics. Only one removal can be open against that target at a time. Approve
 on a removal means remove membership; Reject means retain it. Initial unresolved
-removal leaves membership unchanged and refunds its submitter. A challenge fallback
+removal leaves membership unchanged and refunds the removal requester. A challenge fallback
 uses the standing removal outcome. Terminal resolution releases the target's open
 removal slot. None of these operations deletes Swarm bytes.
 

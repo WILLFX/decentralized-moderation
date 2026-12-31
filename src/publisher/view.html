@@ -21,6 +21,7 @@
 <p id="removal-funds"></p>
 <div class="field-heading"><label for="removal-fee">Removal review fee</label><span class="inline-tools"><button id="removal-funds-refresh" type="button" class="secondary utility">Refresh fee and balances</button><button id="removal-minimum" type="button" class="secondary utility">Use current minimum fee</button></span></div><input id="removal-fee" inputmode="decimal" aria-describedby="removal-exact">
 <p id="removal-exact" class="hint"></p>
+<p id="removal-refund" class="hint" hidden>A decision to keep or remove the listing spends the review fee. If the initial case ends unresolved, the fee goes back to the account that requested removal. Anyone can trigger the refund. Gas still applies.</p>
 <label class="check"><input id="removal-ack" type="checkbox">I reviewed this target approval and fee. A newer approval can keep its listing even if this removal is approved.</label>
 
 <div class="actions"><button id="approve-removal" type="button" disabled aria-describedby="removal-next">Approve exact fee in wallet</button></div>
@@ -192,6 +193,7 @@
   <p id="publisher-next" class="next-step" role="status" aria-live="polite"></p>
   <details id="guideline-reader" hidden>
     <summary id="guideline-summary">Read verified guidelines</summary>
+    <aside id="chiado-note" class="callout info" hidden><strong>App note · Chiado, 18 December 2026</strong><p id="chiado-terms"></p></aside>
     <div id="guideline-sections"></div>
     <details><summary>Original verified text</summary><pre id="guidelines"></pre></details>
   </details>
@@ -235,7 +237,7 @@
     <p id="publication-current-next"></p>
     <p id="publication-current-source" class="hint"></p>
     <button id="refresh-publication" class="secondary utility">Refresh case status</button>
-    <button id="refund" disabled>Withdraw existing refund to original submitter</button>
+    <button id="refund" disabled>Refund the case requester</button>
     <p id="case-feedback" role="status" aria-live="polite"></p>
   </article>
   <section id="publication-history" aria-label="Saved submissions">

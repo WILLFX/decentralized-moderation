@@ -1105,14 +1105,14 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             let mut removal_intent = None;
             let (to, data) = if action == Action::Refund {
                 let id = positive(refund_case.as_deref().ok_or("NO_VERIFIED_REFUND")?)?;
-                let (case, owed, _) = io::case(&p, &c, id).await?;
+                let io::CaseRead { case, owed, .. } = io::case(&p, &c, id).await?;
                 if owed == Uint256::ZERO {
                     return Err("NO_REFUND".into());
                 }
                 text(
                     "case",
                     &format!(
-                        "Refund {} is paid to original submitter {}.",
+                        "Refund {} goes to the account that opened this case, {}.",
                         crate::browser::token_amounts::describe(owed, p.display.as_ref()),
                         case.submitter
                     ),
@@ -1322,7 +1322,9 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             let end = cursor.saturating_add(20).min(next);
             let mut lines = vec![];
             for id in cursor..end {
-                let (case, refund, _) = io::case(&p, &c, Uint256::from_u64(id)).await?;
+                let io::CaseRead {
+                    case, owed: refund, ..
+                } = io::case(&p, &c, Uint256::from_u64(id)).await?;
                 active(a, epoch)?;
                 if case.submitter.eq_ignore_ascii_case(&who) {
                     lines.push(format!(

@@ -123,35 +123,32 @@ impl Request {
         self.settled = true;
         Ok(())
     }
-    fn matches(&self, tx: &Value, hash: &str, block: u64, anchor: &str) -> Result<()> {
-        let eq = |field: &str, expected: &str| {
-            tx[field]
+    /// Only the original wallet hash identifies a send across a reorganization
+    /// of the pre-send height. Candidate hashes still go through replacement().
+    fn mined_original_nonce(
+        &self,
+        tx: &Value,
+        hash: &str,
+        block: u64,
+        anchor: &str,
+    ) -> Result<u64> {
+        if self
+            .hash
+            .as_deref()
+            .is_none_or(|h| !h.eq_ignore_ascii_case(hash))
+            || block == 0
+            || tx["blockHash"]
                 .as_str()
-                .is_some_and(|v| v.eq_ignore_ascii_case(expected))
-        };
-        if !eq("hash", hash)
-            || !eq("from", &self.voter)
-            || !eq("to", &self.to)
-            || !eq("blockHash", anchor)
+                .is_none_or(|h| !h.eq_ignore_ascii_case(anchor))
             || quantity(
                 tx["blockNumber"]
                     .as_str()
                     .ok_or("REQUEST_TRANSACTION_MISMATCH")?,
             )? != block
-            || quantity(tx["value"].as_str().ok_or("REQUEST_TRANSACTION_MISMATCH")?)? != 0
-            || digest(tx["input"].as_str().ok_or("REQUEST_TRANSACTION_MISMATCH")?)? != self.digest
-            || block <= self.after_block
-            || self
-                .hash
-                .as_ref()
-                .is_some_and(|v| !v.eq_ignore_ascii_case(hash))
-            || (self.hash.is_none() || self.version == 2)
-                && quantity(tx["nonce"].as_str().ok_or("REQUEST_TRANSACTION_MISMATCH")?)?
-                    != self.nonce
         {
             return Err("REQUEST_TRANSACTION_MISMATCH");
         }
-        Ok(())
+        self.observed_nonce(tx)
     }
     fn exact_intent(&self, tx: &Value, hash: &str) -> bool {
         let eq = |field: &str, expected: &str| {
@@ -724,8 +721,7 @@ pub(crate) async fn reconcile(
         .as_ref()
         .is_some_and(|v| v.eq_ignore_ascii_case(hash))
     {
-        rows[index].matches(&tx, hash, block, anchor)?;
-        observed_nonce = Some(rows[index].observed_nonce(&tx)?);
+        observed_nonce = Some(rows[index].mined_original_nonce(&tx, hash, block, anchor)?);
         false
     } else {
         let original = match &rows[index].hash {

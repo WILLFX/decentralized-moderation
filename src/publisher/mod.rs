@@ -1308,7 +1308,9 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
                 ),
             );
         }
-        Action::ReadCase => publications::read_case(a, positive(&value("caseid"))?, None).await?,
+        Action::ReadCase => {
+            publications::read_case(a, positive(&value("caseid"))?, None, None).await?
+        }
         Action::OpenPublication => publications::open(a).await?,
         Action::AcknowledgeImportedDecline => {
             outcome.message = recovery::acknowledge_imported_decline(a).await?;

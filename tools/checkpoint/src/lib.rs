@@ -160,15 +160,14 @@ fn history_header(reader: impl Read) -> Result<Block> {
     amount(&h.block.timestamp)?;
     Ok(h.block)
 }
-fn head(fingerprint: &Value) -> Result<(u64, &str)> {
+fn head(fingerprint: &Value) -> Result<(u64, [u8; 32])> {
     let h = &fingerprint["head"];
-    let hash = h["hash"].as_str().ok_or("HEAD_HASH_REQUIRED")?;
-    require(
-        hash.len() == 66
-            && hash.starts_with("0x")
-            && hash[2..].bytes().all(|b| b.is_ascii_hexdigit()),
-        "INVALID_HEAD_HASH",
-    )?;
+    let hash = h["hash"]
+        .as_str()
+        .ok_or("HEAD_HASH_REQUIRED")?
+        .strip_prefix("0x")
+        .and_then(|s| hex::FromHex::from_hex(s).ok())
+        .ok_or("INVALID_HEAD_HASH")?;
     Ok((amount(&h["number"])?, hash))
 }
 fn metadata(s: &Snapshot) -> Value {
@@ -412,20 +411,17 @@ fn select(c: &Config) -> Result<Value> {
             continue;
         }
         let (number, hash) = head(&s.fingerprint)?;
-        if let Some((_, n, previous)) = &selected {
-            if number < *n {
-                continue;
-            }
-            if number == *n {
-                divergent |= hash != previous;
+        match &selected {
+            Some((_, n, _)) if number < *n => continue,
+            Some((_, n, previous)) if number == *n => {
+                divergent |= hash != *previous;
                 if !path.ends_with(SETTLED) {
                     continue;
                 }
-            } else {
-                divergent = false;
             }
+            _ => divergent = false,
         }
-        selected = Some((path, number, hash.to_owned()));
+        selected = Some((path, number, hash));
     }
     require(
         !divergent,
@@ -434,12 +430,12 @@ fn select(c: &Config) -> Result<Value> {
     let (path, number, hash) = selected.ok_or("NO_SAVED_CHECKPOINT")?;
     let s: Snapshot = read_json(&path)?;
     require(
-        head(&s.fingerprint)? == (number, hash.as_str()),
+        head(&s.fingerprint)? == (number, hash),
         "CHECKPOINT_CHANGED_DURING_SELECTION",
     )?;
     verify(&s, c)?;
     Ok(
-        json!({"snapshotPath":path,"number":number.to_string(),"headHash":hash,"snapshot":metadata(&s),"engine":"native-rust"}),
+        json!({"snapshotPath":path,"number":number.to_string(),"headHash":s.fingerprint["head"]["hash"],"snapshot":metadata(&s),"engine":"native-rust"}),
     )
 }
 pub fn execute(command: &str, c: &Config) -> Result<Value> {

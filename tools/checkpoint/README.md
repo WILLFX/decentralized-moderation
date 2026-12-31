@@ -12,8 +12,8 @@ These checks cannot prove consensus or change public-network time. Limits are
 512 MiB for state hex, 513 MiB for checkpoint JSON and 1 GiB for expanded JSON.
 
 `pack` atomically replaces a save after private staging and readback. For
-`restore`, supply distinct startup and snapshot paths in existing directories.
-Both outputs are checked before publication. Each file is published separately
-without overwriting either path. If interrupted, rerun with the same input and
-paths. Only exact matches are reused. Preserve any conflicting files and choose
-fresh paths.
+`restore`, use distinct startup and snapshot paths in existing directories.
+Keep exclusive control of the directories and files until `restore` returns.
+It checks both outputs first, then installs each separately without overwriting.
+Retry interrupted restores with the same input and paths. Only exact matches
+are reused. Preserve conflicting files and choose fresh paths.

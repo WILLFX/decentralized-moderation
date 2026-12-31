@@ -265,24 +265,47 @@ pub(super) fn pending(a: &Rc<RefCell<App>>) {
         );
     }
 }
+pub(super) fn pager(prefix: &str, current: usize, pages: usize, busy: bool) {
+    for (direction, on) in [("prev", current > 0), ("next", current + 1 < pages)] {
+        let button = el(&format!("{prefix}{direction}"));
+        button
+            .toggle_attribute_with_force("disabled", busy || !on)
+            .unwrap();
+    }
+}
+
+pub(super) fn append(parent: &Element, tag: &str, label: &str) -> Result<Element> {
+    let child = doc().create_element(tag).map_err(|_| "DOM_UNAVAILABLE")?;
+    child.set_text_content(Some(label));
+    parent.append_child(&child).map_err(|_| "DOM_UNAVAILABLE")?;
+    Ok(child)
+}
+
+pub(super) fn request_button(
+    card: &Element,
+    key: &str,
+    label: &str,
+    busy: bool,
+) -> Result<Element> {
+    let button = append(card, "button", label)?;
+    button.set_attribute("type", "button").unwrap();
+    button.set_attribute("data-request", key).unwrap();
+    if busy {
+        button.set_attribute("disabled", "").unwrap();
+    }
+    Ok(button)
+}
+
 pub(super) fn render_history(a: &Rc<RefCell<App>>) -> Result<()> {
     let (p, who, _) = context(a)?;
     let records = journal(a).load_current(&p, &who)?;
-    el("request-list").set_text_content(None);
+    let list = el("request-list");
+    list.set_text_content(None);
     let (visible, pages) = archive::page(&records, a.borrow().history_page);
     let current = a.borrow().history_page.min(pages - 1);
     a.borrow_mut().history_page = current;
     text("history-page",&format!("History page {} of {pages}. {} retained records across active and archived history. Export saves this displayed page.",current+1,records.len()));
-    for (id, on) in [
-        ("historyprev", current > 0),
-        ("historynext", current + 1 < pages),
-    ] {
-        if on && !a.borrow().busy {
-            el(id).remove_attribute("disabled").unwrap();
-        } else {
-            el(id).set_attribute("disabled", "").unwrap();
-        }
-    }
+    pager("history", current, pages, a.borrow().busy);
     let archived = journal(a)
         .load_store(&p, &who)
         .map(|s| s.archived)
@@ -292,57 +315,32 @@ pub(super) fn render_history(a: &Rc<RefCell<App>>) -> Result<()> {
             .create_element("article")
             .map_err(|_| "DOM_UNAVAILABLE")?;
         card.set_class_name("request-card");
-        if archived.contains_key(&recovery::identity(record)) {
-            let note = doc().create_element("p").unwrap();
-            note.set_text_content(Some("Archived locally after saved-backup verification. Full transaction evidence is retained."));
-            card.append_child(&note).unwrap();
+        let key = recovery::identity(record);
+        let action = record["action"].as_str().unwrap_or("");
+        let state = record["state"].as_str().unwrap_or("");
+        if archived.contains_key(&key) {
+            append(&card, "p", "Archived locally after saved-backup verification. Full transaction evidence is retained.")?;
         }
-        let details = doc()
-            .create_element("details")
-            .map_err(|_| "DOM_UNAVAILABLE")?;
-        let title = doc()
-            .create_element("summary")
-            .map_err(|_| "DOM_UNAVAILABLE")?;
-        title.set_text_content(Some(&format!(
-            "{} request — {}",
-            record["action"].as_str().unwrap_or(""),
-            record["state"].as_str().unwrap_or("")
-        )));
-        details.append_child(&title).unwrap();
-        let body = doc().create_element("pre").unwrap();
-        body.set_text_content(Some(&summary(record, p.display.as_ref())));
-        details.append_child(&body).unwrap();
-        card.append_child(&details).unwrap();
-        let status = doc().create_element("p").unwrap();
+        let details = append(&card, "details", "")?;
+        append(&details, "summary", &format!("{action} request — {state}"))?;
+        append(&details, "pre", &summary(record, p.display.as_ref()))?;
+        let status = append(&card, "p", "")?;
         status.set_text_content(Some(&if !record["resolution"].is_null() {
             format!("Verified {}: {}. The original hash is retained.",record["resolution"]["kind"].as_str().unwrap_or(""),record["resolution"]["hash"].as_str().unwrap_or(""))
-        } else if record["hash"].is_null() && ["requesting","unknown"].contains(&record["state"].as_str().unwrap_or("")) {
+        } else if record["hash"].is_null() && ["requesting","unknown"].contains(&state) {
             "No hash was returned. Check wallet activity for a transaction matching this saved intent. Select this request, paste its hash and check the receipt. An absent hash is not proof that nothing was sent.".into()
-        } else {format!("Original hash: {}. {}",record["hash"].as_str().unwrap_or("Not returned"),if ["requesting","unknown","unchecked"].contains(&record["state"].as_str().unwrap_or("")) {"This request remains unresolved. Check it before another matching send."} else {"Recorded result; use Check to verify it again."})}));
-        card.append_child(&status).unwrap();
+        } else {format!("Original hash: {}. {}",record["hash"].as_str().unwrap_or("Not returned"),if ["requesting","unknown","unchecked"].contains(&state) {"This request remains unresolved. Check it before another matching send."} else {"Recorded result; use Check to verify it again."})}));
         if history::imported_decline(record) && record["declineAcknowledged"] == true {
             status.set_text_content(Some("Imported decline acknowledged locally. New payments are allowed; this request is still uncertain, not proven unsent or cancelled."));
         }
-        if record["state"] == "rejected" && record["hash"].is_null() {
+        if state == "rejected" && record["hash"].is_null() {
             status.set_text_content(Some("Rejected in the wallet. This request has no transaction hash to check; you may deliberately prepare a new request."));
-            el("request-list").append_child(&card).unwrap();
-            continue;
+        } else {
+            let hash = record["hash"].as_str().unwrap_or("without a returned hash");
+            let label = format!("Check {action} request {hash}");
+            request_button(&card, &key, &label, a.borrow().busy)?;
         }
-        let button = doc().create_element("button").unwrap();
-        button.set_attribute("type", "button").unwrap();
-        button
-            .set_attribute("data-request", &recovery::identity(record))
-            .unwrap();
-        button.set_text_content(Some(&format!(
-            "Check {} request {}",
-            record["action"].as_str().unwrap_or(""),
-            record["hash"].as_str().unwrap_or("without a returned hash")
-        )));
-        if a.borrow().busy {
-            button.set_attribute("disabled", "").unwrap();
-        }
-        card.append_child(&button).unwrap();
-        el("request-list").append_child(&card).unwrap();
+        list.append_child(&card).unwrap();
     }
     journey::hidden("imported-decline-recovery", true);
     let selected = a.borrow().recovery_target.clone();

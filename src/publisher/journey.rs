@@ -80,6 +80,7 @@ pub(super) struct State {
 pub(super) struct Publication {
     pub key: Option<String>,
     pub id: String,
+    pub tally: Option<publications::Tally>,
     pub title: Option<String>,
     pub phase: String,
     pub membership: String,
@@ -774,50 +775,36 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         );
     }
 }
+fn selected(a: &Rc<RefCell<App>>) -> Option<(String, Option<String>)> {
+    let state = a.borrow();
+    let v = state.journey.publication.as_ref()?;
+    Some((v.id.clone(), v.key.clone()))
+}
 fn render_publication(s: &App, controls: bool) {
     if let Some(v) = &s.journey.publication {
-        text(
-            "publication-current-heading",
-            &v.title
-                .as_ref()
-                .map(|title| format!("{title} · Case {}", v.id))
-                .unwrap_or_else(|| format!("Case {}", v.id)),
-        );
-        text(
-            "publication-current-state",
-            &if v.verified {
-                v.phase.clone()
-            } else {
-                format!("Last verified result: {}", v.phase)
-            },
-        );
-        text(
-            "publication-current-membership",
-            if v.verified {
-                &v.membership
-            } else {
-                "Current listing status unverified."
-            },
-        );
-        text(
-            "publication-current-next",
-            if v.verified {
-                &v.next
-            } else {
-                "Refresh to check the current outcome, listings and refund."
-            },
-        );
-        text(
-            "publication-current-source",
-            &if v.verified {
-                v.source.clone()
-            } else {
-                format!(
-                    "Historical evidence only; current status is not verified. {}",
-                    v.source
-                )
-            },
-        );
+        let set = |field: &str, value: &str| text(&format!("publication-current-{field}"), value);
+        let id = &v.id;
+        let title = v.title.as_deref().unwrap_or_default();
+        let heading = if title.is_empty() {
+            format!("Case {id}")
+        } else {
+            format!("{title} · Case {id}")
+        };
+        set("heading", &heading);
+        if v.verified {
+            set("state", &v.phase);
+            set("membership", &v.membership);
+            set("next", &v.next);
+            set("source", &v.source);
+        } else {
+            set("state", &format!("Last verified result: {}", v.phase));
+            set("membership", "Current listing status unverified.");
+            set(
+                "next",
+                "Refresh to check the current outcome, listings and refund.",
+            );
+            set("source", &format!("Historical evidence only. {}", v.source));
+        }
         if controls {
             hidden("refund", !v.verified || !v.refund || !s.refund_ready);
         }
@@ -1179,13 +1166,7 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
     }
     let state = a.clone();
     let refresh = Closure::<dyn FnMut()>::new(move || {
-        let selected = state
-            .borrow()
-            .journey
-            .publication
-            .as_ref()
-            .map(|v| (v.id.clone(), v.key.clone()));
-        if let Some((id, key)) = selected {
+        if let Some((id, key)) = selected(&state) {
             if let Some(key) = key {
                 state.borrow_mut().publication_target = Some(publications::Target {
                     key,
@@ -1388,13 +1369,9 @@ fn poll(a: &Rc<RefCell<App>>) {
         return;
     }
     let owner = ReadOwner::capture(a);
-    let view = a.borrow().journey.view;
+    let view = owner.view;
     let publication = if view == View::Publications {
-        a.borrow()
-            .journey
-            .publication
-            .as_ref()
-            .map(|p| (p.id.clone(), p.key.clone()))
+        selected(a)
     } else {
         None
     };

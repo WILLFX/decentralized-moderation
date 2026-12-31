@@ -139,6 +139,7 @@ fn challenge_start(c: &CaseInfo, start: &CaseInfo) -> Option<()> {
 
 pub(crate) fn clear_tally(node: &web_sys::Element) {
     let _ = node.remove_attribute("data-read");
+    let _ = node.remove_attribute("data-retry");
     node.set_text_content(None);
 }
 
@@ -167,7 +168,9 @@ pub(crate) fn tally(
         "Settlement pool {} approve, {} reject.",
         c.pooled_approve, c.pooled_reject
     );
-    node.set_text_content(Some(&format!("Deciding tally unavailable. {pool}")));
+    node.set_text_content(Some(&format!("Checking deciding tally… {pool}")));
+    // Clearing and reopening the same case at the same block also starts a new read.
+    let pending = node.first_child();
     let (p, c, source, target) = (
         p.clone(),
         c.clone(),
@@ -214,10 +217,15 @@ pub(crate) fn tally(
             let note = if retained { " The last challenge left the earlier draw in place." } else { "" };
             Some(format!("Deciding round {round} (initial = 0) · {a} approve, {b} reject. {} of 3 tickets approved.{note} {pool}", c.tickets_approve))
         }.await;
-        if node.get_attribute("data-read").as_ref() == Some(&key) {
-            if let Some(text) = read {
-                node.set_text_content(Some(&text));
-            }
+        if pending.is_some()
+            && node.first_child() == pending
+            && node.get_attribute("data-read").as_ref() == Some(&key)
+        {
+            let text = read.unwrap_or_else(|| {
+                let _ = node.set_attribute("data-retry", "");
+                format!("Deciding tally unavailable. {pool}")
+            });
+            node.set_text_content(Some(&text));
         }
     });
 }

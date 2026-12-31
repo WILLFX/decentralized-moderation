@@ -4,28 +4,30 @@ pub(super) fn text(app: &Shared, id: &str, value: &str) {
     element(app, id).set_text_content(Some(value));
 }
 pub(super) fn hidden(app: &Shared, id: &str, hide: bool) {
-    let e = element(app, id);
-    if hide {
-        let _ = e.set_attribute("hidden", "");
-    } else {
-        let _ = e.remove_attribute("hidden");
-    }
+    flag(app, id, "hidden", hide);
 }
 pub(super) fn focus(app: &Shared, id: &str) {
     let _ = element(app, id)
         .unchecked_into::<web_sys::HtmlElement>()
         .focus();
 }
-fn disabled(app: &Shared, id: &str, value: bool) {
+fn flag(app: &Shared, id: &str, name: &str, value: bool) {
     let e = element(app, id);
     if value {
-        let _ = e.set_attribute("disabled", "");
+        let _ = e.set_attribute(name, "");
     } else {
-        let _ = e.remove_attribute("disabled");
+        let _ = e.remove_attribute(name);
     }
 }
-pub(super) fn message(code: &str) -> String {
-    let meaning=match code {
+fn aria(value: bool) -> &'static str {
+    if value {
+        "true"
+    } else {
+        "false"
+    }
+}
+pub(super) fn message(code: &str) -> &'static str {
+    match code {
         "UNKNOWN_CASE_VERSION"=>"This official case version is unavailable in this build. Keep the reference and use an updated application.",
         "ENTRY_VERSION_MISMATCH"|"CASE_VERSION_MISMATCH"=>"The case version or its original guidelines could not be authenticated. Retry the read; no content link was enabled.",
         "DEPLOYMENT_VERSION_MISMATCH"=>"The deployment does not match the expected version. Content links are disabled. Start a fresh search.",
@@ -44,8 +46,7 @@ pub(super) fn message(code: &str) -> String {
         "INCOMPLETE_SEARCH_RESULT"=>"Run the search again before opening content.",
         "UNUSABLE_REFERENCES"=>"The recorded content or metadata reference cannot be used. No content action is available.",
         _=>"This read could not be verified. The affected evidence was not accepted. Retry or search again.",
-    };
-    meaning.to_owned()
+    }
 }
 pub(super) fn source_changed(code: &str) -> bool {
     matches!(
@@ -78,7 +79,7 @@ pub(super) fn show_failure(app: &Shared, task: Task, code: &'static str) {
         }
         return;
     }
-    text(app, "search-error", &message(code));
+    text(app, "search-error", message(code));
 }
 pub(super) fn refresh(app: &Shared) {
     refresh_summary(app);
@@ -91,8 +92,7 @@ pub(super) fn refresh_summary(app: &Shared) {
     let busy = a.busy.is_some();
     let profile = a.profile.is_some();
     hidden(app, "result-section", a.last_query.is_none());
-    let _ =
-        element(app, "search-main").set_attribute("aria-busy", if busy { "true" } else { "false" });
+    let _ = element(app, "search-main").set_attribute("aria-busy", aria(busy));
     text(
         app,
         "search-prerequisite",
@@ -103,12 +103,11 @@ pub(super) fn refresh_summary(app: &Shared) {
         },
     );
     hidden(app, "search-prerequisite", profile);
-    disabled(app, "search", busy || !profile);
+    flag(app, "search", "disabled", busy || !profile);
     hidden(app, "cancel", !busy && !matches!(a.ahead, Ahead::Reading));
-    disabled(app, "previous", busy);
-    disabled(app, "next", busy);
-    disabled(app, "retry", busy);
-    disabled(app, "fresh", busy);
+    for id in ["previous", "next", "retry", "fresh"] {
+        flag(app, id, "disabled", busy);
+    }
     hidden(app, "fresh", busy || a.last_query.is_none());
     text(
         app,
@@ -121,43 +120,33 @@ pub(super) fn refresh_summary(app: &Shared) {
     );
     if let Some(s) = &a.session {
         text(app, "applied-query", &s.query.label);
-        text(
-            app,
-            "ranking-progress",
-            &if s.blocked {
-                String::new()
-            } else if matches!(a.ahead, Ahead::Interrupted(_)) {
-                "Connection interrupted. Results are incomplete. Retry to continue from the last verified position.".into()
-            } else if matches!(a.ahead, Ahead::Incomplete) {
-                "Search incomplete. Refresh results to check again.".into()
-            } else if matches!(a.ahead, Ahead::Reading) {
-                "Checking for more matches…".into()
-            } else if matches!(a.ahead, Ahead::Ready(_)) {
-                "More matches are available.".into()
-            } else if s.done() {
+        let progress: &str = match &a.ahead {
+            _ if s.blocked => "",
+            Ahead::Interrupted(_) => "Connection interrupted. Results are incomplete. Retry to continue from the last verified position.",
+            Ahead::Incomplete => "Search incomplete. Refresh results to check again.",
+            Ahead::Reading => "Checking for more matches…",
+            Ahead::Ready(_) => "More matches are available.",
+            Ahead::Idle if s.done() => {
                 if s.cursor.related {
-                    "Finished checking the available related topics.".into()
+                    "Finished checking the available related topics."
                 } else if !s.vocabulary_available {
-                    "Related topics unavailable. Exact matches only.".into()
+                    "Related topics unavailable. Exact matches only."
                 } else {
-                    "Exact topics checked.".into()
+                    "Exact topics checked."
                 }
-            } else if s.exact_remaining() {
-                let unit = if s.cursor.matches == 1 {
-                    "topic"
-                } else {
-                    "topics"
-                };
-                format!(
+            }
+            Ahead::Idle if s.exact_remaining() => {
+                let unit = if s.cursor.matches == 1 { "topic" } else { "topics" };
+                &format!(
                     "Exact matches · {} of {} entries checked for matches to {} {unit}.",
                     s.cursor.offset,
                     s.count(),
                     s.cursor.matches
                 )
-            } else {
-                "Checking related topics…".into()
-            },
-        );
+            }
+            Ahead::Idle => "Checking related topics…",
+        };
+        text(app, "ranking-progress", progress);
         text(
             app,
             "range",
@@ -208,9 +197,9 @@ pub(super) fn refresh_summary(app: &Shared) {
             },
         );
     } else {
-        text(app, "range", "");
-        text(app, "ranking-progress", "");
-        text(app, "pending-query", "");
+        for id in ["range", "ranking-progress", "pending-query"] {
+            text(app, id, "");
+        }
         for id in ["previous", "next", "retry"] {
             hidden(app, id, true);
         }
@@ -304,12 +293,11 @@ pub(super) fn append_rows(app: &Shared) {
                 refresh(&a);
             }
         });
-        element(app, &format!("select-{i}"))
-            .add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-            .unwrap();
-        element(app, &format!("check-{i}"))
-            .add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
-            .unwrap();
+        for id in ["select", "check"] {
+            element(app, &format!("{id}-{i}"))
+                .add_event_listener_with_callback("click", cb.as_ref().unchecked_ref())
+                .unwrap();
+        }
         app.borrow_mut().row_callbacks.push(cb);
         update_row(app, i);
     }
@@ -323,42 +311,35 @@ pub(super) fn update_row(app: &Shared, i: usize) {
     let Some(r) = s.rows.get(i) else {
         return;
     };
-    if a.document
-        .get_element_by_id(&format!("title-{i}"))
-        .is_none()
-    {
+    let row_id = |field: &str| format!("{field}-{i}");
+    if a.document.get_element_by_id(&row_id("title")).is_none() {
         return;
     }
     let position = format!("{} on page {}", i + 1, s.page + 1);
-    let fallback;
+    let row_text = |field: &str, value: &str| text(app, &row_id(field), value);
     let title = match &r.description {
         Description::Ready(m) => m.title.as_str(),
-        _ => {
-            fallback = format!("Publication · Case {}", r.binding.case_id.to_decimal());
-            &fallback
-        }
+        _ => &format!("Publication · Case {}", r.binding.case_id.to_decimal()),
     };
-    text(app, &format!("title-{i}"), title);
-    text(
-        app,
-        &format!("matched-{i}"),
-        &if r.related {
-            format!("Related at search time: {}", r.matched.join(" · "))
-        } else {
-            format!("Matched at search time: {}", r.matched.join(", "))
-        },
+    row_text("title", title);
+    let (kind, separator) = if r.related {
+        ("Related", " · ")
+    } else {
+        ("Matched", ", ")
+    };
+    row_text(
+        "matched",
+        &format!("{kind} at search time: {}", r.matched.join(separator)),
     );
     if let Description::Ready(m) = &r.description {
-        text(
-            app,
-            &format!("description-{i}"),
+        row_text(
+            "description",
             m.description
                 .as_deref()
                 .unwrap_or("No description supplied."),
         );
-        text(
-            app,
-            &format!("attributes-{i}"),
+        row_text(
+            "attributes",
             &format!(
                 "{} · {} · {} · {}",
                 m.entry_type,
@@ -367,20 +348,17 @@ pub(super) fn update_row(app: &Shared, i: usize) {
                 m.topics.join(", ")
             ),
         );
-        text(
-            app,
-            &format!("publisher-source-{i}"),
-            &m.source
-                .as_ref()
-                .map(|v| format!("Publisher-supplied source: {v}"))
-                .unwrap_or_default(),
-        );
+        let source = match &m.source {
+            Some(source) => &format!("Publisher-supplied source: {source}"),
+            None => "",
+        };
+        row_text("publisher-source", source);
     } else {
         for key in ["description", "attributes", "publisher-source"] {
-            text(app, &format!("{key}-{i}"), "");
+            row_text(key, "");
         }
     }
-    let action = element(app, &format!("check-{i}"));
+    let action = element(app, &row_id("check"));
     action
         .set_attribute(
             "aria-label",
@@ -388,55 +366,42 @@ pub(super) fn update_row(app: &Shared, i: usize) {
         )
         .unwrap();
     let actionable = !s.blocked;
-    hidden(app, &format!("approvals-{i}"), s.blocked);
-    hidden(app, &format!("check-{i}"), !actionable);
+    hidden(app, &row_id("approvals"), s.blocked);
+    hidden(app, &row_id("check"), !actionable);
     // aria-disabled preserves the focused button while its asynchronous read runs.
     action
-        .set_attribute(
-            "aria-disabled",
-            if a.busy.is_some() { "true" } else { "false" },
-        )
+        .set_attribute("aria-disabled", aria(a.busy.is_some()))
         .unwrap();
-    let _ = element(app, &format!("select-{i}")).set_attribute(
-        "aria-disabled",
-        if a.busy.is_some() && !matches!(a.busy, Some(Task::Row(_))) {
-            "true"
-        } else {
-            "false"
-        },
-    );
+    let locked = a.busy.is_some() && !matches!(a.busy, Some(Task::Row(_)));
+    let _ = element(app, &row_id("select")).set_attribute("aria-disabled", aria(locked));
     let busy = a.busy == Some(Task::Row(i));
-    let _ = element(app, &format!("result-{i}"))
-        .set_attribute("aria-busy", if busy { "true" } else { "false" });
+    let _ = element(app, &row_id("result")).set_attribute("aria-busy", aria(busy));
     action.set_class_name("secondary utility");
     use ListingCheck::*;
     action.set_text_content(Some(match r.check {
         Failed(_) | Removed(_) => "Retry listing check",
         _ => "Refresh listing status",
     }));
-    let (status, class) = match &r.check {
-        _ if busy => (
-            "Checking current listing…".into(),
-            "row-status callout info",
-        ),
+    let (status, class): (&str, &str) = match &r.check {
+        _ if busy => ("Checking current listing…", "row-status callout info"),
         _ if s.blocked => (
-            "Couldn't check listing. Search again to retry.".into(),
+            "Couldn't check listing. Search again to retry.",
             "row-status callout error",
         ),
         Listed { block, .. } => (
-            format!("Listed at {}.", observed(block)),
+            &format!("Listed at {}.", observed(block)),
             "row-status callout success",
         ),
         Removed(block) => (
-            format!("No longer listed at {}.", observed(block)),
+            &format!("No longer listed at {}.", observed(block)),
             "row-status callout warning",
         ),
         Failed("ENTRY_CONTEXT_CHANGED") => (
-            "The listing changed since this search. Run a fresh search.".into(),
+            "The listing changed since this search. Run a fresh search.",
             "row-status callout error",
         ),
         Failed(_) => (
-            "Couldn't verify this listing. Retry the check. Content remains unavailable.".into(),
+            "Couldn't verify this listing. Retry the check. Content remains unavailable.",
             "row-status callout error",
         ),
         Unchecked => (
@@ -444,13 +409,12 @@ pub(super) fn update_row(app: &Shared, i: usize) {
                 Description::Ready(_) => "Select this result to check its current listing.",
                 Description::Unavailable => "Description unavailable. Retry to verify this item.",
                 _ => "Listing found. Checking its description…",
-            }
-            .into(),
+            },
             "row-status",
         ),
     };
-    let label = element(app, &format!("row-status-{i}"));
-    label.set_text_content(Some(&status));
+    let label = element(app, &row_id("row-status"));
+    label.set_text_content(Some(status));
     label.set_class_name(class);
     let (content, collection) = match &r.check {
         Listed {
@@ -461,7 +425,7 @@ pub(super) fn update_row(app: &Shared, i: usize) {
         _ => (None, None),
     };
     for (kind, url) in [("open", content), ("collection", collection)] {
-        let id = format!("{kind}-{i}");
+        let id = row_id(kind);
         let link = element(app, &id);
         if let Some(url) = url {
             link.set_attribute("href", url).unwrap();
@@ -470,7 +434,7 @@ pub(super) fn update_row(app: &Shared, i: usize) {
         }
         hidden(app, &id, url.is_none());
     }
-    let _ = element(app, &format!("open-{i}")).set_attribute(
+    let _ = element(app, &row_id("open")).set_attribute(
         "aria-label",
         &format!("Open {title} separately, result {position}"),
     );

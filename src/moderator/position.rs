@@ -195,11 +195,7 @@ impl Position {
 
     pub(super) fn expand(&self) {
         for (id, open) in PANELS.into_iter().zip(self.expanded) {
-            if open {
-                let _ = element(id).set_attribute("open", "");
-            } else {
-                let _ = element(id).remove_attribute("open");
-            }
+            journey::optional_attribute(&element(id), "open", open.then_some(""));
         }
     }
 

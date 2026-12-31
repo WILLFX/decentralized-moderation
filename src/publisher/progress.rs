@@ -10,6 +10,13 @@ pub(super) struct FundingRead {
     pub source: Value,
     pub active_version: Option<String>,
 }
+impl FundingRead {
+    pub(super) fn height(&self) -> Option<u64> {
+        self.source["number"]
+            .as_str()
+            .and_then(|n| crate::browser::transport::quantity(n).ok())
+    }
+}
 #[derive(Default)]
 struct Ready {
     profile: bool,
@@ -306,13 +313,9 @@ pub(super) fn network(chain: u64) -> String {
     }
 }
 pub(super) fn explain(a: &Rc<RefCell<App>>, code: &str, fallback: &str) -> String {
-    if code == "ISOLATED_READ_ONLY" {
-        return "Publisher uses the viewer’s direct Swarm connection. Custom Bee configuration is unavailable here.".into();
-    }
-    if code == "WALLET_SELECTION_REQUIRED" {
-        return "Choose the wallet you want to connect.".into();
-    }
     let help=match code {
+        "ISOLATED_READ_ONLY" => "Publisher uses the viewer’s direct Swarm connection. Custom Bee configuration is unavailable here.",
+        "WALLET_SELECTION_REQUIRED" => "Choose the wallet you want to connect.",
         "REMOVAL_CASE_REQUIRED"=>"Paste the Search approval reference or enter chain:contract:case ID. Check the network, original contract and supporting topic.",
         "REMOVAL_SCOPE_CHANGED"=>"The affected topics changed. Review the updated list and fee and acknowledge them again before paying.",
         "REMOVAL_FAMILY_REQUIRED"=>"Choose a persistent deployment profile that includes the approval's source contract.",
@@ -371,6 +374,15 @@ pub(super) fn completed(a: &Rc<RefCell<App>>) -> bool {
     (state.complete || state.recorded) && !input("resubmit").checked()
 }
 
+pub(super) fn storage_label(action: &str, target: &str, fallback: &'static str) -> &'static str {
+    match action {
+        "setup" => storage::setup_label(target),
+        "unlock" => "Unlock storage",
+        "payment" => "Check storage payment",
+        "retry-check" => "Retry storage check",
+        _ => fallback,
+    }
+}
 fn description_controls(
     a: &Rc<RefCell<App>>,
     draft: Option<&Draft>,
@@ -409,10 +421,8 @@ fn description_controls(
     let publish = available && !verified && !read_only;
     let can_prepare = plan(ready);
     let permitted = !busy && !storage::working() && (can_prepare.approve || can_prepare.submit);
-    let _ = el("description-setup")
-        .set_attribute("data-primary", if permitted { "true" } else { "false" });
-    let _ = el("check-description")
-        .set_attribute("data-primary", if read_only { "true" } else { "false" });
+    set_primary("description-setup", permitted);
+    set_primary("check-description", read_only);
     journey::hidden("description-step", !available);
     journey::hidden("review-storage", !browser || !publish);
     journey::hidden(
@@ -421,13 +431,7 @@ fn description_controls(
     );
     text(
         "description-setup",
-        match action.as_str() {
-            "setup" => storage::setup_label(&target),
-            "unlock" => "Unlock storage",
-            "payment" => "Check storage payment",
-            "retry-check" => "Retry storage check",
-            _ => "Set up storage",
-        },
+        storage_label(&action, &target, "Set up storage"),
     );
     enabled("description-setup", !busy && action != "wait");
     journey::hidden(
@@ -573,48 +577,40 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             "confirmed-publication",
             &state.heading(false, title.as_deref()),
         );
-        text(
-            "confirmation-label",
-            if historical.is_some() {
-                "Previously verified"
-            } else if complete {
-                "Submission verified"
-            } else {
-                "Verification required"
-            },
-        );
-        text(
-            "confirmation-detail",
-            if let Some(problem) = historical {
-                problem.message()
-            } else if complete {
-                "The receipt identifies this case. Open it to check moderation and current listings."
-            } else {
-                "Check the receipt before relying on a case number. No new payment is needed."
-            },
-        );
-        text(
-            "view-submitted-publication",
-            &if historical.is_some() {
-                "Recheck receipt and view case".to_owned()
-            } else {
-                state.action().unwrap_or_default()
-            },
-        );
-        text(
-            "confirmation-hash",
-            &format!(
-                "{}: {}",
-                if historical.is_some() {
-                    "Saved case transaction"
-                } else if complete {
-                    "Verified case transaction"
-                } else {
-                    "Transaction to check"
-                },
-                receipt::submission_hash(row).unwrap_or("No saved transaction hash")
-            ),
-        );
+        let (label, detail, hash_label) = if let Some(problem) = historical {
+            (
+                "Previously verified",
+                problem.message(),
+                "Saved case transaction",
+            )
+        } else if complete {
+            (
+                "Submission verified",
+                "The receipt identifies this case. Open it to check moderation and current listings.",
+                "Verified case transaction",
+            )
+        } else {
+            (
+                "Verification required",
+                "Check the receipt before relying on a case number. No new payment is needed.",
+                "Transaction to check",
+            )
+        };
+        text("confirmation-label", label);
+        text("confirmation-detail", detail);
+        if historical.is_some() {
+            text(
+                "view-submitted-publication",
+                "Recheck receipt and view case",
+            );
+        } else {
+            text(
+                "view-submitted-publication",
+                &state.action().unwrap_or_default(),
+            );
+        }
+        let hash = receipt::submission_hash(row).unwrap_or("No saved transaction hash");
+        text("confirmation-hash", &format!("{hash_label}: {hash}"));
         let _ = el("completion")
             .set_attribute("data-verified", if complete { "true" } else { "false" });
     } else {
@@ -634,8 +630,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         && !recorded
         && !ready.existing_work
         && !ready.version_closed;
-    let _ =
-        el("connect").set_attribute("data-primary", if connect_next { "true" } else { "false" });
+    set_primary("connect", connect_next);
     let mut plan = plan(&ready);
     if !verified {
         if plan.approve || plan.submit {
@@ -646,28 +641,25 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     }
     let amount_label =
         selected.map(|n| token_amounts::describe(n, p.as_ref().and_then(|p| p.display.as_ref())));
-    text(
-        "approve",
-        &amount_label
-            .as_ref()
-            .map(|n| format!("Approve {n}"))
-            .unwrap_or_else(|| "Approve fee".into()),
-    );
-    text(
-        "submit",
-        &amount_label
-            .map(|n| format!("Pay {n} & submit"))
-            .unwrap_or_else(|| "Submit for moderation".into()),
-    );
-    let next = if a.borrow().assets.replacing() && !ready.approval_open && !ready.submission_open {
+    if let Some(n) = &amount_label {
+        text("approve", &format!("Approve {n}"));
+        text("submit", &format!("Pay {n} & submit"));
+    } else {
+        text("approve", "Approve fee");
+        text("submit", "Submit for moderation");
+    }
+    let followup = ready.approval_open || ready.submission_open;
+    let recorded_only = recorded && !ready.resubmit;
+    let confirmed_only = complete && !ready.resubmit;
+    let next = if a.borrow().assets.replacing() && !followup {
         "Choose the intended asset in Editor before continuing."
-    } else if ready.approval_open || ready.submission_open {
+    } else if followup {
         plan.next
     } else if ready.submitted && !ready.resubmit && confirmed.is_none() {
         "An earlier submission exists. Check its case in My submissions before considering another payment."
-    } else if recorded && !ready.resubmit {
+    } else if recorded_only {
         "Check the saved submission before relying on the case. Do not pay again."
-    } else if complete && !ready.resubmit {
+    } else if confirmed_only {
         "Submitted for moderation. View the case for its current decision and listing status."
     } else if busy {
         "Waiting for the current request…"
@@ -681,8 +673,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             && confirmed.is_none()
             && ready.profile
             && !ready.connected
-            && !ready.approval_open
-            && !ready.submission_open
+            && !followup
             && (!ready.guidelines || !ready.ack)
         {
             "Review the guidelines and publication first. Connecting your wallet does not authorize spending."
@@ -700,7 +691,10 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
                 .unwrap_or_else(|| "Publication fee (integer base units)".into()),
         );
         text("token-context",&p.display.as_ref().map(|d|format!("Readable amounts use this profile's {} label and {} decimal places. The pinned token address above identifies the token; labels are not token identity. Exact base units are shown with each amount.",d.symbol,d.decimals)).unwrap_or_else(||"This profile has no token display settings. Amounts stay in exact integer base units; no decimal places or symbol are assumed.".into()));
-        text("fee-exact",&match selected {Some(n)=>format!("Selected fee: {}. Ordinary refreshes keep your chosen fee.",token_amounts::describe(n,p.display.as_ref())),None=>"Enter a plain nonnegative decimal amount within this token's precision, or choose the current minimum. Exponents and commas are not accepted.".into()});
+        match amount_label {
+            Some(n) => text("fee-exact", &format!("Selected fee: {n}. Ordinary refreshes keep your chosen fee.")),
+            None => text("fee-exact", "Enter a plain nonnegative decimal amount within this token's precision, or choose the current minimum. Exponents and commas are not accepted."),
+        }
         if let Some(f) = &funding {
             let height =
                 crate::browser::transport::quantity(f.source["number"].as_str().unwrap_or(""))
@@ -758,9 +752,9 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         "approval-note",
         if ready.approval_open {
             "An approval request is unresolved. Check its receipt here, or use recovery for a missing, speed-up or cancellation hash. No automatic resend."
-        } else if recorded && !ready.resubmit {
+        } else if recorded_only {
             "A submission is recorded. Verify its receipt before relying on the case."
-        } else if complete && !ready.resubmit {
+        } else if confirmed_only {
             "This submission is confirmed. It needs no further fee approval."
         } else if ready.allowance {
             "Allowance covers the selected fee at the last read. No new approval is needed. Submitting still requires your explicit action and a fresh check."
@@ -772,9 +766,9 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         "submission-note",
         if ready.submission_open {
             "A submission is unresolved. Check its receipt before sending again."
-        } else if recorded && !ready.resubmit {
+        } else if recorded_only {
             "A submission is recorded. Recheck its receipt without paying again."
-        } else if complete && !ready.resubmit {
+        } else if confirmed_only {
             "Matching submission confirmed. Continue in My submissions; approval alone never creates a case."
         } else {
             "Submit pays the selected token fee and requests moderation. After broadcast, check the submission receipt here to obtain the verified case ID."

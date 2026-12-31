@@ -894,25 +894,23 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     let (storage_action, reason, storage_target) = storage::upload_state();
     let selected = input("contentfile").files().and_then(|f| f.get(0));
     let current = reference().unwrap_or_default();
+    let collection_selected = || input("contentcollection").checked();
     let assets = &s.assets;
-    let active_label = assets.active_label(&current, input("contentcollection").checked());
+    let active_label = assets.active_label(&current, collection_selected());
     text("active-content", &active_label);
     hidden("editor-asset", current.is_empty());
     let typed = value("reference-entry");
     let is_name =
         !typed.is_empty() && !typed.contains("://") && typed.contains('.') && !typed.contains('/');
-    text(
+    text_choice(
         "reference-help",
-        if is_name {
-            "This looks like a filename. Choose Local file to select it from your device."
-        } else {
-            "Paste the 64 hexadecimal digits of a Swarm reference."
-        },
+        is_name,
+        "This looks like a filename. Choose Local file to select it from your device.",
+        "Paste the 64 hexadecimal digits of a Swarm reference.",
     );
     text("review-asset", &active_label);
-    let reselect = assets.pending.is_some() && selected.is_none();
     let previous = !assets.file_reference.is_empty()
-        && (assets.file_reference != current || input("contentcollection").checked());
+        && (assets.file_reference != current || collection_selected());
     let recovering = selected.is_some() && assets.recovery != LocalRecovery::None;
     let upload = selected.is_some()
         && (assets.recovery == LocalRecovery::Retry
@@ -934,67 +932,55 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         "local-inspection",
         !upload || s.content.local.is_none() || (!needs_inspection && !input("localack").checked()),
     );
-    text(
+    text_choice(
         "local-confirmation",
-        if area("description").value().trim().is_empty() {
-            "I inspected this local file before making it public."
-        } else {
-            "I inspected this local file and the description matches it."
-        },
+        area("description").value().trim().is_empty(),
+        "I inspected this local file before making it public.",
+        "I inspected this local file and the description matches it.",
     );
-    text(
+    text_choice(
         "active-confirmation",
-        if s.content.inspected_locally {
-            "The description matches the file I inspected."
-        } else {
-            "I inspected this exact content and the description matches it."
-        },
+        s.content.inspected_locally,
+        "The description matches the file I inspected.",
+        "I inspected this exact content and the description matches it.",
     );
     hidden("use-saved-file", !previous && !recovering);
+    let saved_name = match &assets.pending {
+        Some(file) if recovering => &file.name,
+        _ if assets.file_name.is_empty() => "Swarm copy",
+        _ => &assets.file_name,
+    };
     text(
         "use-saved-file",
-        &format!(
-            "Check saved Swarm copy · {}",
-            if recovering && assets.pending.is_some() {
-                &assets.pending.as_ref().unwrap().name
-            } else if assets.file_name.is_empty() {
-                "Swarm copy"
-            } else {
-                &assets.file_name
-            }
-        ),
+        &format!("Check saved Swarm copy · {saved_name}"),
     );
     hidden("keep-content", !assets.replacing() && !recovering);
     hidden("entry-external-label", isolated);
-    text(
+    text_choice(
         "keep-content",
-        if current.is_empty() {
-            "Clear selection"
-        } else {
-            "Keep current content"
-        },
+        current.is_empty(),
+        "Clear selection",
+        "Keep current content",
     );
     hidden("entry-collection-label", isolated);
-    text(
+    text_choice(
         "use-reference",
-        if input("entry-collection").checked() || input("entry-external").checked() {
-            "Prepare external inspection"
-        } else {
-            "Verify & use reference"
-        },
+        input("entry-collection").checked() || input("entry-external").checked(),
+        "Prepare external inspection",
+        "Verify & use reference",
     );
     let pending = if recovering && assets.recovery == LocalRecovery::Retry {
         "Your matching local file is kept. Retry the read or explicitly upload the same bytes."
             .into()
     } else if recovering {
         "Matching local file selected. Check the saved copy before uploading again.".into()
-    } else if reselect {
-        format!(
-            "Reselect {} from your device. The draft does not contain local file bytes.",
-            assets.pending.as_ref().unwrap().name
-        )
     } else if let Some(file) = &assets.pending {
-        if current.is_empty() && !s.journey.reference_route {
+        if selected.is_none() {
+            format!(
+                "Reselect {} from your device. The draft does not contain local file bytes.",
+                file.name
+            )
+        } else if current.is_empty() && !s.journey.reference_route {
             String::new()
         } else if current.is_empty() {
             format!("Local selection kept · {}", file.name)
@@ -1016,13 +1002,11 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         String::new()
     };
     text("inactive-source", &pending);
-    text(
+    text_choice(
         "review-replacement",
-        if assets.replacing() {
-            "A replacement is pending. Finish it or keep the current content in the editor."
-        } else {
-            ""
-        },
+        assets.replacing(),
+        "A replacement is pending. Finish it or keep the current content in the editor.",
+        "",
     );
 
     let tag = if browser { "true" } else { "false" };
@@ -1036,10 +1020,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             .unwrap();
     }
     hidden("content-storage-inline", !in_file);
-    hidden(
-        "isolated-collection",
-        !isolated || !input("contentcollection").checked(),
-    );
+    hidden("isolated-collection", !isolated || !collection_selected());
     let tools = el("inspection-tools");
     let host = el(if s.content.candidate.is_some() {
         "external-candidate"
@@ -1088,24 +1069,14 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     hidden("uploadcontent", browser && storage_action == "uploaded");
     text(
         "uploadcontent",
-        if !browser {
-            if s.content.bee_check {
-                "Check previous upload"
-            } else {
-                "Upload content"
-            }
-        } else {
-            match storage_action.as_str() {
-                "setup" => storage::setup_label(&storage_target),
-                "unlock" => "Unlock storage",
-                "payment" => "Check storage payment",
-                "retry-check" => "Retry storage check",
-                "verify" => "Check previous upload",
-                "retry" => "Retry upload with saved stamps",
-                "upload" => "Upload content",
-                "invalid" => "Choose a smaller file",
-                _ => "Checking storage…",
-            }
+        match (browser, storage_action.as_str()) {
+            (false, _) if s.content.bee_check => "Check previous upload",
+            (false, _) => "Upload content",
+            (true, "verify") => "Check previous upload",
+            (true, "retry") => "Retry upload with saved stamps",
+            (true, "upload") => "Upload content",
+            (true, "invalid") => "Choose a smaller file",
+            (true, action) => progress::storage_label(action, &storage_target, "Checking storage…"),
         },
     );
     text(
@@ -1132,7 +1103,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     hidden("downloadcontent", s.content.checked.is_none());
     hidden(
         "checkcontent",
-        s.content.checked.is_some() || input("contentcollection").checked(),
+        s.content.checked.is_some() || collection_selected(),
     );
 
     text(
@@ -1141,9 +1112,9 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             "The bytes did not match this reference. Correct the reference or access settings and verify again."
         } else if !has_ref {
             "Upload your file or enter its existing reference first."
-        } else if isolated && input("contentcollection").checked() {
+        } else if isolated && collection_selected() {
             "This is a collection. Inspect it in standalone Publisher or select a raw file."
-        } else if !accessible && input("contentcollection").checked() {
+        } else if !accessible && collection_selected() {
             "This collection must be inspected through the separate viewer. Changing this option is not a verification step."
         } else if !accessible {
             "Verify the saved raw content to enable acknowledgment. This reads existing bytes; it does not upload or buy storage."
@@ -1164,13 +1135,11 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         },
     );
     if isolated {
-        text(
+        text_choice(
             "connect",
-            if s.account.is_some() {
-                "Refresh Chiado account"
-            } else {
-                "Connect MetaMask on Chiado"
-            },
+            s.account.is_some(),
+            "Refresh Chiado account",
+            "Connect MetaMask on Chiado",
         );
         hidden("wallet-picker", true);
         hidden("picker-label", true);
@@ -1228,7 +1197,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         ),
         (
             "checkcontent",
-            s.profile.is_some() && has_ref && !input("contentcollection").checked(),
+            s.profile.is_some() && has_ref && !collection_selected(),
         ),
         ("downloadcontent", s.content.checked.is_some()),
         (
@@ -1245,13 +1214,11 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     let candidate = s.content.candidate.as_ref();
     let blocked = s.content.mismatch && candidate.is_none_or(|(address, _)| address == &current);
     hidden("accept-external", !requested || blocked);
-    text(
+    text_choice(
         "accept-external",
-        if candidate.is_some() {
-            "I inspected this content · Use it"
-        } else {
-            "I inspected this content"
-        },
+        candidate.is_some(),
+        "I inspected this content · Use it",
+        "I inspected this content",
     );
     text(
         "viewer-status",

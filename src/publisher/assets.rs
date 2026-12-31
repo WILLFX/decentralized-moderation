@@ -109,16 +109,16 @@ impl Assets {
             return "No active content".into();
         }
         let source = if collection {
-            "Collection".to_owned()
+            "Collection"
         } else if self.file_reference == reference && !self.file_name.is_empty() {
-            format!("File · {}", self.file_name)
+            &format!("File · {}", self.file_name)
         } else {
-            "Swarm reference".into()
+            "Swarm reference"
         };
         let short = if reference.len() == 66 && reference.is_ascii() {
-            format!("{}…{}", &reference[..10], &reference[58..])
+            &format!("{}…{}", &reference[..10], &reference[58..])
         } else {
-            reference.to_owned()
+            reference
         };
         format!("{source} · {short}")
     }

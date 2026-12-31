@@ -109,11 +109,6 @@ pub(super) fn focus(id: &str) {
 pub(super) fn focus_current(app: &App) {
     focus(app.controls.journey.view.heading());
 }
-pub(super) fn show_notice(value: &str) {
-    // Source callbacks may complete while another workspace is selected.
-    // Their result remains owned by Source, rather than appearing in that task.
-    text("notice-source", value);
-}
 impl State {
     fn navigate(&mut self) {
         self.revision = self.revision.wrapping_add(1);
@@ -214,10 +209,13 @@ pub(super) fn connected(app: &Rc<RefCell<App>>) {
         refresh_work(app, true);
         dispatch(app.clone(), Command::ReadStake);
     } else if current == View::Case {
-        let saved = app.borrow().controls.resume.clone();
-        if let Some(saved) = saved {
-            let _ = open_known(app, &saved.profile.deployment.moderation.address, saved.id);
-        }
+        resume_selected(app);
+    }
+}
+fn resume_selected(app: &Rc<RefCell<App>>) {
+    let saved = app.borrow().controls.resume.clone();
+    if let Some(saved) = saved {
+        let _ = open_known(app, &saved.profile.deployment.moderation.address, saved.id);
     }
 }
 fn close_support(app: &Rc<RefCell<App>>) {
@@ -308,13 +306,11 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
     // Home entry points keep the same position with or without a wallet.
     support_panels(app);
     hidden("stale-case", j.view != View::Case || e.is_none() || current);
-    text(
+    text_choice(
         "stale-case-note",
-        if c.case_needs_review {
-            "The round or review material changed. Your previous review is retained. Refresh the current case to review the change before acting."
-        } else {
-            "Current case evidence is not verified. Refresh it before reviewing or acting; saved choices and acknowledgements are retained."
-        },
+        c.case_needs_review,
+        "The round or review material changed. Your previous review is retained. Refresh the current case to review the change before acting.",
+        "Current case evidence is not verified. Refresh it before reviewing or acting; saved choices and acknowledgements are retained.",
     );
     hidden("review-acknowledgements", !current);
     hidden("case-continue", true);
@@ -325,13 +321,11 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
     }
     stake::render(app, journal);
     text("lookup-source",&app.profile.as_ref().map(|p|format!("Looking in contract {}. Saved-work links select their original contract automatically.",p.deployment.moderation.address)).unwrap_or_default());
-    text(
+    text_choice(
         "cancel-home-read",
-        if c.home_paused {
-            "Resume case discovery"
-        } else {
-            "Pause case discovery"
-        },
+        c.home_paused,
+        "Resume case discovery",
+        "Pause case discovery",
     );
     hidden("cancel-home-read", false);
     hidden("load-cases", c.home_paused || !c.discovery_error);
@@ -444,24 +438,18 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
         {
             let active = node.get_attribute(attribute).as_deref() == Some(j.view.name());
             if link {
-                if active {
-                    let _ = node.set_attribute("aria-current", "page");
-                } else {
-                    let _ = node.remove_attribute("aria-current");
-                }
+                optional_attribute(&node, "aria-current", active.then_some("page"));
             } else {
                 let _ = node.toggle_attribute_with_force("hidden", !active);
             }
         }
     }
     hidden("notice", true);
-    text(
+    text_choice(
         "activity",
-        if app.busy {
-            "An action is in progress. Its controls stay locked until it finishes; leaving the page does not cancel a wallet request."
-        } else {
-            ""
-        },
+        app.busy,
+        "An action is in progress. Its controls stay locked until it finishes; leaving the page does not cancel a wallet request.",
+        "",
     );
     hidden("activity", !app.busy);
     text("pending-context", j.operation.as_deref().unwrap_or(""));
@@ -569,21 +557,17 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
             || e.is_some()
             || c.reading.as_ref().is_some_and(|r| r.review.is_some()),
     );
-    text(
+    text_choice(
         "resume-case",
-        if app.wallet.connected {
-            "Refresh this case"
-        } else {
-            "Retry lookup"
-        },
+        app.wallet.connected,
+        "Refresh this case",
+        "Retry lookup",
     );
-    text(
+    text_choice(
         "case-back",
-        if e.is_none() && reading.is_none() && j.follow_case.is_some() {
-            "Back to lookup"
-        } else {
-            "Workspace"
-        },
+        e.is_none() && reading.is_none() && j.follow_case.is_some(),
+        "Back to lookup",
+        "Workspace",
     );
     removal_status(app, e);
 
@@ -653,13 +637,11 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
                     .as_ref()
                     .is_some_and(|r| r.metadata_valid && r.guidelines_valid),
         );
-        text(
+        text_choice(
             "load-review",
-            if c.review_loading {
-                "Loading materials…"
-            } else {
-                "Retry materials"
-            },
+            c.review_loading,
+            "Loading materials…",
+            "Retry materials",
         );
         text(
             "close-a",
@@ -705,22 +687,18 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
             !current || recorded || ![1, 2].contains(&s.case.phase),
         );
         review_slot(recorded);
-        text(
+        text_choice(
             "unlock-saved-vote",
-            if recorded {
-                "Unlock or restore your vote"
-            } else {
-                "Unlock private vote storage"
-            },
+            recorded,
+            "Unlock or restore your vote",
+            "Unlock private vote storage",
         );
-        text(
-            "case-state",
-            &if current {
-                view::phase_label(s).to_owned()
-            } else {
-                format!("Last verified: {}", view::phase_label(s))
-            },
-        );
+        let phase = view::phase_label(s);
+        if current {
+            text("case-state", phase);
+        } else {
+            text("case-state", &format!("Last verified: {phase}"));
+        }
         let timing = if s.case.phase == 3 && s.case.outcome_seed_block != 0 {
             "Waiting for review completion. No new vote is needed.".into()
         } else if s.case.phase == 3 {
@@ -909,13 +887,11 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
             "settlement-controls",
             !recorded || ![4, 5, 6].contains(&s.case.phase),
         );
-        text(
+        text_choice(
             "claim",
-            if s.case.phase == 5 && s.vote.revealed != 0 && s.vote.revealed == s.case.preliminary {
-                "Claim reward and settle vote"
-            } else {
-                "Settle vote"
-            },
+            s.case.phase == 5 && s.vote.revealed != 0 && s.vote.revealed == s.case.preliminary,
+            "Claim reward and settle vote",
+            "Settle vote",
         );
         for (id, action) in ACTIONS {
             if *action != Action::Challenge {
@@ -1143,8 +1119,9 @@ fn elapsed_with(app:&App){
     let age = elapsed
         .map(|n| {
             format!(
-                "Evidence checked {} ago (block {}).",
-                format!("{} min {} sec", n / 60, n % 60),
+                "Evidence checked {} min {} sec ago (block {}).",
+                n / 60,
+                n % 60,
                 e.snapshot.source.number
             )
         })
@@ -1281,17 +1258,13 @@ impl Cards {
             button.set_attribute("aria-labelledby", &format!("{id}-open {heading}")).unwrap();
             card
         });
-        card.set_class_name(if urgent { "work-card due" } else { "work-card" });
+        card.set_class_name(card_class(urgent));
         field(&card, "span", badge);
         field(&card, "h3", heading);
         field(&card, ".hint", description);
         field(&card, ".meta", timing);
         let button = card.query_selector("button").unwrap().unwrap();
-        if urgent {
-            let _ = button.set_attribute("data-primary", "true");
-        } else {
-            let _ = button.remove_attribute("data-primary");
-        }
+        optional_attribute(&button, "data-primary", urgent.then_some("true"));
         action(&button, key, contract, label);
         let next = self.root.children().item(self.index);
         if next.as_ref().is_none_or(|node| node.id() != id) {
@@ -1307,11 +1280,27 @@ impl Cards {
         }
     }
 }
-fn field(card: &web_sys::Element, selector: &str, value: &str) {
-    let node = card.query_selector(selector).unwrap().unwrap();
+fn card_class(urgent: bool) -> &'static str {
+    if urgent {
+        "work-card due"
+    } else {
+        "work-card"
+    }
+}
+pub(super) fn optional_attribute(node: &web_sys::Element, name: &str, value: Option<&str>) {
+    let _ = match value {
+        Some(value) => node.set_attribute(name, value),
+        None => node.remove_attribute(name),
+    };
+}
+fn update_text(node: &web_sys::Element, value: &str) {
     if node.text_content().as_deref() != Some(value) {
         node.set_text_content(Some(value));
     }
+}
+fn field(card: &web_sys::Element, selector: &str, value: &str) {
+    let node = card.query_selector(selector).unwrap().unwrap();
+    update_text(&node, value);
     let _ = node.toggle_attribute_with_force("hidden", value.is_empty());
 }
 fn action(button: &web_sys::Element, id: Uint256, contract: &str, label: &str) {
@@ -1321,9 +1310,7 @@ fn action(button: &web_sys::Element, id: Uint256, contract: &str, label: &str) {
     button
         .set_attribute("data-case-contract", contract)
         .unwrap();
-    if button.text_content().as_deref() != Some(label) {
-        button.set_text_content(Some(label));
-    }
+    update_text(button, label);
 }
 
 fn timing(s: &CaseSnapshot, schedule: Option<&RevealSchedule>, historical: bool) -> String {
@@ -1400,10 +1387,7 @@ fn monitoring(app: &App) {
     } else {
         status
     };
-    let node = element("duty-monitor");
-    if node.text_content().as_deref() != Some(status) {
-        node.set_text_content(Some(status));
-    }
+    update_text(&element("duty-monitor"), status);
 }
 
 fn historical_window(w: &monitor::Window) -> String {
@@ -1430,7 +1414,7 @@ fn duty_card(
     hold: Option<&'static str>,
     row: &monitor::Duty<evidence::Participation>,
     e: &evidence::Participation,
-) -> (String, String, String, &'static str, bool) {
+) -> (&'static str, String, String, &'static str, bool) {
     let s = &e.snapshot;
     let status = duty_status(row, e);
     let stale = status != monitor::Status::Verified;
@@ -1486,13 +1470,7 @@ fn duty_card(
         "Continue review"
     };
 
-    (
-        phase.to_owned(),
-        desc,
-        time,
-        label,
-        due && !stale && hold.is_none(),
-    )
+    (phase, desc, time, label, due && !stale && hold.is_none())
 }
 fn refresh_duty_labels(app: &App) {
     let mut checks = claim_checks(app);
@@ -1502,21 +1480,13 @@ fn refresh_duty_labels(app: &App) {
         if let Some(card) = document().get_element_by_id(&format!("work-card-{}", id.key())) {
             let (phase, desc, time, label, highlight) =
                 duty_card(checks(&id.profile, e), app.controls.hold_reason(&id.profile, &e.snapshot), row, e);
-            field(&card, "span", &phase);
+            field(&card, "span", phase);
             field(&card, ".hint", &desc);
             field(&card, ".meta", &time);
             field(&card, "button", label);
-            card.set_class_name(if highlight {
-                "work-card due"
-            } else {
-                "work-card"
-            });
+            card.set_class_name(card_class(highlight));
             if let Some(button) = card.last_element_child() {
-                if highlight {
-                    let _ = button.set_attribute("data-primary", "true");
-                } else {
-                    let _ = button.remove_attribute("data-primary");
-                }
+                optional_attribute(&button, "data-primary", highlight.then_some("true"));
             }
         }
     }
@@ -1616,7 +1586,7 @@ pub(super) fn work_rows(app: &App) -> Result<()> {
             checks(&key.profile, e), c.hold_reason(&key.profile, s), r, e,
         );
         list.put(
-            &id, key.id, contract, &title, &phase, &desc, &time, label, highlight,
+            &id, key.id, contract, &title, phase, &desc, &time, label, highlight,
         );
     }
     for saved in c.places().rev() {
@@ -2004,22 +1974,23 @@ pub(super) fn browse_rows(app: &App) {
     hidden("latest-cases", c.page_start.is_none());
     if c.discovery_checked || c.discovery_error {
         let mut note = if c.home_paused {
-            "Case discovery paused. Known votes are checked while connected and visible.".to_owned()
+            "Case discovery paused. Known votes are checked while connected and visible."
         } else if c.discovery_error {
-            "Case list check failed. Retry discovery or open a case by number.".to_owned()
+            "Case list check failed. Retry discovery or open a case by number."
         } else if incomplete {
-            "Some checks are incomplete. Retrying while visible.".to_owned()
+            "Some checks are incomplete. Retrying while visible."
         } else if empty {
-            "No available reviews verified here.".to_owned()
+            "No available reviews verified here."
         } else if limit == Some(SendLimit::History) {
-            "You can read cases while saved requests need checking.".to_owned()
+            "You can read cases while saved requests need checking."
         } else if limit == Some(SendLimit::Pending) {
-            "You can read while your saved request is checked.".to_owned()
+            "You can read while your saved request is checked."
         } else if !app.wallet.connected {
-            "Read any case. Connect to see where you can vote.".to_owned()
+            "Read any case. Connect to see where you can vote."
         } else {
-            String::new()
-        };
+            ""
+        }
+        .to_owned();
         if c.page_start.is_some() {
             note.push_str(" Viewing older cases. Back to latest shows current suggestions.");
         } else if !c.home_paused {
@@ -2286,10 +2257,7 @@ fn update_offer(id: &str, next: Option<(Uint256, &str, &str, &str, &str)>) {
         } else if button.has_attribute("data-pointed")
             || button.matches(":hover,:focus,:active").unwrap_or(false)
         {
-            let label = format!("Open case {case}");
-            if button.text_content().as_deref() != Some(&label) {
-                button.set_text_content(Some(&label));
-            }
+            update_text(&button, &format!("Open case {case}"));
             button.set_class_name("utility");
             retained = true;
         } else {
@@ -2318,6 +2286,10 @@ fn offer(id: &str, case: Uint256, address: &str, heading: &str, description: &st
     update_offer(id, Some((case, address, heading, description, label)));
 }
 
+fn clear_workspace_return() {
+    update_offer("workspace-return", None);
+}
+
 // Keep deadline information independent of card ordering and input focus.
 // It offers only navigation; the selected case must verify both reveal guards.
 
@@ -2331,7 +2303,7 @@ fn render_alert(app: &App, job: Option<Reminder<'_>>) -> bool {
     let priority = job.as_ref().is_some_and(Reminder::takes_priority);
     if let Some(job) = job {
         if priority {
-            update_offer("workspace-return", None);
+            clear_workspace_return();
         }
         let label = if priority {
             "Go to saved vote"
@@ -2378,7 +2350,7 @@ fn render_alert(app: &App, job: Option<Reminder<'_>>) -> bool {
         update_offer("workspace-alert", None);
     }
     if !app.wallet.connected || c.journey.view != View::Case || c.selected.is_none() {
-        update_offer("workspace-return", None);
+        clear_workspace_return();
     }
     priority
 }
@@ -2394,12 +2366,10 @@ pub(super) fn continuation(app: &App) {
         || c.case_loading
         || c.journey.support.is_some()
     {
-        update_offer("workspace-return", None);
-        return;
+        return clear_workspace_return();
     }
     let Some(active) = c.selected.as_ref() else {
-        update_offer("workspace-return", None);
-        return;
+        return clear_workspace_return();
     };
     let s = &active.snapshot;
     let used = Uint256::hex(&s.vote.commitment).is_ok_and(|v| v != Uint256::ZERO);
@@ -2421,8 +2391,7 @@ pub(super) fn continuation(app: &App) {
     let mut checks = claim_checks(app);
     if current && (focus_reveal || (actions.allowed(Action::Claim)
         && case_submission_request(app).is_ok_and(|r| r.as_ref().and_then(ClaimCheck::receipt).is_none()))) {
-        update_offer("workspace-return", None);
-        return;
+        return clear_workspace_return();
     }
     let extra_vote = current && !used && actions.allowed(Action::Commit);
     let same = |address: &str, id: Uint256| {
@@ -2483,7 +2452,7 @@ pub(super) fn continuation(app: &App) {
         if let Some((key, snapshot, Some(ClaimCheck::Final))) = settlement {
             show_settlement(key, snapshot, Some(ClaimCheck::Final));
         } else {
-            update_offer("workspace-return", None);
+            clear_workspace_return();
         }
         return;
     }
@@ -2494,7 +2463,7 @@ pub(super) fn continuation(app: &App) {
         if let Some((key, s, restriction)) = settlement {
             show_settlement(key, s, restriction);
         } else {
-            update_offer("workspace-return", None);
+            clear_workspace_return();
         }
         return;
     };
@@ -2572,7 +2541,7 @@ pub(super) fn continuation(app: &App) {
             label,
         );
     } else {
-        update_offer("workspace-return", None);
+        clear_workspace_return();
     }
 }
 
@@ -2693,11 +2662,11 @@ fn public_case(app: &App) {
     if let Some(review) = &r.review {
         text(
             "metadata-summary",
-            &review
+            review
                 .metadata
                 .as_ref()
-                .map(|m| m.title.clone())
-                .unwrap_or_else(|| "Description could not be authenticated".into()),
+                .map(|m| m.title.as_str())
+                .unwrap_or("Description could not be authenticated"),
         );
         text(
             "metadata",
@@ -2815,13 +2784,11 @@ pub(super) fn install(app: Rc<RefCell<App>>) {
         }
         if target.id() == "resume-selected-case" {
             event.prevent_default();
-            let saved = app.borrow().controls.resume.clone();
-            if let Some(saved) = saved {
-                let _ = open_known(app, &saved.profile.deployment.moderation.address, saved.id);
-            }
+            resume_selected(app);
             return;
         }
-        if let Some(link) = target.closest("[data-support-link]").ok().flatten() {
+        let closest = |selector: &str| target.closest(selector).ok().flatten();
+        if let Some(link) = closest("[data-support-link]") {
             if let Some(support) = link
                 .get_attribute("data-support-link")
                 .as_deref()
@@ -2838,18 +2805,13 @@ pub(super) fn install(app: Rc<RefCell<App>>) {
             }
             return;
         }
-        if target
-            .closest("[data-operator-link]")
-            .ok()
-            .flatten()
-            .is_some()
-        {
+        if closest("[data-operator-link]").is_some() {
             event.prevent_default();
             let _ = element("operator-section").set_attribute("open", "");
             focus("operator-heading");
             return;
         }
-        let Some(link) = target.closest("[data-view-link]").ok().flatten() else {
+        let Some(link) = closest("[data-view-link]") else {
             return;
         };
         let Some(view) = link
@@ -2996,12 +2958,11 @@ pub(super) fn install(app: Rc<RefCell<App>>) {
             stake::Return::Close => {}
         }
     });
-    element("close-task-support")
-        .add_event_listener_with_callback("click", close.as_ref().unchecked_ref())
-        .unwrap();
-    element("dismiss-maintenance")
-        .add_event_listener_with_callback("click", close.as_ref().unchecked_ref())
-        .unwrap();
+    for id in ["close-task-support", "dismiss-maintenance"] {
+        element(id)
+            .add_event_listener_with_callback("click", close.as_ref().unchecked_ref())
+            .unwrap();
+    }
     close.forget();
     listen(&app, "maintenance-dialog", "close", |app, _| {
         if app.borrow().controls.journey.maintenance {
@@ -3010,10 +2971,7 @@ pub(super) fn install(app: Rc<RefCell<App>>) {
     });
     let routed = app.clone();
     let route = Closure::<dyn FnMut()>::new(move || {
-        {
-            let mut a = routed.borrow_mut();
-            a.controls.journey.revision = a.controls.journey.revision.wrapping_add(1);
-        }
+        routed.borrow_mut().controls.journey.navigate();
         restore_route(&routed);
     });
     web_sys::window()

@@ -183,12 +183,6 @@ where
     c.forget();
     Ok(())
 }
-fn button<F>(app: &Shared, id: &str, run: F) -> std::result::Result<(), JsValue>
-where
-    F: Fn(Shared) + 'static,
-{
-    event(app, id, "click", run)
-}
 // User activity revokes an asynchronous action's permission to move focus.
 // Capture listeners run before Enter launches a query from the topic field.
 fn bind_focus_intent(app: &Shared) -> std::result::Result<(), JsValue> {
@@ -199,28 +193,24 @@ fn bind_focus_intent(app: &Shared) -> std::result::Result<(), JsValue> {
         "pointerdown",
         "keydown",
         "visibilitychange",
+        "blur",
     ] {
         let revision = app.borrow().focus_revision.clone();
         let changed = Closure::<dyn FnMut()>::new(move || {
             revision.set(revision.get().wrapping_add(1));
         });
-        app.borrow()
-            .document
-            .add_event_listener_with_callback_and_bool(
-                name,
-                changed.as_ref().unchecked_ref(),
-                true,
-            )?;
+        let listener = changed.as_ref().unchecked_ref();
+        if name == "blur" {
+            web_sys::window()
+                .unwrap()
+                .add_event_listener_with_callback(name, listener)?;
+        } else {
+            app.borrow()
+                .document
+                .add_event_listener_with_callback_and_bool(name, listener, true)?;
+        }
         changed.forget();
     }
-    let revision = app.borrow().focus_revision.clone();
-    let blurred = Closure::<dyn FnMut()>::new(move || {
-        revision.set(revision.get().wrapping_add(1));
-    });
-    web_sys::window()
-        .unwrap()
-        .add_event_listener_with_callback("blur", blurred.as_ref().unchecked_ref())?;
-    blurred.forget();
     Ok(())
 }
 // Revoke the old row read before clearing its visible evidence. Its cloned
@@ -323,7 +313,7 @@ fn launch_query(app: Shared) {
         Ok(q) => q,
         Err(e) => {
             let _ = element(&app, "topic").set_attribute("aria-invalid", "true");
-            text(&app, "topic-feedback", &message(e));
+            text(&app, "topic-feedback", message(e));
             return;
         }
     };
@@ -1053,7 +1043,7 @@ fn mount() -> std::result::Result<(), JsValue> {
         row_callbacks: Vec::new(),
     }));
     bind_focus_intent(&app)?;
-    button(&app, "search", launch_query)?;
+    event(&app, "search", "click", launch_query)?;
     event(&app, "topic", "input", |a| {
         invalidate(&a);
         text(&a, "topic-feedback", "");
@@ -1072,13 +1062,12 @@ fn mount() -> std::result::Result<(), JsValue> {
     element(&app, "topic")
         .add_event_listener_with_callback("keydown", enter.as_ref().unchecked_ref())?;
     enter.forget();
-    button(&app, "previous", |a| {
-        start_work(a, Task::Page, |a| page(a, false))
-    })?;
-    button(&app, "next", |a| {
-        start_work(a, Task::Page, |a| page(a, true))
-    })?;
-    button(&app, "retry", |a| {
+    for (id, forward) in [("previous", false), ("next", true)] {
+        event(&app, id, "click", move |a| {
+            start_work(a, Task::Page, move |a| page(a, forward))
+        })?;
+    }
+    event(&app, "retry", "click", |a| {
         if let Some(s) = &mut a.borrow_mut().session {
             for row in &mut s.rows {
                 if matches!(row.description, Description::Unavailable) {
@@ -1089,8 +1078,8 @@ fn mount() -> std::result::Result<(), JsValue> {
         load_descriptions(&a);
         refresh(&a);
     })?;
-    button(&app, "cancel", |a| cancel(&a))?;
-    button(&app, "fresh", |a| {
+    event(&app, "cancel", "click", |a| cancel(&a))?;
+    event(&app, "fresh", "click", |a| {
         if matches!(a.borrow().ahead, Ahead::Interrupted(_)) {
             let paused = std::mem::replace(&mut a.borrow_mut().ahead, Ahead::Idle);
             if let Ahead::Interrupted(next) = paused {

@@ -1,10 +1,10 @@
 use super::state::WalletState;
+use crate::browser::interaction::{document, element};
 use crate::browser::transport::quantity;
 use std::{cell::RefCell, rc::Rc};
 use swarm_core::ModeratorProfile;
 use wasm_bindgen::{closure::Closure, prelude::*, JsCast};
 use wasm_bindgen_futures::spawn_local;
-use web_sys::Element;
 
 use crate::browser::wallet::{account, read as wallet_request, Subscriptions};
 #[path = "controls.rs"]
@@ -42,18 +42,14 @@ impl App {
     }
 }
 
-fn document() -> web_sys::Document {
-    web_sys::window().unwrap().document().unwrap()
-}
-fn element(id: &str) -> Element {
-    document().get_element_by_id(id).unwrap()
-}
 fn text(id: &str, value: &str) {
     element(id).set_text_content(Some(value));
 }
 fn notice(value: &str) {
     text("notice", value);
-    controls::show_notice(value);
+    // Source callbacks may complete while another workspace is selected.
+    // Their result remains owned by Source, rather than appearing in that task.
+    text("notice-source", value);
 }
 
 pub fn start() -> std::result::Result<(), JsValue> {
@@ -189,6 +185,13 @@ fn busy(app: &Rc<RefCell<App>>, value: bool) {
     controls::render(&app.borrow());
 }
 
+fn register(id: &str, event: &str, handler: Closure<dyn FnMut(web_sys::Event)>) {
+    element(id)
+        .add_event_listener_with_callback(event, handler.as_ref().unchecked_ref())
+        .unwrap();
+    handler.forget();
+}
+
 fn bind_official_version(app: Rc<RefCell<App>>) {
     let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
         let Some(base) = app.borrow().profile.clone() else {
@@ -223,19 +226,16 @@ fn bind_official_version(app: Rc<RefCell<App>>) {
         controls::resume_public_browse(&app);
         notice("Official case version selected. Reconnect to continue this deployment's work. Your saved votes are retained.");
     });
-    element("profile-version")
-        .add_event_listener_with_callback("change", handler.as_ref().unchecked_ref())
-        .unwrap();
-    handler.forget();
+    register("profile-version", "change", handler);
 }
 
 fn clear_wallet_guidance() {
     text("wallet-guidance", "");
     let _ = element("wallet-recovery-route").set_attribute("hidden", "");
 }
-fn show_wallet_guidance(code: &str) -> bool {
+fn show_wallet_guidance(code: &str) {
     let Some(message) = crate::moderator::view::wallet_guidance(code) else {
-        return false;
+        return notice(code);
     };
     text("wallet-guidance", message);
     if code == "WALLET_SELECTION_REQUIRED" {
@@ -244,7 +244,6 @@ fn show_wallet_guidance(code: &str) -> bool {
         let _ = element("wallet-recovery-route").remove_attribute("hidden");
     }
     text("notice-source", "");
-    true
 }
 
 fn choose_wallet(app: &Rc<RefCell<App>>) -> Result<bool> {
@@ -275,18 +274,11 @@ fn bind_wallet_picker(app: Rc<RefCell<App>>) {
         match choose_wallet(&app) {
             Ok(true) => notice("Wallet selected. Connect your intended account."),
             Ok(false) => {}
-            Err(code) => {
-                if !show_wallet_guidance(code) {
-                    notice(code);
-                }
-            }
+            Err(code) => show_wallet_guidance(code),
         }
         update_wallet(&app.borrow());
     });
-    element("wallet-picker")
-        .add_event_listener_with_callback("change", handler.as_ref().unchecked_ref())
-        .unwrap();
-    handler.forget();
+    register("wallet-picker", "change", handler);
 }
 
 fn bind_connect(app: Rc<RefCell<App>>) {
@@ -302,9 +294,7 @@ fn bind_connect(app: Rc<RefCell<App>>) {
         clear_wallet_guidance();
         let revision = controls::navigation_revision(&app.borrow());
         if let Err(code) = choose_wallet(&app) {
-            if !show_wallet_guidance(code) {
-                notice(code);
-            }
+            show_wallet_guidance(code);
             update_wallet(&app.borrow());
             controls::focus_source(
                 &app,
@@ -327,9 +317,7 @@ fn bind_connect(app: Rc<RefCell<App>>) {
             controls::resume_public_browse(&app);
             update_wallet(&app.borrow());
 
-            if !show_wallet_guidance(code) {
-                notice(code);
-            }
+            show_wallet_guidance(code);
             busy(&app, false);
             controls::focus_source(&app, "wallet-guidance");
             return;
@@ -386,9 +374,7 @@ fn bind_connect(app: Rc<RefCell<App>>) {
                 }
                 controls::resume_public_browse(&app);
                     update_wallet(&app.borrow());
-                    if !show_wallet_guidance(code) {
-                        notice(code);
-                    }
+                    show_wallet_guidance(code);
                 }
             }
             busy(&app, false);
@@ -404,10 +390,7 @@ fn bind_connect(app: Rc<RefCell<App>>) {
             }
         });
     });
-    element("connect")
-        .add_event_listener_with_callback("click", handler.as_ref().unchecked_ref())
-        .unwrap();
-    handler.forget();
+    register("connect", "click", handler);
 }
 
 fn cleanup_wallet_events(app: &Rc<RefCell<App>>) -> Result<()> {

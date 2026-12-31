@@ -1,7 +1,7 @@
 //! Field errors stay beside unmodified authoring text; core rules remain shared.
 use super::journey::focus;
 use super::*;
-const IDS: &[&str] = &[
+pub(super) const AUTHOR_FIELDS: &[&str] = &[
     "entrytype",
     "title",
     "description",
@@ -15,9 +15,7 @@ pub(super) fn restore_category(value: &str) {
     if let Some(old) = doc().get_element_by_id("saved-category") {
         old.remove();
     }
-    let select = el("entrytype")
-        .dyn_into::<web_sys::HtmlSelectElement>()
-        .unwrap();
+    let select = select("entrytype");
     select.set_value(value);
     if select.value() != value || value.is_empty() {
         let option = doc().create_element("option").unwrap();
@@ -69,51 +67,43 @@ impl Need {
 }
 
 fn file_step(action: &str, target: &str) -> Need {
-    let label = match action {
-        "wait" => {
-            return Need::new(
-                "upload-prerequisite",
-                "Wait for the storage check to finish",
-            )
-        }
-        "invalid" => return Need::new("contentfile", "Choose a supported file up to 256 KiB"),
-        "uploaded" => {
-            return Need::new(
-                "contentfile",
-                "Reselect the file to check it against the active content",
-            )
-        }
-        "unlock" => return Need::new("postage-password", "Unlock storage for this file"),
+    let upload = |label| Need::new("uploadcontent", label);
+    match action {
+        "wait" => Need::new(
+            "upload-prerequisite",
+            "Wait for the storage check to finish",
+        ),
+        "invalid" => Need::new("contentfile", "Choose a supported file up to 256 KiB"),
+        "uploaded" => Need::new(
+            "contentfile",
+            "Reselect the file to check it against the active content",
+        ),
+        "unlock" => Need::new("postage-password", "Unlock storage for this file"),
         "setup" => match target {
-            "postage-password" => {
-                return Need::new(
-                    "postage-password",
-                    "Create or restore storage for this file",
-                )
-            }
-            "postage-backup" => return Need::new("postage-backup", "Save your storage backup"),
-            "postage-saved" => return Need::new("postage-saved", "Confirm you saved the backup"),
+            "postage-password" => Need::new(
+                "postage-password",
+                "Create or restore storage for this file",
+            ),
+            "postage-backup" => Need::new("postage-backup", "Save your storage backup"),
+            "postage-saved" => Need::new("postage-saved", "Confirm you saved the backup"),
             "postage-wallet" => {
-                return Need::new("postage-wallet", "Connect the storage wallet on Sepolia")
+                Need::new("postage-wallet", "Connect the storage wallet on Sepolia")
             }
-            "postage-quote" => return Need::new("postage-quote", "Review the storage cost"),
-            "postage-pay" => {
-                return Need::new(
-                    "postage-pay",
-                    "Review the quoted amount and authorize storage",
-                )
-            }
-            _ => "Check storage setup for this file",
+            "postage-quote" => Need::new("postage-quote", "Review the storage cost"),
+            "postage-pay" => Need::new(
+                "postage-pay",
+                "Review the quoted amount and authorize storage",
+            ),
+            _ => upload("Check storage setup for this file"),
         },
         // The main check selects the matching request before reconciliation.
-        "payment" => "Check the saved storage payment",
-        "verify" => "Check the previous upload before sending again",
-        "retry" => "Review the earlier attempt before retrying the upload",
-        "retry-check" => "Retry the storage check",
-        "upload" => "Upload the selected file to public Swarm",
-        _ => return Need::new("contentfile", "Choose your local file"),
-    };
-    Need::new("uploadcontent", label)
+        "payment" => upload("Check the saved storage payment"),
+        "verify" => upload("Check the previous upload before sending again"),
+        "retry" => upload("Review the earlier attempt before retrying the upload"),
+        "retry-check" => upload("Retry the storage check"),
+        "upload" => upload("Upload the selected file to public Swarm"),
+        _ => Need::new("contentfile", "Choose your local file"),
+    }
 }
 
 fn bee_step(checking: bool) -> Need {
@@ -125,24 +115,6 @@ fn bee_step(checking: bool) -> Need {
             "Upload the selected file to public Swarm using Bee"
         },
     )
-}
-
-fn field_step(id: &'static str, code: &str) -> Need {
-    let label = match code {
-        "TITLE" => "Enter a title of 1–200 characters",
-        "DESCRIPTION_REQUIRED" => "Add a description",
-        "DESCRIPTION" => "Shorten the description to 5,000 characters",
-        "TOPIC_COUNT" => "Enter one to five topics",
-        "TOPIC_LENGTH" => "Use 1–64 characters per topic",
-        "DUPLICATE_TOPICS" => "Remove duplicate topics",
-        "TYPE" => "Choose a supported category",
-        "CONTENT_TYPE" => "Correct the file format",
-        "LANGUAGE" => "Correct or remove the language code",
-        "SOURCE" => "Shorten or remove the source",
-        "METADATA_SIZE" => "Shorten the combined publication details",
-        _ => "Check this field",
-    };
-    Need::new(id, label)
 }
 
 fn reference_step(empty: bool, valid: bool, external: bool) -> Need {
@@ -234,23 +206,21 @@ fn content_step(a: &Rc<RefCell<App>>) -> Option<Need> {
                 "Check the saved Swarm copy before uploading",
             ));
         }
+        let inspect = Need::new("localack", "Inspect the selected file before uploading");
         if s.upload
             .as_ref()
             .is_some_and(|config| config["browser"] == true)
         {
             let (action, _, target) = storage::upload_state();
             if matches!(action.as_str(), "upload" | "retry") && s.content.needs_inspection() {
-                return Some(Need::new(
-                    "localack",
-                    "Inspect the selected file before uploading",
-                ));
+                return Some(inspect);
             }
             return Some(file_step(&action, &target));
         }
         return Some(if s.upload.is_none() {
             Need::new("own-bee-setup", "Apply the upload connection")
         } else if !s.content.bee_check && s.content.needs_inspection() {
-            Need::new("localack", "Inspect the selected file before uploading")
+            inspect
         } else {
             bee_step(s.content.bee_check)
         });
@@ -268,23 +238,20 @@ fn content_step(a: &Rc<RefCell<App>>) -> Option<Need> {
             Need::new("contentfile", "Choose a local file")
         });
     };
+    let active_field = if link {
+        "reference-entry"
+    } else {
+        "contentfile"
+    };
     if s.content.mismatch {
         return Some(Need::new(
-            if link {
-                "reference-entry"
-            } else {
-                "contentfile"
-            },
+            active_field,
             "Bytes did not match · correct the content or verify again",
         ));
     }
     if collection && cfg!(feature = "isolated-publisher") {
         return Some(Need::new(
-            if link {
-                "reference-entry"
-            } else {
-                "contentfile"
-            },
+            active_field,
             "Choose a raw file here or inspect the collection in standalone Publisher",
         ));
     }
@@ -310,21 +277,22 @@ fn content_step(a: &Rc<RefCell<App>>) -> Option<Need> {
         "Inspect the active content and confirm the description matches",
     ))
 }
-pub(super) fn message(code: &str) -> &'static str {
+// Return the field explanation and the corresponding navigation label together.
+fn field_guidance(code: &str) -> (&'static str, &'static str) {
     match code {
-        "REFERENCE"=>"Enter the nonzero 64 hexadecimal digits of the content reference, optionally starting with 0x. Paste the reference, not a gateway URL, filename or encrypted 128-digit reference.",
-        "TYPE"=>"Choose article, post, comment, image, video, audio, document, dataset or other.",
-        "TITLE"=>"Enter a title of 1 to 200 Unicode characters.",
-        "DESCRIPTION"=>"Shorten the description to 5000 Unicode characters or fewer.",
-        "DESCRIPTION_REQUIRED"=>"Describe what readers will find in this publication.",
-        "TOPIC_COUNT"=>"Enter one to five nonempty topics, separated by commas or line breaks. Blank lines are ignored.",
-        "TOPIC_LENGTH"=>"Each topic must have 1 to 64 Unicode characters after case and spacing normalization.",
-        "DUPLICATE_TOPICS"=>"Remove duplicate topics. Case, Unicode normalization and extra spacing can make two topics identical.",
-        "LANGUAGE"=>"Leave language empty, or use a code such as en or en-US. Use a 2–3-letter first part and 2–8-letter/digit later parts, within 35 characters.",
-        "CONTENT_TYPE"=>"Enter a lowercase media type such as text/plain or image/png, up to 255 characters. Parameters need a nonempty name=value without spaces inside it.",
-        "SOURCE"=>"Shorten source to 2048 Unicode characters or fewer. This optional value is your declaration, not independently verified evidence.",
-        "METADATA_SIZE"=>"The combined metadata is too large. Shorten its fields to fit the 256 KiB metadata limit.",
-        _=>"Check this field before continuing.",
+        "REFERENCE" => ("Enter the nonzero 64 hexadecimal digits of the content reference, optionally starting with 0x. Paste the reference, not a gateway URL, filename or encrypted 128-digit reference.", "Check this field"),
+        "TYPE" => ("Choose article, post, comment, image, video, audio, document, dataset or other.", "Choose a supported category"),
+        "TITLE" => ("Enter a title of 1 to 200 Unicode characters.", "Enter a title of 1–200 characters"),
+        "DESCRIPTION" => ("Shorten the description to 5000 Unicode characters or fewer.", "Shorten the description to 5,000 characters"),
+        "DESCRIPTION_REQUIRED" => ("Describe what readers will find in this publication.", "Add a description"),
+        "TOPIC_COUNT" => ("Enter one to five nonempty topics, separated by commas or line breaks. Blank lines are ignored.", "Enter one to five topics"),
+        "TOPIC_LENGTH" => ("Each topic must have 1 to 64 Unicode characters after case and spacing normalization.", "Use 1–64 characters per topic"),
+        "DUPLICATE_TOPICS" => ("Remove duplicate topics. Case, Unicode normalization and extra spacing can make two topics identical.", "Remove duplicate topics"),
+        "LANGUAGE" => ("Leave language empty, or use a code such as en or en-US. Use a 2–3-letter first part and 2–8-letter/digit later parts, within 35 characters.", "Correct or remove the language code"),
+        "CONTENT_TYPE" => ("Enter a lowercase media type such as text/plain or image/png, up to 255 characters. Parameters need a nonempty name=value without spaces inside it.", "Correct the file format"),
+        "SOURCE" => ("Shorten source to 2048 Unicode characters or fewer. This optional value is your declaration, not independently verified evidence.", "Shorten or remove the source"),
+        "METADATA_SIZE" => ("The combined metadata is too large. Shorten its fields to fit the 256 KiB metadata limit.", "Shorten the combined publication details"),
+        _ => ("Check this field before continuing.", "Check this field"),
     }
 }
 
@@ -417,11 +385,12 @@ pub(super) fn check(a: &Rc<RefCell<App>>, first: bool) -> bool {
             .unwrap_or_default();
     }
     let issues = fields.field_issues();
-    for &id in IDS {
+    for &id in AUTHOR_FIELDS {
         let mut messages = Vec::new();
         for issue in issues.iter().filter(|e| e.field == id) {
-            messages.push(message(issue.code));
-            needs.push(field_step(id, issue.code));
+            let (message, action) = field_guidance(issue.code);
+            messages.push(message);
+            needs.push(Need::new(id, action));
         }
         if shown {
             field(
@@ -500,14 +469,15 @@ pub(super) fn check(a: &Rc<RefCell<App>>, first: bool) -> bool {
         ] {
             let primary =
                 next.target == id || (id == "uploadcontent" && next.target.starts_with("postage-"));
-            let _ = el(id).set_attribute("data-primary", if primary { "true" } else { "false" });
+            set_primary(id, primary);
         }
     }
     if a.borrow().journey.view == journey::View::Review {
-        let label = needs.first().map_or("Review publication".into(), |step| {
-            format!("Go to editor · {}", step.action)
-        });
-        text("review-start", &label);
+        let label = match needs.first() {
+            Some(step) => &format!("Go to editor · {}", step.action),
+            None => "Review publication",
+        };
+        text("review-start", label);
         journey::hidden("review-start", a.borrow().busy);
     }
     if shown {
@@ -560,7 +530,7 @@ pub(super) fn action_error(action: Action, code: &str) {
         "FILE_SIZE_LIMIT"|"CONTENT_FILE_REQUIRED" if cfg!(feature="isolated-publisher")=>("contentfile","Select a raw file up to 256 KiB. For collections or larger files use standalone Publisher."),
         "FILE_SIZE_LIMIT"|"CONTENT_FILE_REQUIRED"=>("contentfile","Choose an unencrypted raw file no larger than 256 KiB for this uploader. Larger files and collections use the linked external upload workflow."),
         "INVALID_REFERENCE"=>{
-            text("reference-error",message("REFERENCE"));
+            text("reference-error",field_guidance("REFERENCE").0);
             let _=el("reference-entry").set_attribute("aria-invalid","true");
             let _=input("reference-entry").focus();
             return;
@@ -570,5 +540,5 @@ pub(super) fn action_error(action: Action, code: &str) {
     };
     field(id, Some(help));
     journey::open_ancestors(&el(id));
-    let _ = el(id).dyn_into::<web_sys::HtmlElement>().unwrap().focus();
+    focus_control(id);
 }

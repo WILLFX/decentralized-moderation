@@ -155,12 +155,12 @@ pub(super) fn render(a: &Rc<RefCell<App>>) -> Result<()> {
         let name = title(draft.as_ref(), r);
         append(&card, "h3", &state.heading(removal, name.as_deref()))?;
         let hash = receipt::submission_hash(r);
-        let message = if let Some(reason) = state.explanation() {
-            reason.to_owned()
+        let message: &str = if let Some(reason) = state.explanation() {
+            reason
         } else if let Some(check) = check {
-            check.message()
+            &check.message()
         } else if let Some(problem) = historical {
-            problem.message().to_owned()
+            problem.message()
         } else if matches!(state, receipt::Submission::Verified(_)) {
             card.set_class_name("request-card verified-submission");
             if removal {
@@ -168,15 +168,16 @@ pub(super) fn render(a: &Rc<RefCell<App>>) -> Result<()> {
             } else {
                 "Submission verified. View the case for the moderation outcome and current listing."
             }
-            .to_owned()
         } else if let Some(hint) = r["caseHint"].as_str() {
-            format!("Imported hint: Case {hint}. Verify the receipt before relying on this number.")
+            &format!(
+                "Imported hint: Case {hint}. Verify the receipt before relying on this number."
+            )
         } else if hash.is_none() {
-            "No transaction hash saved. Check wallet activity and recover this request before paying again.".into()
+            "No transaction hash saved. Check wallet activity and recover this request before paying again."
         } else {
-            "Check the saved payment to verify the case. This will not resend it.".into()
+            "Check the saved payment to verify the case. This will not resend it."
         };
-        append(&card, "p", &message)?;
+        append(&card, "p", message)?;
         let field = |key: &str| r["intent"][key].as_str().unwrap_or("");
         if removal {
             let target = format!(

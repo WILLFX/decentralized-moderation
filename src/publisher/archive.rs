@@ -131,13 +131,6 @@ pub(super) fn room(a: &Rc<RefCell<App>>) -> bool {
         .and_then(|(p, who, _)| journal(a).load_store(&p, &who))
         .is_ok_and(|s| s.room(&json!("x".repeat(4096))).is_ok())
 }
-fn enable(id: &str, yes: bool) {
-    if yes {
-        el(id).remove_attribute("disabled").unwrap();
-    } else {
-        el(id).set_attribute("disabled", "").unwrap();
-    }
-}
 pub(super) fn render(a: &Rc<RefCell<App>>) {
     let s = a.borrow();
     let busy = s.busy;
@@ -162,12 +155,12 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     } else {
         text("history-capacity","Connect the intended account and load its history to see active and archive capacity. A history error must be resolved before sending.");
     }
-    enable("preparearchive", !busy && eligible);
-    enable(
+    progress::enabled("preparearchive", !busy && eligible);
+    progress::enabled(
         "verifyarchive",
         !busy && candidate && input("archivefile").files().is_some_and(|f| f.length() > 0),
     );
-    enable("commitarchive", !busy && verified);
+    progress::enabled("commitarchive", !busy && verified);
     for id in [
         "historyprev",
         "historynext",
@@ -175,7 +168,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         "publicationnext",
     ] {
         if busy || context(a).is_err() {
-            enable(id, false);
+            progress::enabled(id, false);
         }
     }
 }

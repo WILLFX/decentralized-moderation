@@ -914,15 +914,13 @@ pub(super) fn render(app: &App, journal: &Result<Family>) {
         text("close-task-support", "Return to task");
         return;
     };
-    text(
+    text_choice(
         "stake-scope",
-        if p.purpose.is_standard() {
-            "Current deployment"
-        } else {
-            "Selected earlier deployment"
-        },
+        p.purpose.is_standard(),
+        "Current deployment",
+        "Selected earlier deployment",
     );
-    let selected_last = journal.as_ref().ok().and_then(|j| j.last_stake.as_ref());
+    let last = journal.as_ref().ok().and_then(|j| j.last_stake.as_ref());
     let panel_state = panel.then(|| panel_journal(app));
     let journal = panel_state.as_ref().unwrap_or(journal);
     let f = &c.staking;
@@ -930,7 +928,6 @@ pub(super) fn render(app: &App, journal: &Result<Family>) {
     let row = family.and_then(|j| j.pending.as_ref()).map(|(_, r)| r);
     let pending = row.filter(|r| r.staking());
     let blocked = row.is_some() || journal.is_err();
-    let last = selected_last;
     let verified = c
         .moderator
         .as_ref()
@@ -963,24 +960,22 @@ pub(super) fn render(app: &App, journal: &Result<Family>) {
                     .address
                     .eq_ignore_ascii_case(&p.deployment.stakes.address)
         });
+    let pending_message = |r: &Request, missing: &str| match watch {
+        Some(w) => w.message.clone(),
+        None if r.hash.is_some() => "Checking the saved transaction…".into(),
+        None => missing.to_owned(),
+    };
     let receipt = if let Some((origin, r)) = earlier {
         let registry = &origin.deployment.stakes.address;
-        let message = watch.map(|w| w.message.clone()).unwrap_or_else(|| {
-            if r.hash.is_some() {
-                "Checking the saved transaction…".into()
-            } else {
-                "Outcome unknown. Enter the wallet hash before retrying.".into()
-            }
-        });
+        let message = pending_message(r, "Outcome unknown. Enter the wallet hash before retrying.");
         next.clear();
         format!("Previous withdrawal pending · Registry {registry}. {message}")
     } else if let Some(r) = pending {
         title = format!("{} pending", name(&r.action));
         if let Some(e) = verified {
             next = if e.moderator.staked {
-                let (_, status) = task(e, p, false);
                 if e.moderator.frozen_until > e.source.timestamp || e.moderator.open_votes > 0 {
-                    format!("Currently staked. {status}")
+                    format!("Currently staked. {next}")
                 } else {
                     "The registry currently shows a stake. The transaction is still unresolved."
                         .into()
@@ -997,13 +992,7 @@ pub(super) fn render(app: &App, journal: &Result<Family>) {
                 "The registry shows no stake. Another send stays blocked until this request is resolved.".into()
             };
         }
-        watch.map(|w| w.message.clone()).unwrap_or_else(|| {
-            if r.hash.is_some() {
-                "Checking the saved transaction…".into()
-            } else {
-                "Outcome unknown. Check wallet activity for the hash.".into()
-            }
-        })
+        pending_message(r, "Outcome unknown. Check wallet activity for the hash.")
     } else if let Some(r) = row {
         requests::summary(r)
     } else if journal.is_err() {
@@ -1220,34 +1209,25 @@ fn render_details(
 
     let optional_area = element("stake-optional");
     if optional != optional_area.has_attribute("data-secondary") {
-        if optional {
-            let _ = optional_area.set_attribute("data-secondary", "");
-            let _ = optional_area.remove_attribute("open");
-        } else {
-            let _ = optional_area.remove_attribute("data-secondary");
-            let _ = optional_area.set_attribute("open", "");
-        }
+        journey::optional_attribute(&optional_area, "data-secondary", optional.then_some(""));
+        journey::optional_attribute(&optional_area, "open", (!optional).then_some(""));
     }
     journey::hidden("stake-optional-label", !optional);
     journey::hidden(
         "stake-optional",
         enabled.is_none() || enabled == Some("withdraw-stake"),
     );
-    text(
+    text_choice(
         "stake-optional-label",
-        if withdrawn {
-            "Stake again"
-        } else {
-            "Approval options"
-        },
+        withdrawn,
+        "Stake again",
+        "Approval options",
     );
-    text(
+    text_choice(
         "stake-details-label",
-        if enabled == Some("withdraw-stake") {
-            "Withdraw stake & view details"
-        } else {
-            "Balance, allowance and registry"
-        },
+        enabled == Some("withdraw-stake"),
+        "Withdraw stake & view details",
+        "Balance, allowance and registry",
     );
     text(
         "close-task-support",

@@ -1,5 +1,6 @@
 //! Moderator UI bindings. Remote documents are always text, never HTML.
 use super::{busy, document, element, text, App};
+use crate::browser::interaction::{editing_control, input};
 fn notice(value: &str) -> String {
     text("notice", value);
     value.to_owned()
@@ -23,7 +24,7 @@ use swarm_core::{
 };
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
-use web_sys::{HtmlAnchorElement, HtmlInputElement};
+use web_sys::HtmlAnchorElement;
 #[path = "inline_image.rs"]
 mod inline_image;
 #[path = "position.rs"]
@@ -39,9 +40,6 @@ mod monitor;
 mod stake;
 pub(super) fn install_journey(app: Rc<RefCell<App>>) {
     journey::install(app);
-}
-pub(super) fn show_notice(value: &str) {
-    journey::show_notice(value);
 }
 pub(super) fn focus_source(app: &Rc<RefCell<App>>, id: &str) {
     if matches!(
@@ -447,9 +445,7 @@ fn render_reveal_status(app: &App, journal: &Result<crate::moderator::requests::
         } else {
             "Check finished. Follow the current case status. Nothing was sent by this check.".into()
         };
-        if element("reveal-hold-text").text_content().as_deref() != Some(&note) {
-            text("reveal-hold-text", &note);
-        }
+        update_text("reveal-hold-text", &note);
     }
     let Some(e) = e else { return };
     let s = &e.snapshot;
@@ -533,13 +529,9 @@ fn render_reveal_status(app: &App, journal: &Result<crate::moderator::requests::
     } else {
         instruction.into()
     };
-    if element("next-step").text_content().as_deref() != Some(&guidance) {
-        text("next-step", &guidance);
-    }
+    update_text("next-step", &guidance);
     if let Some(label) = recover {
-        if element("unlock-saved-vote").text_content().as_deref() != Some(label) {
-            text("unlock-saved-vote", label);
-        }
+        update_text("unlock-saved-vote", label);
     }
     journey::hidden("unlock-saved-vote", recover.is_none());
     if finalized && !issue && pending.is_none() && !app.busy {
@@ -2943,34 +2935,34 @@ fn refresh_work(app: &Rc<RefCell<App>>, reset: bool) {
             c.home_dirty = true;
             c.work_error = c.incomplete_sources || c.work.iter().any(|(_, r)| r.failed());
             let mut status = Vec::new();
+            let partial;
             if c.work.len() < c.work_ids.len() {
-                status.push(format!(
+                partial = format!(
                     "Checked part of your saved work ({} of {}).",
                     c.work.len(),
                     c.work_ids.len()
-                ));
+                );
+                status.push(partial.as_str());
             }
             if c.incomplete_sources {
-                status.push("Some saved records are unavailable. Keep your backups.".to_owned());
+                status.push("Some saved records are unavailable. Keep your backups.");
             }
             if c.work.iter().any(|(_, r)| r.failed()) {
-                status.push(
-                    "Some vote checks failed. Last verified times are historical. Retrying."
-                        .to_owned(),
-                );
+                status
+                    .push("Some vote checks failed. Last verified times are historical. Retrying.");
             }
             if !vault.is_unlocked() {
-                status.push("Locked votes may be missing.".to_owned());
+                status.push("Locked votes may be missing.");
             }
             if c.unknown_work > 0 {
-                status.push("Some saved versions are unavailable.".to_owned());
+                status.push("Some saved versions are unavailable.");
             }
             if status.is_empty()
                 && c.work
                     .iter()
                     .all(|(_, r)| r.value.as_ref().is_ok_and(|e| e.snapshot.vote.settled))
             {
-                status.push("Nothing due among saved votes on this device.".to_owned());
+                status.push("Nothing due among saved votes on this device.");
             }
             text("work-note", &status.join(" "));
             drop(a);
@@ -3016,12 +3008,14 @@ fn listen(
     crate::browser::interaction::listen(app, element(id), event, run).unwrap();
 }
 
+fn close_place_limit() {
+    element("place-limit")
+        .unchecked_into::<web_sys::HtmlDialogElement>()
+        .close();
+}
+
 fn bind_place_limit(app: Rc<RefCell<App>>) {
-    listen(&app, "keep-place", "click", |_, _| {
-        element("place-limit")
-            .unchecked_into::<web_sys::HtmlDialogElement>()
-            .close();
-    });
+    listen(&app, "keep-place", "click", |_, _| close_place_limit());
     listen(&app, "discard-place", "click", |app, _| {
         let destination = {
             let mut a = app.borrow_mut();
@@ -3036,9 +3030,7 @@ fn bind_place_limit(app: Rc<RefCell<App>>) {
             };
             destination
         };
-        element("place-limit")
-            .unchecked_into::<web_sys::HtmlDialogElement>()
-            .close();
+        close_place_limit();
         let _ = open_destination(app, (*destination.profile).clone(), destination.id);
     });
 }
@@ -3149,13 +3141,9 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
                 "Action cancelled. No wallet request was made.",
             );
             busy(&cancel_app, false);
-            let owner = element(feedback_id(pending.command))
-                .closest("[data-view]")
-                .ok()
-                .flatten()
-                .and_then(|e| e.get_attribute("data-view"));
+            let owner = feedback_view(feedback_id(pending.command));
             if owner.as_deref() == Some(cancel_app.borrow().controls.journey.view.name()) {
-                focus_note(feedback_id(pending.command));
+                journey::focus(feedback_id(pending.command));
             } else {
                 journey::focus_current(&cancel_app.borrow());
             }
@@ -3267,12 +3255,11 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
     let checking_commit = app.clone();
     let check_commit =
         Closure::<dyn FnMut()>::new(move || check_submission(&checking_commit, Trigger::Case));
-    element("commit-status-check")
-        .add_event_listener_with_callback("click", check_commit.as_ref().unchecked_ref())
-        .unwrap();
-    element("settlement-status-check")
-        .add_event_listener_with_callback("click", check_commit.as_ref().unchecked_ref())
-        .unwrap();
+    for id in ["commit-status-check", "settlement-status-check"] {
+        element(id)
+            .add_event_listener_with_callback("click", check_commit.as_ref().unchecked_ref())
+            .unwrap();
+    }
     check_commit.forget();
     bind(&app, "reveal-vote", Command::Reveal);
     let work_app = app.clone();
@@ -3421,12 +3408,22 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
     enter.forget();
     render(&app.borrow());
 }
+fn text_choice(id: &str, condition: bool, yes: &str, no: &str) {
+    text(id, if condition { yes } else { no });
+}
+
+fn clear_text(ids: &[&str]) {
+    for id in ids {
+        text(id, "");
+    }
+}
+
 fn clear_transaction() {
     input("receipt-hash").set_value("");
     input("stake-hash").set_value("");
     journey::hidden("stake-recovery", true);
     let _ = element("stake-recovery").remove_attribute("open");
-    for id in [
+    clear_text(&[
         "transaction",
         "transaction-note",
         "stake-note",
@@ -3439,9 +3436,7 @@ fn clear_transaction() {
         "stake-next",
         "notice-stake",
         "notice-records",
-    ] {
-        text(id, "");
-    }
+    ]);
 }
 fn backup_selected() -> bool {
     input("backup-file").files().is_some_and(|files| files.length() > 0)
@@ -3460,7 +3455,7 @@ fn clear_action_review() {
 }
 pub(super) fn clear_dom() {
     inline_image::clear();
-    element("place-limit").unchecked_into::<web_sys::HtmlDialogElement>().close();
+    close_place_limit();
     clear_transaction();
     clear_action_review();
     for (id, message) in [
@@ -3478,7 +3473,7 @@ pub(super) fn clear_dom() {
     ] {
         text(id, message);
     }
-    for id in [
+    clear_text(&[
         "work-list",
         "completed-list",
         "waiting-list",
@@ -3486,9 +3481,7 @@ pub(super) fn clear_dom() {
         "browse-list",
         "workspace-return",
         "workspace-alert",
-    ] {
-        text(id, "");
-    }
+    ]);
     for id in [
         "completed-work",
         "waiting-work",
@@ -3498,7 +3491,7 @@ pub(super) fn clear_dom() {
     ] {
         journey::hidden(id, true);
     }
-    for id in [
+    clear_text(&[
         "case-note",
         "review-note",
         "removal-note",
@@ -3507,9 +3500,7 @@ pub(super) fn clear_dom() {
         "vote-note",
         "stake-note",
         "actions-note",
-    ] {
-        text(id, "");
-    }
+    ]);
     input("guidelines-read").set_checked(false);
     input("content-read").set_checked(false);
     element("content-link").remove_attribute("href").unwrap();
@@ -3519,15 +3510,13 @@ pub(super) fn clear_dom() {
 pub(super) fn clear_wallet_view() {
     clear_dom();
     reset_backup_picker();
-    for id in [
+    clear_text(&[
         "case-send-summary", "commit-status-text",
         "commit-status-identity", "commit-status-hash", "settlement-status-text",
         "settlement-status-identity", "settlement-status-hash", "settlement-note",
         "reveal-hold-text", "unfinished-request-text", "pending-context",
         "operator-refund-summary", "cta-help-refund", "notice-operator", "challenge-note",
-    ] {
-        text(id, "");
-    }
+    ]);
     for id in ["operator-route", "operator-section", "reveal-hold", "commit-status",
         "settlement-status", "case-send-status", "unfinished-request"] {
         journey::hidden(id, true);
@@ -3540,7 +3529,7 @@ pub(super) fn clear_wallet_view() {
         journey::hidden(id, true);
     }
     text("discovery-note", "Finding public cases…");
-    for id in [
+    clear_text(&[
         "case-timing",
         "eligibility-timing",
         "reveal-result",
@@ -3556,9 +3545,7 @@ pub(super) fn clear_wallet_view() {
         "browse-open-note",
         "home-stake-note",
         "evidence-age",
-    ] {
-        text(id, "");
-    }
+    ]);
     input("backup-file").set_value("");
     input("receipt-hash").set_value("");
     text(
@@ -3567,8 +3554,10 @@ pub(super) fn clear_wallet_view() {
     );
     text("transaction-note", "");
 }
-fn input(id: &str) -> HtmlInputElement {
-    element(id).dyn_into().unwrap()
+fn update_text(id: &str, value: &str) {
+    if element(id).text_content().as_deref() != Some(value) {
+        text(id, value);
+    }
 }
 fn disabled(id: &str, value: bool) {
     element(id)
@@ -4158,11 +4147,7 @@ fn presentation_state(app: &App) {
             } else {
                 "Refresh the case and complete the Next step shown above."
             }));
-            if show {
-                let _ = help.remove_attribute("hidden");
-            } else {
-                let _ = help.set_attribute("hidden", "");
-            }
+            journey::optional_attribute(&help, "hidden", (!show).then_some(""));
         }
     }
 }
@@ -4189,6 +4174,16 @@ enum Command {
     Receipt,
     ResumeRequest,
 }
+fn account_chain(app: &App) -> (&str, String) {
+    let account = app.wallet.account.as_deref().unwrap_or("not connected");
+    let chain = app
+        .profile
+        .as_ref()
+        .map(|p| p.deployment.chain_id.to_string())
+        .unwrap_or_default();
+    (account, chain)
+}
+
 fn confirmation(app: &App, command: Command) -> Option<String> {
     if matches!(command, Command::Stake(..)) {
         return Some(format!(
@@ -4197,13 +4192,9 @@ fn confirmation(app: &App, command: Command) -> Option<String> {
         ));
     }
     let context = app.controls.selected.as_ref();
+    let (account, chain) = account_chain(app);
     let identity = format!(
-        "Account: {}\nChain: {}\nModeration contract: {}",
-        app.wallet.account.as_deref().unwrap_or("not connected"),
-        app.profile
-            .as_ref()
-            .map(|p| p.deployment.chain_id.to_string())
-            .unwrap_or_default(),
+        "Account: {account}\nChain: {chain}\nModeration contract: {}",
         app.profile.as_ref().map(|p| p.deployment.moderation.address.as_str()).unwrap_or("unavailable")
     );
     let case = context
@@ -4235,9 +4226,9 @@ fn confirmation(app: &App, command: Command) -> Option<String> {
         }
         Command::Action(Action::CacheOutcome) => "Save the original draw hash on chain. This does not draw an outcome or move the fee.".into(),
         Command::Action(Action::ExpireOutcome) => {
-            match app.controls.selected.as_ref().map(|e| e.snapshot.case.challenges) {
+            match context.map(|e| e.snapshot.case.challenges) {
                 Some(0) => "End this expired initial draw as unresolved. The account that opened the case can recover the fee. revealers get no reward or outcome freeze. Non-reveal penalties remain.".into(),
-                _ => app.controls.selected.as_ref().map(|e| format!(
+                _ => context.map(|e| format!(
                     "Finalize the last completed outcome: {}. Ordinary rewards and freezes apply to all votes, including the challenger. This fallback does not prove responsibility for the failed draw.",
                     view::choice(e.snapshot.case.action_type, e.snapshot.case.preliminary)
                 )).unwrap_or_else(|| "Refresh the selected case first.".into()),
@@ -4307,8 +4298,16 @@ fn backup_verification_error(code: &str) -> String {
     };
     format!("{explanation} Your saved decision has not been replaced or removed.")
 }
-fn focus_note(id: &str) {
-    journey::focus(id);
+fn feedback_view(id: &str) -> Option<String> {
+    element(id)
+        .closest("[data-view]")
+        .ok()
+        .flatten()
+        .and_then(|e| e.get_attribute("data-view"))
+}
+
+fn feedback_visible(id: &str) -> bool {
+    element(id).closest("[hidden]").ok().flatten().is_none()
 }
 
 fn dispatch(app: Rc<RefCell<App>>, command: Command) {
@@ -4478,17 +4477,19 @@ fn command_name(command: Command) -> &'static str {
         Command::Change(_) => "Change private choice",
         Command::Commit => "Commit private vote",
         Command::Reveal => "Reveal saved vote",
-        Command::Action(Action::Challenge) => "Challenge outcome",
-        Command::Action(Action::Claim) => "Settle vote",
-        Command::Action(Action::WithdrawRefund) => "Refund the case requester",
-        Command::Action(Action::CacheOutcome) => "Save original draw hash",
-        Command::Action(Action::ExpireOutcome) => "Complete expired draw",
-        Command::Action(Action::CloseCommitA) => "Close first voting window",
-        Command::Action(Action::CloseCommitB) => "Close second voting window",
-        Command::Action(Action::CloseReveal) => "Close reveal period",
-        Command::Action(Action::Draw) => "Draw outcome",
-        Command::Action(Action::CloseChallenge) => "Finalize case",
-        Command::Action(_) => "Advance case",
+        Command::Action(action) => match action {
+            Action::Challenge => "Challenge outcome",
+            Action::Claim => "Settle vote",
+            Action::WithdrawRefund => "Refund the case requester",
+            Action::CacheOutcome => "Save original draw hash",
+            Action::ExpireOutcome => "Complete expired draw",
+            Action::CloseCommitA => "Close first voting window",
+            Action::CloseCommitB => "Close second voting window",
+            Action::CloseReveal => "Close reveal period",
+            Action::Draw => "Draw outcome",
+            Action::CloseChallenge => "Finalize case",
+            _ => "Advance case",
+        },
         Command::Stake("approveStake", _) => "Approve stake allowance",
         Command::Stake("stake", _) => "Deposit stake",
         Command::Stake("withdraw", _) => "Withdraw stake",
@@ -4536,43 +4537,23 @@ fn action_context(app: &App, command: Command) -> String {
         );
     }
 
-    let name = if matches!(command, Command::Action(Action::Challenge)) {
-        app.controls
-            .selected
-            .as_ref()
-            .map(|e| {
-                format!(
-                    "Challenge outcome: {}",
-                    view::choice(
-                        e.snapshot.case.action_type,
-                        if e.snapshot.case.preliminary == 1 {
-                            2
-                        } else {
-                            1
-                        }
-                    )
-                )
-            })
-            .unwrap_or_else(|| "Challenge outcome".into())
-    } else {
-        command_name(command).into()
+    let selected = app.controls.selected.as_ref().map(|e| &e.snapshot);
+    let name = match (command, selected) {
+        (Command::Action(Action::Challenge), Some(s)) => {
+            let vote = if s.case.preliminary == 1 { 2 } else { 1 };
+            format!(
+                "Challenge outcome: {}",
+                view::choice(s.case.action_type, vote)
+            )
+        }
+        _ => command_name(command).into(),
     };
+    let case = selected
+        .map(|s| format!("Case {} · round {}", s.case_id, s.case.challenges))
+        .unwrap_or_else(|| "Stake / account action".into());
+    let (account, chain) = account_chain(app);
     format!(
-        "{} · {}\nAccount: {}\nChain: {} · Moderation: {}\nNavigation does not cancel a wallet request.",
-        name,
-        app.controls
-            .selected
-            .as_ref()
-            .map(|e| format!(
-                "Case {} · round {}",
-                e.snapshot.case_id, e.snapshot.case.challenges
-            ))
-            .unwrap_or_else(|| "Stake / account action".into()),
-        app.wallet.account.as_deref().unwrap_or("not connected"),
-        app.profile
-            .as_ref()
-            .map(|p| p.deployment.chain_id.to_string())
-            .unwrap_or_default(),
+        "{name} · {case}\nAccount: {account}\nChain: {chain} · Moderation: {}\nNavigation does not cancel a wallet request.",
         app.profile
             .as_ref()
             .map(|p| p.deployment.moderation.address.as_str())
@@ -4802,20 +4783,10 @@ fn perform(app: Rc<RefCell<App>>, command: Command) {
         if home_open {
             text("browse-open-note", if succeeded { "" } else { &message });
         }
-        let feedback_owner = element(feedback)
-            .closest("[data-view]")
-            .ok()
-            .flatten()
-            .and_then(|e| e.get_attribute("data-view"));
+        let feedback_owner = feedback_view(feedback);
         text(
             &format!("notice-{}", owner.name()),
-            if feedback_owner.as_deref() == Some(owner.name())
-                && element(feedback)
-                    .closest("[hidden]")
-                    .ok()
-                    .flatten()
-                    .is_none()
-            {
+            if feedback_owner.as_deref() == Some(owner.name()) && feedback_visible(feedback) {
                 ""
             } else {
                 &message
@@ -4962,15 +4933,11 @@ fn perform(app: Rc<RefCell<App>>, command: Command) {
                     journey::focus("stake-note");
                 }
             } else if feedback_owner.as_deref() == Some(owner.name())
-                && element(feedback_id(command))
-                    .closest("[hidden]")
-                    .ok()
-                    .flatten()
-                    .is_none()
+                && feedback_visible(feedback_id(command))
             {
-                focus_note(feedback_id(command));
+                journey::focus(feedback_id(command));
             } else {
-                focus_note(&format!("notice-{}", owner.name()));
+                journey::focus(&format!("notice-{}", owner.name()));
             }
         }
         // This explicit return action targets an enabled input, after generic
@@ -5168,9 +5135,7 @@ fn choose(app: &Rc<RefCell<App>>, e: CaseEvidence, ticket: u64) {
                 .unwrap();
         }
     }
-    for id in ["vote-note", "actions-note", "challenge-note", "review-note"] {
-        text(id, "");
-    }
+    clear_text(&["vote-note", "actions-note", "challenge-note", "review-note"]);
     text(
         "reveal-result",
         "Current evidence will be checked again when you reveal.",
@@ -5306,7 +5271,7 @@ async fn load_review(app: &Rc<RefCell<App>>, s: &Session) -> Result<String> {
     );
     text(
         "guidelines",
-        &r.guidelines_text.clone().unwrap_or_else(|| {
+        &r.guidelines_text.unwrap_or_else(|| {
             format!(
                 "Pinned guideline content could not be verified: {}",
                 r.guidelines_error.unwrap_or("UNKNOWN")
@@ -5909,9 +5874,6 @@ async fn coordinated(a: &Rc<RefCell<App>>, command: Command) -> Result<String> {
     .await
 }
 
-fn editing_control() -> bool {
-    document().active_element().is_some_and(|e| e.matches("textarea,select,input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]),[contenteditable=true]").unwrap_or(true))
-}
 fn poll_owns_ui(app: &Rc<RefCell<App>>, revision: u64, interaction: u64) -> bool {
     let a = app.borrow();
     !document().hidden()

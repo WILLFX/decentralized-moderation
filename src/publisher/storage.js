@@ -73,7 +73,8 @@ export async function install(bindings, isolated) {
   let quoteTimer;
   let payment = {};
   let feedback = 'status';
-  let uploadState = { action: 'wait', reason: 'Checking saved storage…', target: 'postage-status' };
+  const postageStatus = (action, reason) => ({ action, reason, target: 'postage-status' });
+  let uploadState = postageStatus('wait', 'Checking saved storage…');
   let checkedFile;
   let checkedReference;
   let uploadedFile;
@@ -112,8 +113,10 @@ export async function install(bindings, isolated) {
   const publishState = value => {
     if (value.action === 'uploaded' && uploadState.action !== 'uploaded') document.getElementById('content-storage-inline').open = false;
     uploadState = value;
-    document.dispatchEvent(new Event('publisher-storage-state'));
+    notify();
   };
+  const publishVerifiedUpload = () =>
+    publishState(postageStatus('uploaded', 'Uploaded to Swarm. Exact bytes were read back and verified.'));
   // Let an in-progress read release the custody lock before starting a write.
   function refreshUploadState() {
     if (busy || transferring) return;
@@ -134,7 +137,7 @@ export async function install(bindings, isolated) {
     const target = description;
     const hasFile = Boolean(!target && file && browserRoute());
     if (target) { descriptionState = waiting; notify(); }
-    if (hasFile && file!==uploadedFile) publishState({ action: 'wait', reason: 'Checking storage for this file. No content is being sent…', target: 'postage-status' });
+    if (hasFile && file!==uploadedFile) publishState(postageStatus('wait', 'Checking storage for this file. No content is being sent…'));
     const current = () => target === description && read === stateRead && file === selectedFile() && (!hasFile || browserRoute());
     let next, bytes, reference;
     let backedUp = false;
@@ -201,7 +204,7 @@ export async function install(bindings, isolated) {
         backedUp = state.backupSaved && element('saved').checked;
         // Recovery reads need neither a live batch nor a fresh allocation.
         if (reference && state.uploads?.[reference] && file !== retryFile) {
-          return {action:'verify', reason:'Check the earlier upload first. Reading it uses no new postage.', target:'postage-status'};
+          return postageStatus('verify', 'Check the earlier upload first. Reading it uses no new postage.');
         }
         if (!state.batches.length) return storageSetup(backedUp, 'No prepaid storage batch is saved. Review storage costs before uploading.');
         return null;
@@ -222,7 +225,7 @@ export async function install(bindings, isolated) {
       }
       if (!hasFile) return;
       if (file === uploadedFile && document.getElementById('reference').value && current()) {
-        publishState({ action: 'uploaded', reason: 'Uploaded to Swarm. Exact bytes were read back and verified.', target: 'postage-status' });
+        publishVerifiedUpload();
         return;
       }
       if ((!next || next.action === 'verify') && reference && current()) {
@@ -230,10 +233,10 @@ export async function install(bindings, isolated) {
         if (!next) {
           const result = await upload(bytes, reference, true, undefined, 'file', retry);
           next = result[0] && !retry
-            ? { action: 'verify', reason: 'An earlier upload of these bytes is saved. Check its readback before sending again.', target:'postage-status' }
+            ? postageStatus('verify', 'An earlier upload of these bytes is saved. Check its readback before sending again.')
             : retry
-              ? { action:'retry', reason:'Readback was unavailable. Retry only if you want to send these same bytes again.', target:'postage-status' }
-              : { action:'upload', reason:'Storage is ready for this file. Upload publishes it publicly using prepaid storage.', target:'postage-status' };
+              ? postageStatus('retry', 'Readback was unavailable. Retry only if you want to send these same bytes again.')
+              : postageStatus('upload', 'Storage is ready for this file. Upload publishes it publicly using prepaid storage.');
         }
         if (!current() || !custody.isUnlocked()) return;
         checkedFile = file;
@@ -246,7 +249,7 @@ export async function install(bindings, isolated) {
       next = error?.code === 'STORAGE_PAYMENT_REQUIRED'
         ? { action: 'payment', reason: 'A storage payment needs checking before continuing. Do not buy again while it is unresolved.', target: 'postage-check' }
         : setup ? storageSetup(backedUp, String(error.message))
-          : { action:'retry-check', reason:'Could not verify storage for this upload. No content was sent by this check; retry without buying storage again.', target:'postage-status' };
+          : postageStatus('retry-check', 'Could not verify storage for this upload. No content was sent by this check; retry without buying storage again.');
     }
     if (current() && next) {
       element('next').textContent = next.reason;
@@ -260,9 +263,9 @@ export async function install(bindings, isolated) {
     }
   }
   Object.defineProperty(globalThis, 'swarmStorageState', { value: () => {
-    if (busy) return { action: 'wait', reason: 'Finish the current storage action first. Your file is kept.', target: 'postage-status' };
+    if (busy) return postageStatus('wait', 'Finish the current storage action first. Your file is kept.');
     if (['upload', 'retry', 'verify'].includes(uploadState.action) && (!custody.isUnlocked() || checkedFile !== selectedFile() || Date.now() >= checkedUntil)) {
-      return { action: 'retry-check', reason: 'Storage readiness needs a fresh check. No content will be sent by the check.', target: 'postage-status' };
+      return postageStatus('retry-check', 'Storage readiness needs a fresh check. No content will be sent by the check.');
     }
     return uploadState;
   } });
@@ -291,7 +294,7 @@ export async function install(bindings, isolated) {
     clearQuote();
     if (uploadState.target === 'postage-pay' || descriptionState.target === 'postage-pay') {
       if (description) { descriptionState = waiting; notify(); }
-      else publishState({action:'wait', reason:'Checking storage requirements…', target:'postage-status'});
+      else publishState(postageStatus('wait', 'Checking storage requirements…'));
     }
     void refreshUploadState();
   }
@@ -829,7 +832,7 @@ export async function install(bindings, isolated) {
       const result = await upload(bytes, reference, false, () => { dispatched = true; }, kind, retry);
       if (file && file === selectedFile()) {
         uploadedFile = file;
-        publishState({ action: 'uploaded', reason: 'Uploaded to Swarm. Exact bytes were read back and verified.', target: 'postage-status' });
+        publishVerifiedUpload();
       }
       return result;
     }
@@ -845,7 +848,8 @@ export async function install(bindings, isolated) {
         checkedUntil = Date.now() + 60000;
         const verify = dispatched || error.code === 'CHECK_PREVIOUS_UPLOAD';
         if (verify) retryFile = undefined;
-        publishState({action:verify ? 'verify':'retry-check',reason:verify ? 'Check the saved bytes before retrying.' : 'No new bytes sent. Recheck storage.',target:'postage-status'});
+        publishState(postageStatus(verify ? 'verify' : 'retry-check',
+          verify ? 'Check the saved bytes before retrying.' : 'No new bytes sent. Recheck storage.'));
       }
       throw error;
     } finally {
@@ -868,7 +872,7 @@ export async function install(bindings, isolated) {
       }
       if (file && file === selectedFile()) {
         uploadedFile = file;
-        publishState({ action: 'uploaded', reason: 'Uploaded to Swarm. Exact bytes were read back and verified.', target: 'postage-status' });
+        publishVerifiedUpload();
       }
       return result;
     } catch (error) {
@@ -925,7 +929,7 @@ export async function install(bindings, isolated) {
     if (!busy && !transferring) void refreshUploadState();
     queueMicrotask(notify);
   });
-  document.dispatchEvent(new Event('publisher-storage-state'));
+  notify();
   document.getElementById('wallet-picker').addEventListener('change', () => {
     document.dispatchEvent(new Event('publisher-wallet-changed'));
   });
@@ -947,7 +951,7 @@ export async function install(bindings, isolated) {
     ++stateRead;
     checkedUntil = 0;
     panel.setAttribute('aria-busy','true');
-    publishState({ action:'wait', reason:'Storage action in progress.',target:'postage-status' });
+    publishState(postageStatus('wait', 'Storage action in progress.'));
 
     try {
       // Network selection needs the original click's transient activation.

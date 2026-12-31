@@ -20,7 +20,7 @@ mod storage;
 mod transfers;
 mod validation;
 use crate::browser::{
-    interaction::listen,
+    interaction::{document as doc, element as el, input, listen},
     transport::{as_str, rpc},
     wallet, BrowserResult as Result,
 };
@@ -33,7 +33,7 @@ use swarm_core::{
 };
 use wasm_bindgen::{prelude::*, JsCast};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
-use web_sys::{Element, HtmlInputElement};
+use web_sys::Element;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
@@ -219,14 +219,8 @@ struct App {
     history_page: usize,
     publication_page: usize,
 }
-fn doc() -> web_sys::Document {
-    web_sys::window().unwrap().document().unwrap()
-}
 fn journal(a: &Rc<RefCell<App>>) -> Rc<history::Journal> {
     a.borrow().journal.clone()
-}
-fn el(id: &str) -> Element {
-    doc().get_element_by_id(id).unwrap()
 }
 fn text(id: &str, v: &str) {
     let node = el(id);
@@ -237,8 +231,14 @@ fn text(id: &str, v: &str) {
         node.set_text_content(Some(v));
     }
 }
-fn input(id: &str) -> HtmlInputElement {
-    el(id).dyn_into().unwrap()
+fn text_choice(id: &str, condition: bool, yes: &str, no: &str) {
+    text(id, if condition { yes } else { no });
+}
+fn focus_control(id: &str) {
+    let _ = el(id).dyn_into::<web_sys::HtmlElement>().unwrap().focus();
+}
+fn set_primary(id: &str, yes: bool) {
+    let _ = el(id).set_attribute("data-primary", if yes { "true" } else { "false" });
 }
 fn area(id: &str) -> web_sys::HtmlTextAreaElement {
     el(id).dyn_into().unwrap()
@@ -272,12 +272,12 @@ fn authoring_metadata() -> Result<Value> {
     }
     authoring_fields().metadata().map_err(|e| e.0)
 }
+fn select(id: &str) -> web_sys::HtmlSelectElement {
+    el(id).dyn_into().unwrap()
+}
 fn value(id: &str) -> String {
     if ["entrytype", "mimechoice"].contains(&id) {
-        el(id)
-            .dyn_into::<web_sys::HtmlSelectElement>()
-            .unwrap()
-            .value()
+        select(id).value()
     } else {
         input(id).value()
     }
@@ -778,11 +778,7 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
                     let height = s
                         .funding
                         .as_ref()
-                        .and_then(|f| {
-                            f.source["number"]
-                                .as_str()
-                                .and_then(|n| crate::browser::transport::quantity(n).ok())
-                        })
+                        .and_then(progress::FundingRead::height)
                         .unwrap_or(0);
                     format!(
                         "{}\nBlock {height} snapshot. Rechecked before payment.",
@@ -791,51 +787,38 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
                 } else {
                     outcome.message
                 };
-                if action == Action::Submit {
-                    // The journal owns broadcast, pending and confirmed messaging.
-                    text(feedback, "");
-                    text("notice", outcome.notice.as_deref().unwrap_or(""));
+                // The journal owns broadcast, pending and confirmed messaging.
+                let fallback = if action == Action::Submit {
+                    ""
                 } else {
-                    text(feedback, &message);
-                    text("notice", outcome.notice.as_deref().unwrap_or(&message));
-                }
+                    &message
+                };
+                text(feedback, fallback);
+                text("notice", outcome.notice.as_deref().unwrap_or(fallback));
             }
         }
         presentation::pending(&a);
         if context(&a).is_ok() {
-            if let Err(code) = presentation::render_history(&a) {
-                text("request-list-note", &presentation::error(code));
-            }
-            if let Err(code) = publications::render(&a) {
-                text("publication-list-note", &presentation::error(code));
-            }
+            journey::render_requests(&a);
+            journey::render_publications(&a);
         }
         progress::render(&a);
         let same_workspace = a.borrow().journey.revision == navigation_revision;
 
         if same_workspace && action.is_archive() {
-            let _ = el("archive-feedback")
-                .dyn_into::<web_sys::HtmlElement>()
-                .unwrap()
-                .focus();
+            focus_control("archive-feedback");
         }
         if action == Action::UseMimeType && same_workspace {
-            let _ = el(if value("mimechoice") == "custom" {
+            focus_control(if value("mimechoice") == "custom" {
                 "contenttype"
             } else {
                 "mimechoice"
-            })
-            .dyn_into::<web_sys::HtmlElement>()
-            .unwrap()
-            .focus();
+            });
         }
         journey::after_action(&a, action, succeeded, navigation_revision);
         refresh_wallet_after_event(&a);
         if same_workspace && action == Action::Connect && wallet_selection_required {
-            let _ = el("wallet-picker")
-                .dyn_into::<web_sys::HtmlElement>()
-                .unwrap()
-                .focus();
+            focus_control("wallet-picker");
         }
         if same_workspace
             && (action != Action::ApplyBee
@@ -850,10 +833,7 @@ fn dispatch(a: Rc<RefCell<App>>, action: Action) {
             )
         {
             journey::open_ancestors(&el(feedback));
-            let _ = el(feedback)
-                .dyn_into::<web_sys::HtmlElement>()
-                .unwrap()
-                .focus();
+            focus_control(feedback);
         }
     });
 }
@@ -1535,74 +1515,59 @@ fn mount() -> std::result::Result<(), JsValue> {
     })?;
     presentation::bind_requests(&a)?;
     publications::bind(&a)?;
-    for (id, action, event) in [
-        ("read-removal", Action::ReadRemoval, "click"),
-        ("removal-minimum", Action::RemovalMinimum, "click"),
-        ("removal-funds-refresh", Action::ReadFunds, "click"),
-        ("approve-removal", Action::ApproveRemoval, "click"),
-        ("submit-removal", Action::SubmitRemoval, "click"),
-        ("removal-receipt", Action::CheckRemovalReceipt, "click"),
-        ("preparearchive", Action::PrepareArchive, "click"),
-        ("verifyarchive", Action::VerifyArchive, "click"),
-        ("commitarchive", Action::CommitArchive, "click"),
-        ("historyprev", Action::HistoryPrevious, "click"),
-        ("historynext", Action::HistoryNext, "click"),
-        ("publicationprev", Action::PublicationPrevious, "click"),
-        ("publicationnext", Action::PublicationNext, "click"),
-        ("profile-version", Action::SelectVersion, "change"),
-        ("contentfile", Action::SelectContent, "change"),
-        ("use-reference", Action::UseReference, "click"),
-        ("use-saved-file", Action::UseSavedFile, "click"),
-        ("applybee", Action::ApplyBee, "click"),
-        ("checkcontent", Action::CheckContent, "click"),
-        ("downloadcontent", Action::DownloadContent, "click"),
-        ("connect", Action::Connect, "click"),
-        ("readfunds", Action::ReadFunds, "click"),
-        ("paymentfunds", Action::ReadFunds, "click"),
-        ("useminimum", Action::UseMinimum, "click"),
-        ("usemimetype", Action::UseMimeType, "click"),
-        ("mimechoice", Action::UseMimeType, "change"),
-        ("approvalreceipt", Action::CheckApprovalReceipt, "click"),
-        ("submissionreceipt", Action::CheckSubmissionReceipt, "click"),
-        ("publish-description", Action::PublishDescription, "click"),
-        (
-            "republish-description",
-            Action::RepublishDescription,
-            "click",
-        ),
-        ("check-description", Action::CheckDescription, "click"),
-        ("draft", Action::PreviewDraft, "click"),
-        ("loadguidelines", Action::LoadGuidelines, "click"),
-        ("approve", Action::Approve, "click"),
-        ("submit", Action::Submit, "click"),
-        ("readcase", Action::ReadCase, "click"),
-        ("loadowned", Action::ReadOwned, "click"),
-        ("refund", Action::Refund, "click"),
-        ("receipt", Action::CheckReceipt, "click"),
-        (
-            "acknowledge-imported-decline",
-            Action::AcknowledgeImportedDecline,
-            "click",
-        ),
-        ("history", Action::ReadHistory, "click"),
-        ("exportdraft", Action::ExportDraft, "click"),
-        ("importdraft", Action::ImportDraft, "click"),
-        ("exporthistory", Action::ExportHistory, "click"),
-        ("savehistory", Action::SaveHistory, "click"),
-        ("importhistory", Action::ImportHistory, "click"),
-    ] {
-        bind(&a, id, action, event);
-    }
+    let click = |id, action| bind(&a, id, action, "click");
+    let change = |id, action| bind(&a, id, action, "change");
+    click("read-removal", Action::ReadRemoval);
+    click("removal-minimum", Action::RemovalMinimum);
+    click("removal-funds-refresh", Action::ReadFunds);
+    click("approve-removal", Action::ApproveRemoval);
+    click("submit-removal", Action::SubmitRemoval);
+    click("removal-receipt", Action::CheckRemovalReceipt);
+    click("preparearchive", Action::PrepareArchive);
+    click("verifyarchive", Action::VerifyArchive);
+    click("commitarchive", Action::CommitArchive);
+    click("historyprev", Action::HistoryPrevious);
+    click("historynext", Action::HistoryNext);
+    click("publicationprev", Action::PublicationPrevious);
+    click("publicationnext", Action::PublicationNext);
+    change("profile-version", Action::SelectVersion);
+    change("contentfile", Action::SelectContent);
+    click("use-reference", Action::UseReference);
+    click("use-saved-file", Action::UseSavedFile);
+    click("applybee", Action::ApplyBee);
+    click("checkcontent", Action::CheckContent);
+    click("downloadcontent", Action::DownloadContent);
+    click("connect", Action::Connect);
+    click("readfunds", Action::ReadFunds);
+    click("paymentfunds", Action::ReadFunds);
+    click("useminimum", Action::UseMinimum);
+    click("usemimetype", Action::UseMimeType);
+    change("mimechoice", Action::UseMimeType);
+    click("approvalreceipt", Action::CheckApprovalReceipt);
+    click("submissionreceipt", Action::CheckSubmissionReceipt);
+    click("publish-description", Action::PublishDescription);
+    click("republish-description", Action::RepublishDescription);
+    click("check-description", Action::CheckDescription);
+    click("draft", Action::PreviewDraft);
+    click("loadguidelines", Action::LoadGuidelines);
+    click("approve", Action::Approve);
+    click("submit", Action::Submit);
+    click("readcase", Action::ReadCase);
+    click("loadowned", Action::ReadOwned);
+    click("refund", Action::Refund);
+    click("receipt", Action::CheckReceipt);
+    click(
+        "acknowledge-imported-decline",
+        Action::AcknowledgeImportedDecline,
+    );
+    click("history", Action::ReadHistory);
+    click("exportdraft", Action::ExportDraft);
+    click("importdraft", Action::ImportDraft);
+    click("exporthistory", Action::ExportHistory);
+    click("savehistory", Action::SaveHistory);
+    click("importhistory", Action::ImportHistory);
     removal::bind(&a)?;
-    for id in [
-        "entrytype",
-        "title",
-        "description",
-        "topics",
-        "language",
-        "contenttype",
-        "source",
-    ] {
+    for &id in validation::AUTHOR_FIELDS {
         listen(&a, el(id), "input", move |state, _| {
             if state
                 .borrow()

@@ -1,6 +1,26 @@
 //! Input only delays background rendering. Each application owns its state.
 use std::{cell::Cell, rc::Rc};
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
+use web_sys::{Element, HtmlInputElement};
+
+pub(crate) fn document() -> web_sys::Document {
+    web_sys::window().unwrap().document().unwrap()
+}
+
+pub(crate) fn element(id: &str) -> Element {
+    document().get_element_by_id(id).unwrap()
+}
+
+pub(crate) fn input(id: &str) -> HtmlInputElement {
+    element(id).dyn_into().unwrap()
+}
+
+pub(crate) fn editing_control() -> bool {
+    let selector = "textarea,select,input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]),[contenteditable=true]";
+    document()
+        .active_element()
+        .is_some_and(|e| e.matches(selector).unwrap_or(true))
+}
 
 #[derive(Default)]
 pub(crate) struct Interaction {
@@ -68,7 +88,7 @@ impl Interaction {
 /// For a single element whose handler lives for the whole application.
 pub(crate) fn listen<T: 'static>(
     state: &Rc<T>,
-    element: web_sys::Element,
+    element: Element,
     event: &str,
     mut handle: impl FnMut(&Rc<T>, web_sys::Event) + 'static,
 ) -> Result<(), JsValue> {

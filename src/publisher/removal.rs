@@ -308,13 +308,11 @@ pub(super) fn render(
         "Approve the exact fee, then check its receipt before submitting."
     };
     text("removal-next", blocked.unwrap_or(next));
-    text(
+    text_choice(
         "removal-receipt",
-        if check.manual() {
-            "Open saved requests"
-        } else {
-            "Check payment"
-        },
+        check.manual(),
+        "Open saved requests",
+        "Check payment",
     );
     journey::hidden("removal-receipt", !check.available());
     journey::hidden("approve-removal", check.available() || allowed);

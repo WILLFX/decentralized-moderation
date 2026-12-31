@@ -1,14 +1,7 @@
 //! A choice from a reviewed profile; never follows an unpinned active address.
+use super::interaction::element;
 use swarm_core::Deployment;
 use wasm_bindgen::JsCast;
-fn element(id: &str) -> web_sys::Element {
-    web_sys::window()
-        .unwrap()
-        .document()
-        .unwrap()
-        .get_element_by_id(id)
-        .unwrap()
-}
 pub(crate) fn choice() -> String {
     element("profile-version")
         .unchecked_into::<web_sys::HtmlSelectElement>()

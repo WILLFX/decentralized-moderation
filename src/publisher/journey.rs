@@ -139,6 +139,16 @@ pub(super) fn focus(id: &str) {
     open_ancestors(&node);
     let _ = node.dyn_into::<web_sys::HtmlElement>().unwrap().focus();
 }
+pub(super) fn render_requests(a: &Rc<RefCell<App>>) {
+    if let Err(code) = presentation::render_history(a) {
+        text("request-list-note", &presentation::error(code));
+    }
+}
+pub(super) fn render_publications(a: &Rc<RefCell<App>>) {
+    if let Err(code) = publications::render(a) {
+        text("publication-list-note", &presentation::error(code));
+    }
+}
 pub(super) fn show(a: &Rc<RefCell<App>>, view: View, user: bool) {
     let mut s = a.borrow_mut();
     let window = web_sys::window().unwrap();
@@ -166,12 +176,8 @@ pub(super) fn show(a: &Rc<RefCell<App>>, view: View, user: bool) {
         let _ = el("publisher-menu").remove_attribute("open");
     }
     if matches!(view, View::Records | View::Publications) && context(a).is_ok() {
-        if let Err(e) = presentation::render_history(a) {
-            text("request-list-note", &presentation::error(e));
-        }
-        if let Err(e) = publications::render(a) {
-            text("publication-list-note", &presentation::error(e));
-        }
+        render_requests(a);
+        render_publications(a);
         archive::render(a);
     }
     progress::render(a);
@@ -503,23 +509,19 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         s.draft.is_none() || s.guidelines || checking_guidelines,
     );
     hidden("review-guidelines-link", !s.guidelines || s.draft.is_none());
-    text(
+    text_choice(
         "review-guidelines-link",
-        if input("ack").checked() {
-            "Guidelines acknowledged · Read again"
-        } else {
-            "Read guidelines and confirm review"
-        },
+        input("ack").checked(),
+        "Guidelines acknowledged · Read again",
+        "Read guidelines and confirm review",
     );
     hidden("metadata-ack", s.draft.is_none() || !s.guidelines);
     let reviewed = s.guidelines && input("ack").checked() && content::ready(a);
-    text(
+    text_choice(
         "progress-title",
-        if reviewed {
-            "1. Review acknowledged"
-        } else {
-            "1. Review publication"
-        },
+        reviewed,
+        "1. Review acknowledged",
+        "1. Review publication",
     );
     let _ = el("review").set_attribute(
         "data-step",
@@ -535,9 +537,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     let format = value("mimechoice");
     let exact = value("contenttype");
     if format != "custom" && format != exact {
-        let selector = el("mimechoice")
-            .dyn_into::<web_sys::HtmlSelectElement>()
-            .unwrap();
+        let selector = select("mimechoice");
         selector.set_value(&exact);
         if selector.value().is_empty() {
             selector.set_value("custom");
@@ -624,7 +624,6 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     let payment_message = durable_payment
         .as_ref()
         .or_else(|| payment_state.as_ref().map(|p| &p.record))
-        .as_ref()
         .map(|record| match record["state"].as_str() {
             Some("requesting") if s.busy => "Waiting for your wallet confirmation.",
             Some("unchecked") => {
@@ -660,13 +659,11 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     hidden("publication-current", s.journey.publication.is_none());
     render_publication(&s, true);
     if let Some(pending) = &s.journal.pending() {
-        text(
+        text_choice(
             "recover-pending",
-            if s.busy {
-                "View saved requests"
-            } else {
-                "Check this saved request"
-            },
+            s.busy,
+            "View saved requests",
+            "Check this saved request",
         );
         let r = &pending.record;
         let _ = el("recover-pending").set_attribute("data-request", &recovery::identity(r));
@@ -718,7 +715,12 @@ fn text_selected() -> bool {
         .unwrap_or(true)
 }
 fn interactive_focus() -> bool {
-    doc().active_element().is_some_and(|e|e.closest("#publication-list, #request-list").ok().flatten().is_some()) || text_selected() || doc().active_element().is_some_and(|e| e.matches("textarea,select,input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]),[contenteditable=true]").unwrap_or(true))
+    let history = "#publication-list, #request-list";
+    doc()
+        .active_element()
+        .is_some_and(|e| e.closest(history).ok().flatten().is_some())
+        || text_selected()
+        || crate::browser::interaction::editing_control()
 }
 fn refresh_visible_history(a: &Rc<RefCell<App>>) {
     let owner = ReadOwner::capture(a);
@@ -761,13 +763,9 @@ fn flush_observation(a: &Rc<RefCell<App>>) {
     {
         a.borrow_mut().journey.pending_render = false;
         if a.borrow().journey.view == View::Publications {
-            if let Err(code) = publications::render(a) {
-                text("publication-list-note", &presentation::error(code));
-            }
+            render_publications(a);
         } else if a.borrow().journey.view == View::Records {
-            if let Err(code) = presentation::render_history(a) {
-                text("request-list-note", &presentation::error(code));
-            }
+            render_requests(a);
         }
         progress::render(a);
     }
@@ -820,9 +818,7 @@ pub(super) fn review_cost(s: &App) -> String {
                 short_amount(f.minimum, p.display.as_ref()),
                 short_amount(f.balance, p.display.as_ref()),
                 short_amount(f.allowance, p.display.as_ref()),
-                f.source["number"]
-                    .as_str()
-                    .and_then(|n| crate::browser::transport::quantity(n).ok())
+                f.height()
                     .map(|n| n.to_string())
                     .unwrap_or_else(|| "unknown".into())
             )

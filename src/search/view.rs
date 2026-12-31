@@ -27,7 +27,8 @@ fn disabled(app: &Shared, id: &str, value: bool) {
 pub(super) fn message(code: &str) -> String {
     let meaning=match code {
         "UNKNOWN_CASE_VERSION"=>"This official case version is unavailable in this build. Keep the reference and use an updated application.",
-        "ENTRY_VERSION_MISMATCH"|"CASE_VERSION_MISMATCH"|"DEPLOYMENT_VERSION_MISMATCH"=>"The case version or its original guidelines could not be authenticated. Retry the read; no content link was enabled.",
+        "ENTRY_VERSION_MISMATCH"|"CASE_VERSION_MISMATCH"=>"The case version or its original guidelines could not be authenticated. Retry the read; no content link was enabled.",
+        "DEPLOYMENT_VERSION_MISMATCH"=>"The deployment does not match the expected version. Content links are disabled. Start a fresh search.",
         "INVALID_TOPIC"=>"Enter a complete topic of 1–64 characters.",
         "TOO_MANY_TOPICS"=>"Enter up to five different topics, one per line.",
         "LOAD_SEARCH_PROFILE"=>"Official configuration unavailable. Reload the application.",
@@ -54,6 +55,7 @@ pub(super) fn source_changed(code: &str) -> bool {
             | "DEPLOYMENT_MISMATCH_RUNTIME"
             | "DEPLOYMENT_MISMATCH_LINK"
             | "DEPLOYMENT_MISMATCH_GUIDELINES"
+            | "DEPLOYMENT_VERSION_MISMATCH"
     )
 }
 pub(super) fn show_failure(app: &Shared, task: Task, code: &'static str) {

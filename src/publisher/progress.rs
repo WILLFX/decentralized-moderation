@@ -96,12 +96,12 @@ fn plan(r: &Ready) -> Plan {
         submit: common && r.allowance,
     }
 }
-pub(super) fn amount(a: &Rc<RefCell<App>>) -> Result<Uint256> {
+pub(super) fn amount(a: &Rc<RefCell<App>>, id: &str) -> Result<Uint256> {
     let s = a.borrow();
     let p = s.profile.as_ref().ok_or("PROFILE_REQUIRED")?;
-    token_amounts::parse(&value("fee"), p.display.as_ref())
+    token_amounts::parse(&value(id), p.display.as_ref())
 }
-fn enabled(id: &str, yes: bool) {
+pub(super) fn enabled(id: &str, yes: bool) {
     if yes {
         el(id).remove_attribute("disabled").unwrap();
     } else {
@@ -114,16 +114,16 @@ pub(super) fn matches(r: &Value, d: &Draft) -> bool {
         && r["intent"]["metaHash"] == d.meta_hash
         && r["intent"]["topics"] == json!(d.topic_keys)
 }
-enum PaymentCheck<'a> {
+pub(super) enum PaymentCheck<'a> {
     None,
     Choose,
     Request(&'a Value),
 }
 impl PaymentCheck<'_> {
-    fn available(&self) -> bool {
+    pub(super) fn available(&self) -> bool {
         !matches!(self, Self::None)
     }
-    fn manual(&self) -> bool {
+    pub(super) fn manual(&self) -> bool {
         match self {
             Self::None => false,
             Self::Choose => true,
@@ -132,31 +132,33 @@ impl PaymentCheck<'_> {
     }
 }
 // One selection rule drives visibility, enabled state and the click handler.
-fn payment_check<'a>(
-    records: &'a [Value],
-    action: &str,
-    draft: Option<&Draft>,
-) -> PaymentCheck<'a> {
-    if action == "submit" && draft.is_none() {
-        return if records
-            .iter()
-            .any(|r| r["action"] == action && history::blocks_payment(r))
-        {
-            PaymentCheck::Choose
-        } else {
-            PaymentCheck::None
-        };
+fn payment_check<'a>(records: &'a [Value], action: &str, s: &App) -> PaymentCheck<'a> {
+    // A pasted reference can identify saved work even if the removal is now open.
+    // Only a separate, authenticated review can authorize a new payment.
+    let target = s
+        .profile
+        .as_ref()
+        .filter(|_| action == "remove")
+        .and_then(|p| removal::reference(p).ok())
+        .map(|(address, id, _)| json!({"targetModeration":address,"targetCaseId":id.to_decimal()}));
+    let mut pending = records.iter().rev().filter(|r| {
+        history::blocks_payment(r)
+            && match action {
+                "remove" => history::removal_payment(r, target.as_ref()),
+                "submit" => r["action"] == action && s.draft.as_ref().is_none_or(|d| matches(r, d)),
+                _ => r["action"] == action,
+            }
+    });
+    let Some(row) = pending.next() else {
+        return PaymentCheck::None;
+    };
+    if (action == "remove" && (target.is_none() || pending.next().is_some()))
+        || (action == "submit" && s.draft.is_none())
+    {
+        PaymentCheck::Choose
+    } else {
+        PaymentCheck::Request(row)
     }
-    records
-        .iter()
-        .rev()
-        .find(|r| {
-            r["action"] == action
-                && history::blocks_payment(r)
-                && (action != "submit" || draft.is_some_and(|d| matches(r, d)))
-        })
-        .map(PaymentCheck::Request)
-        .unwrap_or(PaymentCheck::None)
 }
 pub(super) fn opening_request(a: &Rc<RefCell<App>>) -> Option<(u64, receipt::Request)> {
     let (p, who, epoch) = context(a).ok()?;
@@ -169,35 +171,21 @@ pub(super) fn review_request(a: &Rc<RefCell<App>>) -> Result<Option<receipt::Req
     let (p, who, _) = context(a)?;
     let records = journal(a).load_current(&p, &who)?;
     let state = a.borrow();
-    Ok(
-        match payment_check(&records, "submit", state.draft.as_ref()) {
-            PaymentCheck::Request(row) => receipt::Request::pending(row),
-            _ => None,
-        },
-    )
+    Ok(match payment_check(&records, "submit", &state) {
+        PaymentCheck::Request(row) => receipt::Request::pending(row),
+        _ => None,
+    })
 }
 pub(super) fn pending_receipt(a: &Rc<RefCell<App>>) -> Option<(String, String)> {
     let (p, who, _) = context(a).ok()?;
     let records = journal(a).load_current(&p, &who).ok()?;
-    let draft = a.borrow().draft.clone();
-    if a.borrow().journey.view == journey::View::Removal {
-        let target = a.borrow().removal.clone()?;
-        let record = records.iter().rev().find(|r| {
-            history::blocks_payment(r)
-                && history::recovery_hash(r).is_some()
-                && (r["action"] == "approve"
-                    || (r["action"] == "remove"
-                        && r["intent"]["targetModeration"]
-                            .as_str()
-                            .is_some_and(|v| v.eq_ignore_ascii_case(&target.contract))
-                        && r["intent"]["targetCaseId"] == target.id.to_decimal()))
-        })?;
-        return Some((
-            history::recovery_hash(record)?.to_owned(),
-            recovery::identity(record),
-        ));
-    }
-    if let PaymentCheck::Request(r) = payment_check(&records, "approve", draft.as_ref()) {
+    let s = a.borrow();
+    let kind = if s.journey.view == journey::View::Removal {
+        "remove"
+    } else {
+        "approve"
+    };
+    if let PaymentCheck::Request(r) = payment_check(&records, kind, &s) {
         return Some((history::recovery_hash(r)?.to_owned(), recovery::identity(r)));
     }
     None
@@ -244,18 +232,17 @@ pub(super) async fn refresh_funds_at(
         source: c.source,
     });
     if value("fee").trim().is_empty() && doc().active_element().is_none_or(|e| e.id() != "fee") {
-        self::minimum(a)?;
+        self::minimum(a, "fee")?;
     }
     if display {
         text("funds-feedback", Action::ReadFunds.success_message());
     }
     Ok(())
 }
-pub(super) async fn check_latest(a: &Rc<RefCell<App>>, kind: &str) -> Result<String> {
+pub(super) async fn check_payment(a: &Rc<RefCell<App>>, kind: &str) -> Result<String> {
     let (p, who, _) = context(a)?;
     let records = journal(a).load_current(&p, &who)?;
-    let draft = a.borrow().draft.clone();
-    let selection = payment_check(&records, kind, draft.as_ref());
+    let selection = payment_check(&records, kind, &a.borrow());
     let record = match selection {
         PaymentCheck::None => return Err("SAVED_REQUEST_NOT_FOUND"),
         PaymentCheck::Choose => None,
@@ -264,26 +251,22 @@ pub(super) async fn check_latest(a: &Rc<RefCell<App>>, kind: &str) -> Result<Str
     a.borrow_mut().recovery_target = record.map(recovery::identity);
     let hash = record.and_then(history::recovery_hash);
     input("txhash").set_value(hash.unwrap_or(""));
-    let Some(h) = hash else {
+    if hash.is_none() {
         if record.is_none() {
             a.borrow_mut().history_page = 0;
             text("selected-request", "No saved request selected.");
-            text(
-                "selected-request-short",
-                "Choose a pending submission below.",
-            );
+            text("selected-request-short", "Choose a pending request below.");
         }
         journey::open_records(a);
         journey::open_receipts();
         let message = if record.is_some() {
             "Selected the exact saved request. No transaction hash is available; inspect wallet activity and the recovery options below. Nothing was resent."
         } else {
-            "Choose the pending submission you want to check. No reviewed draft is loaded, so no receipt was selected automatically. Nothing was resent."
+            "Choose the exact pending request in Saved requests. Nothing was resent."
         };
         text("recovery-feedback", message);
         return Ok(message.into());
-    };
-    input("txhash").set_value(h);
+    }
     let outcome = recovery::check(a).await?;
     after_receipt(a).await;
     Ok(outcome.message)
@@ -303,11 +286,11 @@ pub(super) async fn after_receipt(a: &Rc<RefCell<App>>) {
         }
     }
 }
-pub(super) fn minimum(a: &Rc<RefCell<App>>) -> Result<()> {
+pub(super) fn minimum(a: &Rc<RefCell<App>>, id: &str) -> Result<()> {
     let s = a.borrow();
     let p = s.profile.as_ref().ok_or("PROFILE_REQUIRED")?;
     let f = s.funding.as_ref().ok_or("FUNDING_READ_REQUIRED")?;
-    input("fee").set_value(&token_amounts::decimal(
+    input(id).set_value(&token_amounts::decimal(
         f.minimum,
         p.display.as_ref().map(|d| d.decimals).unwrap_or(0),
     ));
@@ -330,11 +313,12 @@ pub(super) fn explain(a: &Rc<RefCell<App>>, code: &str, fallback: &str) -> Strin
         return "Choose the wallet you want to connect.".into();
     }
     let help=match code {
-        "REMOVAL_CASE_REQUIRED"=>"Enter the positive case ID of the approved listing, then read its target approval.",
+        "REMOVAL_CASE_REQUIRED"=>"Paste the Search approval reference or enter chain:contract:case ID. Check the network, original contract and supporting topic.",
+        "REMOVAL_SCOPE_CHANGED"=>"The affected topics changed. Review the updated list and fee and acknowledge them again before paying.",
         "REMOVAL_FAMILY_REQUIRED"=>"Choose a persistent deployment profile that includes the approval's source contract.",
         "REMOVAL_APPROVED_LIST_REQUIRED"=>"The target must be a finalized, approved listing case.",
-        "REMOVAL_ALREADY_OPEN"=>"A removal review is already open for this approval. Follow that case instead of paying for another request.",
-        "REMOVAL_ALREADY_COMPLETED"=>"An approved removal already completed for this approval. A newer listing has its own source case.",
+        "REMOVAL_ALREADY_OPEN"=>"A removal review is already open. Follow that case. For an older payment, select the contract used to send it in Account, then open Saved requests.",
+        "REMOVAL_ALREADY_COMPLETED"=>"This approval has already been removed. A newer listing has its own approval. To check a past payment, select its sending contract in Account and open Saved requests.",
         "REMOVAL_REVIEW_REQUIRED"|"REMOVAL_TARGET_CHANGED"=>"Read the target approval again and acknowledge the exact removal request before payment.",
         "OTHER_VERSION_REQUEST_UNRESOLVED"=>"An earlier request in another case contract is unresolved. Select its original contract in Account and check the saved receipt before trying again.",
         "EXISTING_WORK_ONLY"=>"This profile is for existing work. Use My submissions or Saved requests; new publication payments are disabled.",
@@ -518,8 +502,8 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     {
         journey::open_receipts();
     }
-    let approval = payment_check(records, "approve", None);
-    let submission = payment_check(records, "submit", draft.as_ref());
+    let approval = payment_check(records, "approve", &a.borrow());
+    let submission = payment_check(records, "submit", &a.borrow());
     if result.is_ok() && !journal(a).has_faults() {
         a.borrow_mut().receipt_checks.reconcile(records);
     }
@@ -528,7 +512,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         _ => None,
     };
     let checking = receipt_status == Some(receipt::Status::Checking);
-    let selected = amount(a).ok();
+    let selected = amount(a, "fee").ok();
     journey::hidden("useminimum", funding.is_none());
     let ready = Ready {
         profile: p.is_some(),
@@ -819,7 +803,10 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     if ready.profile && ready.connected && !ready.journal {
         let _ = el("history-maintenance").set_attribute("open", "");
     }
-    removal::render(a);
+    if a.borrow().journey.view == journey::View::Removal {
+        let check = payment_check(records, "remove", &a.borrow());
+        removal::render(a, check, result.as_deref().ok());
+    }
     journey::render(a);
     validation::refresh(a);
 }

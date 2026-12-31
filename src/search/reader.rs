@@ -63,6 +63,10 @@ impl Reader {
         )?
         .into())
     }
+    pub async fn index(&self, c: &Context, sig: &str, args: &str) -> Result<String> {
+        self.call(c, &self.profile.deployment.index.address, sig, args)
+            .await
+    }
     pub async fn begin(&self, anchor: Option<&Context>) -> Result<Context> {
         self.chain().await?;
         let tag = anchor

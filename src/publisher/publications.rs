@@ -539,46 +539,10 @@ async fn read_case_inner(
     } else {
         None
     };
-    let mut target_owned = 0;
-    let mut listed = 0;
-    for topic in topics.iter().take(case.topic_count as usize) {
-        let raw = io::view(
-            &p,
-            &ctx,
-            &p.deployment.index.address,
-            "isListed(bytes32,bytes32)",
-            &format!("{}{}", &case.claim_key[2..], &topic[2..]),
-        )
-        .await?;
-        let value = Uint256::hex(&raw).map_err(|e| e.0)?;
-        if value == Uint256::from_u64(1) {
-            listed += 1;
-            if let Some(target) = target_contract
-                .as_ref()
-                .filter(|_| p.deployment.persistent.is_some())
-            {
-                let entry =
-                    swarm_core::search::pair_hash(&case.claim_key, topic).map_err(|e| e.0)?;
-                let raw = io::view(
-                    &p,
-                    &ctx,
-                    &p.deployment.index.address,
-                    "originOf(bytes32)",
-                    &entry[2..],
-                )
-                .await?;
-                let origin =
-                    swarm_core::versioning::decode_origin(&p.deployment, &raw).map_err(|e| e.0)?;
-                if origin.moderation.eq_ignore_ascii_case(target)
-                    && origin.case_id == case.target_case_id
-                {
-                    target_owned += 1;
-                }
-            }
-        } else if value != Uint256::ZERO {
-            return Err("INVALID_MEMBERSHIP");
-        }
-    }
+    let approval = target_contract
+        .as_deref()
+        .map(|addr| (addr, case.target_case_id));
+    let (listed, owned) = io::membership(&p, &ctx, &case, &topics, approval).await?;
     let recovery = if case.outcome_seed_block != 0 && [3, 5, 6].contains(&case.phase) {
         io::view(
             &p,
@@ -640,7 +604,7 @@ async fn read_case_inner(
     let refund = crate::browser::token_amounts::describe(owed, p.display.as_ref());
     let target_note = target_contract.as_ref().map(|target| {
         let ownership = if p.deployment.persistent.is_some() {
-            format!(" Still listed under target: {target_owned}; under another approval: {}.", listed - target_owned)
+            format!(" Still listed under target: {}. Under another approval: {}.", owned.len(), listed - owned.len())
         } else { String::new() };
         format!("\nRemoval target: {target} / Case {}.{ownership} Current membership is not a count of rows deleted by this removal.",case.target_case_id)
     }).unwrap_or_default();

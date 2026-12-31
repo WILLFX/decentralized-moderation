@@ -676,7 +676,25 @@ impl Journal {
         }
     }
 }
-fn guard_state(records: &[Value], action: &str, intent: &Value, caseid: &str) -> Result<bool> {
+// Journal scope already fixes chain, payer, token and spender. An approval is
+// shared within that scope. Without a target we only offer manual selection.
+pub(super) fn removal_payment(r: &Value, target: Option<&Value>) -> bool {
+    r["action"] == "approve"
+        || r["action"] == "remove"
+            && target.is_none_or(|t| {
+                same_hex_bytes(
+                    &r["intent"]["targetModeration"],
+                    &t["targetModeration"],
+                    Some(20),
+                ) && r["intent"]["targetCaseId"] == t["targetCaseId"]
+            })
+}
+fn guard_state<'a>(
+    records: impl Iterator<Item = &'a Value>,
+    action: &str,
+    intent: &Value,
+    caseid: &str,
+) -> Result<bool> {
     let mut repeated = false;
     for r in records {
         let matching = match action {
@@ -688,16 +706,7 @@ fn guard_state(records: &[Value], action: &str, intent: &Value, caseid: &str) ->
                         && r["intent"]["metaHash"] == intent["metaHash"]
                         && r["intent"]["topics"] == intent["topics"])
             }
-            "remove" => {
-                r["action"] == "approve"
-                    || r["action"] == "remove"
-                        && same_hex_bytes(
-                            &r["intent"]["targetModeration"],
-                            &intent["targetModeration"],
-                            Some(20),
-                        )
-                        && r["intent"]["targetCaseId"] == intent["targetCaseId"]
-            }
+            "remove" => removal_payment(r, Some(intent)),
             "refund" => r["action"] == "refund" && r["caseId"] == caseid,
             _ => false,
         };
@@ -711,31 +720,6 @@ fn guard_state(records: &[Value], action: &str, intent: &Value, caseid: &str) ->
     }
     Ok(repeated)
 }
-fn related_submissions(records: &[Value], action: &str) -> Vec<Value> {
-    if !["submit", "remove"].contains(&action) {
-        return vec![];
-    }
-    records
-        .iter()
-        .filter(|r| r["action"] == action)
-        .cloned()
-        .collect()
-}
-pub(super) async fn guard_family(
-    a: &Rc<RefCell<App>>,
-    p: &ModeratorProfile,
-    who: &str,
-    records: &[Value],
-    action: &str,
-    intent: &Value,
-    caseid: &str,
-) -> Result<()> {
-    confirm_resubmission(
-        guard_family_state(a, p, who, records, action, intent, caseid)?,
-        action,
-    )
-    .await
-}
 pub(super) fn guard_family_state(
     a: &Rc<RefCell<App>>,
     p: &ModeratorProfile,
@@ -745,10 +729,10 @@ pub(super) fn guard_family_state(
     intent: &Value,
     caseid: &str,
 ) -> Result<bool> {
+    let mut repeated = guard_state(records.iter(), action, intent, caseid)?;
     if !["submit", "remove"].contains(&action) {
-        return guard_state(records, action, intent, caseid);
+        return Ok(repeated);
     }
-    let mut all = records.to_vec();
     if let Some(family) = &p.deployment.persistent {
         for version in &family.versions {
             if version
@@ -760,18 +744,23 @@ pub(super) fn guard_family_state(
             }
             let origin =
                 swarm_core::versioning::select(p, &version.moderation.address).map_err(|e| e.0)?;
-            let related = related_submissions(&journal(a).load_current(&origin, who)?, action);
-            guard_state(&related, action, intent, caseid)
-                .map_err(|_| "OTHER_VERSION_REQUEST_UNRESOLVED")?;
-            all.extend(related);
+            // Other spenders' approvals do not authorize this contract.
+            let rows = journal(a).load_current(&origin, who)?;
+            if journal(a).has_fault(&origin, who) {
+                return Err("HISTORY_SAVE_REQUIRED");
+            }
+            repeated |= guard_state(
+                rows.iter().filter(|r| r["action"] == action),
+                action,
+                intent,
+                caseid,
+            )
+            .map_err(|_| "OTHER_VERSION_REQUEST_UNRESOLVED")?;
         }
     }
-    guard_state(&all, action, intent, caseid)
+    Ok(repeated)
 }
-async fn confirm_resubmission(repeated: bool, action: &str) -> Result<()> {
-    if !repeated {
-        return Ok(());
-    }
+pub(super) async fn confirm_resubmission(action: &str) -> Result<()> {
     let message = if action == "remove" {
         "Removal of this approval was already submitted. Request another review and pay again?"
     } else {

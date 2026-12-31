@@ -261,8 +261,22 @@ pub(super) fn append_rows(app: &Shared) {
             .set_attribute("aria-labelledby", &format!("title-{i}"))
             .unwrap();
         // Only this static template is HTML. Every fetched value is inserted as text.
-        article.set_inner_html(&format!(r#"<summary id="select-{i}"><h3 id="title-{i}"></h3><span id="matched-{i}" class="matched-topics hint"></span></summary><p id="description-{i}" class="description"></p><p id="attributes-{i}" class="attributes"></p><p id="publisher-source-{i}" class="hint"></p><div id="row-actions-{i}" class="row-actions"><button id="check-{i}" class="secondary">Check current listing</button><a id="open-{i}" class="open-content" target="_blank" rel="noopener noreferrer" hidden>Open content separately</a></div><p id="row-status-{i}" class="row-status" role="status" aria-live="polite"></p><a id="collection-{i}" target="_blank" rel="noopener noreferrer" hidden>Open as a file collection</a>"#));
+        article.set_inner_html(&format!(r#"<summary id="select-{i}"><h3 id="title-{i}"></h3><span id="matched-{i}" class="matched-topics hint"></span></summary><p id="description-{i}" class="description"></p><p id="attributes-{i}" class="attributes"></p><p id="publisher-source-{i}" class="hint"></p><div id="row-actions-{i}" class="row-actions"><button id="check-{i}" class="secondary">Check current listing</button><a id="open-{i}" class="open-content" target="_blank" rel="noopener noreferrer" hidden>Open content separately</a></div><p id="row-status-{i}" class="row-status" role="status" aria-live="polite"></p><a id="collection-{i}" target="_blank" rel="noopener noreferrer" hidden>Open as a file collection</a>
+<details id="approvals-{i}"><summary>Approvals at search time</summary>
+<p class="hint">The current listing check covers the first topic. Copy one reference into Request removal in Publisher to review all topics for that approval.</p></details>"#));
         root.append_child(&article).unwrap();
+        let details = element(app, &format!("approvals-{i}"));
+        let state = app.borrow();
+        for (name, reference) in &state.session.as_ref().unwrap().rows[i].approvals {
+            let label = state.document.create_element("label").unwrap();
+            label.set_text_content(Some(name));
+            let field = state.document.create_element("input").unwrap();
+            field.set_attribute("readonly", "").unwrap();
+            field.set_attribute("value", reference).unwrap();
+            label.append_child(&field).unwrap();
+            details.append_child(&label).unwrap();
+        }
+        drop(state);
         let a = app.clone();
         let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
             let busy = a.borrow().busy;
@@ -384,6 +398,7 @@ pub(super) fn update_row(app: &Shared, i: usize) {
         )
         .unwrap();
     let actionable = !s.blocked;
+    hidden(app, &format!("approvals-{i}"), s.blocked);
     hidden(app, &format!("check-{i}"), !actionable);
     // aria-disabled preserves the focused button while its asynchronous read runs.
     action

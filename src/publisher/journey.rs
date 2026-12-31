@@ -214,7 +214,7 @@ pub(super) fn show(a: &Rc<RefCell<App>>, view: View, user: bool) {
     }
 }
 pub(super) fn open_receipts() {
-    for id in ["payment-followup", "removal-followup", "manual-followup"] {
+    for id in ["payment-followup", "manual-followup"] {
         let _ = el(id).set_attribute("open", "");
         let _ = el(id).set_attribute("data-auto-open", "true");
     }

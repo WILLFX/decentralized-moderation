@@ -33,6 +33,7 @@ struct Row {
     topic: String,
     binding: Binding,
     matched: Vec<String>,
+    approvals: Vec<(String, String)>,
     description: Description,
     error: Option<&'static str>,
     link: Option<String>,
@@ -346,12 +347,7 @@ fn launch_spec(app: Shared, q: Query) {
 }
 async fn listed_count(reader: &Reader, ctx: &Context, topic: &str) -> Result<u64> {
     let raw = reader
-        .call(
-            ctx,
-            &reader.profile.deployment.index.address,
-            "listedCount(bytes32)",
-            &topic[2..],
-        )
+        .index(ctx, "listedCount(bytes32)", &topic[2..])
         .await?;
     Uint256::hex(&raw).and_then(|n| n.as_u64()).map_err(|e| e.0)
 }
@@ -586,12 +582,7 @@ async fn read_keys(
     );
     let keys = decode_page(
         &s.reader
-            .call(
-                c,
-                &s.profile.access.deployment.index.address,
-                "listedPage(bytes32,uint256,uint256)",
-                &args,
-            )
+            .index(c, "listedPage(bytes32,uint256,uint256)", &args)
             .await?,
         limit,
     )
@@ -616,6 +607,7 @@ async fn score(
     let binding = persistent_binding(s, c, key, topic).await?;
     membership(s, c, &binding, topic).await?;
     let mut matched = Vec::new();
+    let mut approvals = Vec::new();
     let mut interests = [false; 5];
     let exact = s.query.topics.len();
     let keys = s
@@ -631,7 +623,9 @@ async fn score(
     for (i, other) in keys.take(limit).enumerate() {
         // Earlier indexes own duplicates, including all literal results.
         // Later indexes matter only if they can add a distinct interest.
-        if i != index {
+        let origin = if i == index {
+            binding.origin.clone()
+        } else {
             if s.counts[i] == 0
                 || (s.cursor.related
                     && i > index
@@ -642,23 +636,36 @@ async fn score(
             {
                 continue;
             }
-            if !topic_matches(s, c, &binding, other).await? {
+            let Some(current) = topic_match(s, c, &binding, other).await? else {
                 continue;
-            }
+            };
             if i < index {
                 return Ok(None);
             }
+            current.origin
         }
-        if s.cursor.related {
-            for (interest, reason) in &s.related[i - exact].reasons {
+        .ok_or("ENTRY_VERSION_MISMATCH")?;
+        // Related interests count towards ranking. The reference belongs to the
+        // actual index topic, which can have a different approval from the primary.
+        let name = if s.cursor.related {
+            let related = &s.related[i - exact];
+            for (interest, reason) in &related.reasons {
                 if !interests[*interest] {
                     interests[*interest] = true;
                     matched.push(reason.clone());
                 }
             }
+            &related.name
         } else {
             matched.push(s.query.names[i].clone());
-        }
+            &s.query.names[i]
+        };
+        let chain = s.profile.access.deployment.chain_id;
+        let id = origin.case_id.to_decimal();
+        approvals.push((
+            format!("{name} · Case {id}"),
+            format!("{chain}:{}:{id}:{other}", origin.moderation),
+        ));
     }
     Ok(Some(Row {
         related: s.cursor.related,
@@ -666,6 +673,7 @@ async fn score(
         topic: topic.into(),
         binding,
         matched,
+        approvals,
         description: Description::Queued,
         error: None,
         link: None,
@@ -757,33 +765,30 @@ async fn ranked_page(s: &mut Session, c: &Context, limit: usize) -> Result<(Vec<
     Ok((rows, cursor))
 }
 
-async fn topic_matches(s: &Session, c: &Context, binding: &Binding, topic: &str) -> Result<bool> {
+async fn listed(s: &Session, c: &Context, args: &str) -> Result<bool> {
+    decode_bool(&s.reader.index(c, "isListed(bytes32,bytes32)", args).await?).map_err(|e| e.0)
+}
+async fn topic_match(
+    s: &Session,
+    c: &Context,
+    binding: &Binding,
+    topic: &str,
+) -> Result<Option<Binding>> {
     let args = format!("{}{}", &binding.claim[2..], &topic[2..]);
-    if !decode_bool(
-        &s.reader
-            .call(
-                c,
-                &s.profile.access.deployment.index.address,
-                "isListed(bytes32,bytes32)",
-                &args,
-            )
-            .await?,
-    )
-    .map_err(|e| e.0)?
-    {
-        return Ok(false);
+    if !listed(s, c, &args).await? {
+        return Ok(None);
     }
     let key = pair_hash(&binding.claim, topic).map_err(|e| e.0)?;
     let current = persistent_binding(s, c, &key, topic).await?;
     membership(s, c, &current, topic).await?;
-    Ok(current.content == binding.content && current.metadata == binding.metadata)
+    Ok(
+        (current.content == binding.content && current.metadata == binding.metadata)
+            .then_some(current),
+    )
 }
 async fn persistent_binding(s: &Session, c: &Context, key: &str, topic: &str) -> Result<Binding> {
     let d = &s.profile.access.deployment;
-    let raw = s
-        .reader
-        .call(c, &d.index.address, "originOf(bytes32)", &key[2..])
-        .await?;
+    let raw = s.reader.index(c, "originOf(bytes32)", &key[2..]).await?;
     let origin = swarm_core::versioning::decode_origin(d, &raw).map_err(|e| e.0)?;
     let p = s.reader.version_at(c, &origin.moderation).await?;
     let case = decode_case(
@@ -832,31 +837,10 @@ async fn persistent_binding(s: &Session, c: &Context, key: &str, topic: &str) ->
 }
 async fn membership(s: &Session, c: &Context, b: &Binding, topic: &str) -> Result<()> {
     let args = format!("{}{}", &b.claim[2..], &topic[2..]);
-    if !decode_bool(
-        &s.reader
-            .call(
-                c,
-                &s.profile.access.deployment.index.address,
-                "isListed(bytes32,bytes32)",
-                &args,
-            )
-            .await?,
-    )
-    .map_err(|e| e.0)?
-    {
+    if !listed(s, c, &args).await? {
         return Err("ENTRY_NO_LONGER_LISTED");
     }
-    verify_entry(
-        &s.reader
-            .call(
-                c,
-                &s.profile.access.deployment.index.address,
-                "entryOf(bytes32,bytes32)",
-                &args,
-            )
-            .await?,
-    )
-    .map_err(|e| e.0)
+    verify_entry(&s.reader.index(c, "entryOf(bytes32,bytes32)", &args).await?).map_err(|e| e.0)
 }
 async fn read_metadata(source: &Reader, b: &Binding, foreground: bool) -> Result<Metadata> {
     source.live()?;

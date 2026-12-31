@@ -272,7 +272,7 @@ fn authoring_metadata() -> Result<Value> {
     authoring_fields().metadata().map_err(|e| e.0)
 }
 fn value(id: &str) -> String {
-    if ["entrytype", "mimechoice", "removal-contract"].contains(&id) {
+    if ["entrytype", "mimechoice"].contains(&id) {
         el(id)
             .dyn_into::<web_sys::HtmlSelectElement>()
             .unwrap()
@@ -346,6 +346,7 @@ fn invalidate_authorization(a: &Rc<RefCell<App>>) {
     s.publication_target = None;
     s.refund_ready = false;
     s.removal = None;
+    text("removal-feedback", "");
     input("removal-ack").set_checked(false);
     s.epoch = s.epoch.wrapping_add(1);
     if s.description == Description::Verified {
@@ -868,11 +869,11 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
     };
     match action {
         Action::ExportDraft | Action::ImportDraft => authoring::transfer(a, action).await?,
-        Action::UseMinimum => progress::minimum(a)?,
+        Action::UseMinimum => progress::minimum(a, "fee")?,
         Action::ReadRemoval => outcome.message = removal::review(a).await?,
         Action::RemovalMinimum => removal::minimum(a)?,
         Action::CheckRemovalReceipt => {
-            outcome.message = progress::check_latest(a, "remove").await?
+            outcome.message = progress::check_payment(a, "remove").await?
         }
         Action::PrepareArchive => outcome.message = archive::prepare(a)?,
         Action::VerifyArchive => outcome.message = archive::verify(a).await?,
@@ -896,10 +897,10 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
         Action::UseMimeType => outcome.message = validation::apply_format(a)?,
         Action::SelectVersion => outcome.message = setup::choose_version(a)?,
         Action::CheckApprovalReceipt => {
-            outcome.message = progress::check_latest(a, "approve").await?
+            outcome.message = progress::check_payment(a, "approve").await?
         }
         Action::CheckSubmissionReceipt => {
-            outcome.message = progress::check_latest(a, "submit").await?
+            outcome.message = progress::check_payment(a, "submit").await?
         }
         Action::ExportHistory | Action::ImportHistory | Action::SaveHistory => {
             outcome.message = transfers::transfer(a, action).await?
@@ -955,7 +956,7 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
                 Ok(()) => {
                     active(a, epoch)?;
                     if value("fee").trim().is_empty() {
-                        progress::minimum(a)?;
+                        progress::minimum(a, "fee")?;
                     }
                 }
                 Err(code) => {
@@ -1031,7 +1032,7 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
                 let result = progress::refresh_funds_at(a, true, verified).await;
                 active(a, epoch)?;
                 match result {
-                    Ok(()) => { if value("fee").trim().is_empty() { progress::minimum(a)?; } }
+                    Ok(()) => { if value("fee").trim().is_empty() { progress::minimum(a, "fee")?; } }
                     Err(code) => text("funds-feedback", &format!("Publication prepared, but fee information is unavailable. Retry the fee check before paying. Details: {code}")),
                 }
             }
@@ -1102,7 +1103,7 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
             if action != Action::Refund {
                 crate::browser::versioning::require_active(&p, &c.pin).await?;
             }
-            let mut removal_intent = None;
+            let mut intent = Value::Null;
             let (to, data) = if action == Action::Refund {
                 let id = positive(refund_case.as_deref().ok_or("NO_VERIFIED_REFUND")?)?;
                 let io::CaseRead { case, owed, .. } = io::case(&p, &c, id).await?;
@@ -1125,43 +1126,17 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
                         id.abi()
                     ),
                 )
-            } else if removing {
-                let intent = removal::fresh(a, &p, &c).await?;
-                let amount = fee(as_str(&intent["fee"])?).map_err(|e| e.0)?;
-                let (min, balance, allowance) = io::funds(&p, &c, &who).await?;
-                if amount < min {
-                    return Err("FEE_TOO_LOW".into());
-                }
-                if balance < amount {
-                    return Err("INSUFFICIENT_BALANCE".into());
-                }
-                let call = if approving {
-                    if allowance >= amount {
-                        return Err("APPROVAL_NOT_NEEDED".into());
-                    }
-                    (
-                        p.deployment.token.address.clone(),
-                        encode_approve(&p.deployment.moderation.address, amount)
-                            .map_err(|e| e.0)?,
-                    )
-                } else {
-                    if allowance < amount {
-                        return Err("INSUFFICIENT_ALLOWANCE".into());
-                    }
-                    (
-                        p.deployment.moderation.address.clone(),
-                        swarm_core::publisher::encode_removal(
-                            as_str(&intent["targetModeration"])?,
-                            positive(as_str(&intent["targetCaseId"])?)?,
-                            amount,
-                        )
-                        .map_err(|e| e.0)?,
-                    )
-                };
-                removal_intent = Some(intent);
-                call
             } else {
-                let d = {
+                let (amount, data) = if removing {
+                    intent = removal::fresh(a, &p, &c).await?;
+                    let amount = fee(as_str(&intent["fee"])?).map_err(|e| e.0)?;
+                    let call = swarm_core::publisher::encode_removal(
+                        as_str(&intent["targetModeration"])?,
+                        positive(as_str(&intent["targetCaseId"])?)?,
+                        amount,
+                    );
+                    (amount, call)
+                } else {
                     let s = a.borrow();
                     if s.description != Description::Verified {
                         return Err("METADATA_UPLOAD_REQUIRED".into());
@@ -1169,68 +1144,51 @@ async fn run(a: &Rc<RefCell<App>>, action: Action) -> ActionResult {
                     if !s.guidelines || !input("ack").checked() {
                         return Err("GUIDELINES_ACK_REQUIRED".into());
                     }
-                    s.draft.clone().ok_or("DRAFT_REQUIRED")?
-                };
-                let amount = progress::amount(a)?;
-                let metadata: Value =
-                    serde_json::from_slice(&d.bytes).map_err(|_| "INVALID_METADATA")?;
-                if metadata["description"]
-                    .as_str()
-                    .is_none_or(|text| text.trim().is_empty())
-                {
-                    return Err("DESCRIPTION_REQUIRED".into());
-                }
-                let (min, balance, allowance) = io::funds(&p, &c, &who).await?;
-                if amount < min {
-                    return Err("FEE_TOO_LOW".into());
-                }
-                if balance < amount {
-                    return Err("INSUFFICIENT_BALANCE".into());
-                }
-                if action == Action::Approve {
-                    if allowance >= amount {
-                        return Err("APPROVAL_NOT_NEEDED".into());
+                    let d = s.draft.as_ref().ok_or("DRAFT_REQUIRED")?;
+                    let amount = progress::amount(a, "fee")?;
+                    let metadata: Value =
+                        serde_json::from_slice(&d.bytes).map_err(|_| "INVALID_METADATA")?;
+                    if metadata["description"]
+                        .as_str()
+                        .is_none_or(|text| text.trim().is_empty())
+                    {
+                        return Err("DESCRIPTION_REQUIRED".into());
                     }
+                    intent = json!({"contentHash":d.content_hash,"metaHash":d.meta_hash,
+                        "topics":d.topic_keys,"fee":amount.to_decimal()});
+                    (amount, encode_submit(d, amount))
+                };
+                let data = data.map_err(|e| e.0)?;
+                check_funds(io::funds(&p, &c, &who).await?, amount, approving)?;
+                let contract = &p.deployment.moderation.address;
+                if approving {
                     (
                         p.deployment.token.address.clone(),
-                        encode_approve(&p.deployment.moderation.address, amount)
-                            .map_err(|e| e.0)?,
+                        encode_approve(contract, amount).map_err(|e| e.0)?,
                     )
                 } else {
-                    if allowance < amount {
-                        return Err("INSUFFICIENT_ALLOWANCE".into());
-                    }
-                    (
-                        p.deployment.moderation.address.clone(),
-                        encode_submit(&d, amount).map_err(|e| e.0)?,
-                    )
+                    (contract.clone(), data)
                 }
             };
             io::finish(&p, &c).await?;
             wallet::check(p.deployment.chain_id, &who).await?;
             active(a, epoch)?;
-            let intended = if action == Action::SubmitRemoval {
-                removal_intent
-            } else if action == Action::Submit {
-                let s = a.borrow();
-                let d = s.draft.as_ref().ok_or("DRAFT_REQUIRED")?;
-                Some(
-                    json!({"contentHash":d.content_hash,"metaHash":d.meta_hash,"topics":d.topic_keys,"fee":progress::amount(a)?.to_decimal()}),
-                )
-            } else {
-                None
-            };
-            if journal(a).has_fault(&p, &who) {
+            let records = journal(a).load_current(&p, &who)?;
+            if journal(a).has_fault(&p, &who) || (removing && journal(a).has_faults()) {
                 return Err("HISTORY_SAVE_REQUIRED".into());
             }
-            let records = journal(a).load_current(&p, &who)?;
-            let intent = intended.clone().unwrap_or(Value::Null);
-            let caseid = if action == Action::Refund {
-                refund_case.ok_or("NO_VERIFIED_REFUND")?
-            } else {
-                String::new()
-            };
-            history::guard_family(a, &p, &who, &records, request, &intent, &caseid).await?;
+            let caseid = refund_case.unwrap_or_default();
+            // Before either removal payment step check this target across the family.
+            // Token approvals themselves remain spender-wide, with no case intent.
+            let guard = if removing { "remove" } else { request };
+            if history::guard_family_state(a, &p, &who, &records, guard, &intent, &caseid)?
+                && !approving
+            {
+                history::confirm_resubmission(request).await?;
+            }
+            if approving {
+                intent = Value::Null;
+            }
             active(a, epoch)?;
             wallet::check(p.deployment.chain_id, &who).await?;
             active(a, epoch)?;
@@ -1369,6 +1327,25 @@ fn positive(s: &str) -> Result<Uint256> {
     }
     Ok(n)
 }
+fn check_funds(
+    (minimum, balance, allowance): (Uint256, Uint256, Uint256),
+    amount: Uint256,
+    approving: bool,
+) -> Result<()> {
+    if amount < minimum {
+        return Err("FEE_TOO_LOW");
+    }
+    if balance < amount {
+        return Err("INSUFFICIENT_BALANCE");
+    }
+    if approving && allowance >= amount {
+        return Err("APPROVAL_NOT_NEEDED");
+    }
+    if !approving && allowance < amount {
+        return Err("INSUFFICIENT_ALLOWANCE");
+    }
+    Ok(())
+}
 // This operation has upload consent only. It cannot request a wallet send.
 async fn publish_description(a: &Rc<RefCell<App>>, retry: bool) -> Result<()> {
     content::require(a)?;
@@ -1392,16 +1369,11 @@ async fn publish_description(a: &Rc<RefCell<App>>, retry: bool) -> Result<()> {
             s.upload.clone().ok_or("UPLOAD_CONFIG_REQUIRED")?,
         )
     };
-    let amount = progress::amount(a)?;
+    let amount = progress::amount(a, "fee")?;
     if !retry && authoring::previous_upload(&draft) {
         return Err("CHECK_PREVIOUS_UPLOAD");
     }
-    let action = if a.borrow().journey.readiness.has_allowance {
-        Action::Submit
-    } else {
-        Action::Approve
-    };
-
+    let approving = !a.borrow().journey.readiness.has_allowance;
     let intent = json!({"contentHash":draft.content_hash,"metaHash":draft.meta_hash,"topics":draft.topic_keys,"fee":amount.to_decimal()});
     if journal(a).has_fault(&p, &who) {
         return Err("HISTORY_SAVE_REQUIRED");
@@ -1415,19 +1387,7 @@ async fn publish_description(a: &Rc<RefCell<App>>, retry: bool) -> Result<()> {
     }
     let c = io::begin(&p).await?;
     crate::browser::versioning::require_active(&p, &c.pin).await?;
-    let (minimum, balance, allowance) = io::funds(&p, &c, &who).await?;
-    if amount < minimum {
-        return Err("FEE_TOO_LOW");
-    }
-    if balance < amount {
-        return Err("INSUFFICIENT_BALANCE");
-    }
-    if action == Action::Approve && allowance >= amount {
-        return Err("APPROVAL_NOT_NEEDED");
-    }
-    if action == Action::Submit && allowance < amount {
-        return Err("INSUFFICIENT_ALLOWANCE");
-    }
+    check_funds(io::funds(&p, &c, &who).await?, amount, approving)?;
     io::finish(&p, &c).await?;
     active(a, epoch)?;
     wallet::check(p.deployment.chain_id, &who).await?;
@@ -1584,11 +1544,6 @@ fn mount() -> std::result::Result<(), JsValue> {
         ("removal-funds-refresh", Action::ReadFunds, "click"),
         ("approve-removal", Action::ApproveRemoval, "click"),
         ("submit-removal", Action::SubmitRemoval, "click"),
-        (
-            "removal-approval-receipt",
-            Action::CheckApprovalReceipt,
-            "click",
-        ),
         ("removal-receipt", Action::CheckRemovalReceipt, "click"),
         ("preparearchive", Action::PrepareArchive, "click"),
         ("verifyarchive", Action::VerifyArchive, "click"),

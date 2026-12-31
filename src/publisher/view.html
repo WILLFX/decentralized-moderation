@@ -14,19 +14,22 @@
 <h1 id="removal-heading" tabindex="-1">Request removal</h1>
 <p>Request a review of an existing approval. This does not delete content from Swarm. No content or metadata upload is needed.</p>
 <p id="removal-context" class="context"></p><a href="#setup-task" data-view-link="source">Account</a>
-<div class="step-card"><h2>1. Choose target approval</h2><label for="removal-contract">Approval contract</label><select id="removal-contract"></select>
-<label for="removal-case">Approved listing case ID</label><input id="removal-case" inputmode="numeric" autocomplete="off">
+<div class="step-card"><h2>1. Choose target approval</h2><label for="removal-case">Approval reference</label>
+<p id="removal-format" class="hint">Paste a reference from Search or enter <code>chainID:contractAddress:caseID</code> using the original approval contract.</p>
+<input id="removal-case" aria-describedby="removal-format" spellcheck="false" autocomplete="off">
 <button id="read-removal" type="button">Read target approval</button>
-<p id="removal-target-summary" class="card-summary">Choose an approval to review.</p><details><summary>Approval references and topic keys</summary><pre id="removal-target">Read an approved listing to prepare a removal request.</pre></details></div><div id="removal-submit-card" class="step-card" data-ready="false"><h2>2. Review &amp; submit removal</h2><p id="removal-owned-warning" class="callout warning" role="alert" hidden></p>
+<p id="removal-target-summary" class="card-summary">Choose an approval to review.</p><details id="removal-topics"><summary>Review affected topics and approval details</summary><pre id="removal-target">Read an approved listing to prepare a removal request.</pre></details></div><div id="removal-submit-card" class="step-card" data-ready="false"><h2>2. Review &amp; submit removal</h2><p id="removal-owned-warning" class="callout warning" role="alert" hidden></p>
 <p id="removal-funds"></p>
 <div class="field-heading"><label for="removal-fee">Removal review fee</label><span class="inline-tools"><button id="removal-funds-refresh" type="button" class="secondary utility">Refresh fee and balances</button><button id="removal-minimum" type="button" class="secondary utility">Use current minimum fee</button></span></div><input id="removal-fee" inputmode="decimal" aria-describedby="removal-exact">
 <p id="removal-exact" class="hint"></p>
 <p id="removal-refund" class="hint" hidden>A decision to keep or remove the listing spends the review fee. If the initial case ends unresolved, the fee goes back to the account that requested removal. Anyone can trigger the refund. Gas still applies.</p>
-<label class="check"><input id="removal-ack" type="checkbox">I reviewed this target approval and fee. A newer approval can keep its listing even if this removal is approved.</label>
+<label class="check"><input id="removal-ack" type="checkbox">I reviewed the approval, affected topics and fee. Ownership can change before inclusion. A newer approval keeps its listing.</label>
 
-<div class="actions"><button id="approve-removal" type="button" disabled aria-describedby="removal-next">Approve exact fee in wallet</button></div>
-<div class="actions"><button id="submit-removal" type="button" disabled aria-describedby="removal-next">Submit removal request in wallet</button></div>
-<p id="removal-next" class="next-step" aria-live="polite"></p><details id="removal-followup" class="receipt-drawer"><summary>Transaction follow-up &amp; receipt checks</summary><div class="actions"><button id="removal-approval-receipt" type="button" class="secondary">Check fee approval receipt</button><button id="removal-receipt" type="button" class="secondary">Check removal receipt</button></div></details><p id="removal-feedback" class="status" tabindex="-1" role="status" aria-live="polite"></p>
+<div class="actions"><button id="approve-removal" data-primary="true" type="button" disabled aria-describedby="removal-next">Approve exact fee in wallet</button></div>
+<div class="actions"><button id="submit-removal" data-primary="true" type="button" disabled aria-describedby="removal-next">Submit removal request in wallet</button></div>
+<p id="removal-next" class="next-step" aria-live="polite"></p>
+<button id="removal-receipt" type="button" class="secondary" hidden disabled>Check payment</button>
+<p id="removal-feedback" class="status" tabindex="-1" role="status" aria-live="polite"></p>
 <a href="#transaction-recovery" data-view-link="records">Saved requests and recovery</a></div>
 </section>
 <section id="editor" data-view="editor">

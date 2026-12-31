@@ -22,6 +22,7 @@ struct Concept {
 
 pub(super) struct Topic {
     pub key: String,
+    pub name: String,
     // One approved tag may serve several distinct reader interests.
     pub reasons: Vec<(usize, String)>,
 }
@@ -69,6 +70,7 @@ pub(super) fn expand(query: &Query) -> Option<Vec<Topic>> {
                 } else {
                     result.push(Topic {
                         key,
+                        name: normalized,
                         reasons: vec![reason],
                     });
                 }

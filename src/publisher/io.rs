@@ -4,7 +4,7 @@ use crate::browser::{
 };
 use serde_json::{json, Value};
 use swarm_core::moderator::{
-    decode_case, decode_schedule, decode_topics, CaseInfo, PairSchedule, Uint256,
+    decode_bool, decode_case, decode_schedule, decode_topics, CaseInfo, PairSchedule, Uint256,
 };
 use swarm_core::publisher::Draft;
 use swarm_core::versioning::{needs_refund_evidence, RefundEvidence};
@@ -101,6 +101,38 @@ pub(super) async fn funds(
         )?,
     ))
 }
+// A delisted entry can retain its origin. Only listed keys with the exact
+// approval count towards removal scope, in the original topic order.
+pub(super) async fn membership(
+    p: &ModeratorProfile,
+    ctx: &Context,
+    case: &CaseInfo,
+    topics: &[String],
+    target: Option<(&str, Uint256)>,
+) -> Result<(usize, Vec<String>)> {
+    let index = &p.deployment.index.address;
+    let mut listed = 0;
+    let mut owned = Vec::new();
+    for topic in topics.iter().take(case.topic_count as usize) {
+        let args = format!("{}{}", &case.claim_key[2..], &topic[2..]);
+        let raw = view(p, ctx, index, "isListed(bytes32,bytes32)", &args).await?;
+        if !decode_bool(&raw).map_err(|_| "INVALID_MEMBERSHIP")? {
+            continue;
+        }
+        listed += 1;
+        if let Some((address, id)) = target.filter(|_| p.deployment.persistent.is_some()) {
+            let key = swarm_core::search::pair_hash(&case.claim_key, topic).map_err(|e| e.0)?;
+            let raw = view(p, ctx, index, "originOf(bytes32)", &key[2..]).await?;
+            let origin =
+                swarm_core::versioning::decode_origin(&p.deployment, &raw).map_err(|e| e.0)?;
+            if origin.moderation.eq_ignore_ascii_case(address) && origin.case_id == id {
+                owned.push(topic.clone());
+            }
+        }
+    }
+    Ok((listed, owned))
+}
+
 pub(super) struct CaseRead {
     pub case: CaseInfo,
     pub owed: Uint256,

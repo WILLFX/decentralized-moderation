@@ -4,7 +4,7 @@
 
 ## Discover content
 
-[Open Search](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/ea77dda767ee87b069689a65002d60d8720464f5f972e60eef0dceccb275e18e/isolated-search) and enter up to five topics, one per line. You need no wallet. Listings that match more of your topics appear first. Related matches follow exact matches and show the topic that connected them. You can still search for words outside the vocabulary.
+[Open Search](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/a9cf332a706846fc1ba31eb7b288be5384a35c0a441e056c9f8d4174c4012e4a/isolated-search) and enter up to five topics, one per line. You need no wallet. Listings that match more of your topics appear first. Related matches follow exact matches and show the topic that connected them. You can still search for words outside the vocabulary.
 
 Select a result. Search checks whether the listing is still active. Choose **Open content** after the check succeeds. If verification fails, retry. A failed check doesn't mean someone removed the listing. An incomplete search can also miss results.
 
@@ -21,7 +21,7 @@ Each Chiado transaction also needs test xDAI for gas. An allowance lets a contra
 
 ## Publish content
 
-1. [Open Publisher](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/2095c4c3ea097fe9522e775d19d4600f00d6e589b6d7ab37cd3b2f7b643be3f8/isolated-publisher). In **Editor**, select a file or enter an existing raw Swarm reference. The hosted app checks files up to 256 KiB. Inspect the local file before uploading. Selecting a replacement doesn't publish it.
+1. [Open Publisher](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/f78e6cc3c76c506ecef10754410a24281740165513a8eae62b12da0ca63a7f9f/isolated-publisher). In **Editor**, select a file or enter an existing raw Swarm reference. The hosted app checks files up to 256 KiB. Inspect the local file before uploading. Selecting a replacement doesn't publish it.
 2. If you need storage, follow the prompt to create, unlock or restore it. Save the encrypted storage backup. Review any Sepolia purchase, save the updated backup when prompted and return to the draft. Storage unlock uses its own passphrase.
 3. Upload the file or check the existing reference. Wait for verification. Add a title, description, category, format and one to five topics. Confirm that the description matches the inspected content.
 4. Choose **Review publication**. Read the verified guidelines and check the fee. If you switch accounts, review the details again.
@@ -34,7 +34,7 @@ In Publisher, choose **More → Request removal**. Check the original approval c
 
 ## Moderate content
 
-[Open Review](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/19122d16e7f10d33b32166358e4bf9059de5a4fc9c9c78f3c41b9f8b289ad7d0/isolated-moderator). Use **Browse cases** or **Open case** without a wallet. Connect to check eligibility and **Your work**. The app knows about saved requests and unlocked votes. An empty list can miss work from another browser or account.
+[Open Review](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/62cee85f1499b9e5f634afd8770f6c3ba6fc58da7fb0b3b57ff3f22efed3d8cb/isolated-moderator). Use **Browse cases** or **Open case** without a wallet. Connect to check eligibility and **Your work**. The app knows about saved requests and unlocked votes. An empty list can miss work from another browser or account.
 
 1. Inspect the content, description and [guidelines](../MODERATION_GUIDELINES.md). Check safety, accuracy and topic fit. A removal asks whether the listing should stay in the index.
    Review can check raw files up to 256 KiB. For files without a preview, choose **Check file on Swarm** and inspect the verified download in a separate viewer. A matching reference does not make a file safe. Never run it. If you cannot inspect the content, leave the case unvoted.

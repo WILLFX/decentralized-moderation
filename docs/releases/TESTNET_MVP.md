@@ -1,16 +1,20 @@
 # Chiado testnet release
 
-[Open the apps](../../README.md#try-it-on-testnet) · [Viewer manifest](https://github.com/weeb-3-model-A/weeb-3/blob/eafe6d0a540445d9082f2e751fcea89aac31361e/runtime-manifest.json)
+**Interim update · 1 January 2027 (EAT)**
+
+This update changes the apps and viewer. The Chiado contracts, fees, voting rules and [guidelines](../../MODERATION_GUIDELINES.md) stay the same. Replace older bookmarks with the links below. The viewer accepts only the collections pinned for this update.
+
+| App | What changed |
+| --- | --- |
+| [Search](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/a9cf332a706846fc1ba31eb7b288be5384a35c0a441e056c9f8d4174c4012e4a/isolated-search) | Search checks the current listing after reading the description. A deployment mismatch blocks the old results and calls for a fresh search. |
+| [Publish](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/f78e6cc3c76c506ecef10754410a24281740165513a8eae62b12da0ca63a7f9f/isolated-publisher) | Publisher distinguishes the deciding vote count from the settlement pool and gives clearer next steps for expired cases and interrupted storage payments. |
+| [Review](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/62cee85f1499b9e5f634afd8770f6c3ba6fc58da7fb0b3b57ff3f22efed3d8cb/isolated-moderator) | Review can check files without an image preview and recover corrected vote backups. It recognizes work from an earlier December contract. |
 
 ## Application sources
 
-| App | Source commit | Main change |
-| --- | --- | --- |
-| Publisher | [1d567ac](https://github.com/WILLFX/decentralized-moderation/commit/1d567aca249a9a81f6a0fa12b912127f35a77337) | Separate storage, public upload, allowance and submission steps |
-| Search | [4b7d7a7](https://github.com/WILLFX/decentralized-moderation/commit/4b7d7a7da12d287482ddb5b1f982ef890baca6f6) | Exact topics first, then related results |
-| Moderator | [929928c](https://github.com/WILLFX/decentralized-moderation/commit/929928c756f520a2cce0b4d4d9b10540e97c97a1) | Case workspace, recovery, duty tracking and wallet review |
+All three [applications](https://github.com/WILLFX/decentralized-moderation/tree/5bef5015a580016417a377d965646ae60352a62c) use the [pinned viewer](https://github.com/weeb-3-model-A/weeb-3/tree/78ce8e47ca661d60f042b86fce60910676fd70c0). The Swarm collection references are in the links above. Check the exact references and file hashes in the [live manifest](https://weeb-3-model-a.github.io/weeb-3/runtime-manifest.json) or the [published distribution](https://github.com/weeb-3-model-A/weeb-3/blob/7e82d32def19de15901f2dfabba2eff666de8e25/runtime-manifest.json).
 
-The [viewer source](https://github.com/weeb-3-model-A/weeb-3/tree/5e106b50f08c898aa9e6c5c6bd35b226b0098eec) pins the three Swarm collections and their file hashes. The [December standalone manifest](../../deployments/chiado/manifest.json) describes earlier packages in [docs/sites](../sites/), separate from the hosted apps.
+[Previous viewer manifest](https://github.com/weeb-3-model-A/weeb-3/blob/eafe6d0a540445d9082f2e751fcea89aac31361e/runtime-manifest.json) · [Earlier standalone packages](../../deployments/chiado/manifest.json) · [Participant guide](../PARTICIPANTS.md)
 
 ## Chiado deployment
 

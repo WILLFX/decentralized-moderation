@@ -8,9 +8,9 @@ This project gives Swarm a searchable index of publications reviewed by people. 
 
 | | What you can do |
 | --- | --- |
-| [Search](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/ea77dda767ee87b069689a65002d60d8720464f5f972e60eef0dceccb275e18e/isolated-search) | Find and open content without a wallet. |
-| [Publish](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/2095c4c3ea097fe9522e775d19d4600f00d6e589b6d7ab37cd3b2f7b643be3f8/isolated-publisher) | Share a file or an existing reference and pay for a review. |
-| [Review](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/19122d16e7f10d33b32166358e4bf9059de5a4fc9c9c78f3c41b9f8b289ad7d0/isolated-moderator) | Browse cases freely. Stake to vote, then return to reveal your decision. |
+| [Search](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/a9cf332a706846fc1ba31eb7b288be5384a35c0a441e056c9f8d4174c4012e4a/isolated-search) | Find and open content without a wallet. |
+| [Publish](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/f78e6cc3c76c506ecef10754410a24281740165513a8eae62b12da0ca63a7f9f/isolated-publisher) | Share a file or an existing reference and pay for a review. |
+| [Review](https://weeb-3-model-a.github.io/weeb-3/#/testnet/bzz/62cee85f1499b9e5f634afd8770f6c3ba6fc58da7fb0b3b57ff3f22efed3d8cb/isolated-moderator) | Browse cases freely. Stake to vote, then return to reveal your decision. |
 
 Open any app in your browser. Weeb-3 retrieves it from Swarm. You don't need a local Bee node or a configuration file.
 

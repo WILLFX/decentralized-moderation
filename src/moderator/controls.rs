@@ -3002,20 +3002,24 @@ pub(super) fn journal_changed(app: &Rc<RefCell<App>>) {
         refresh_work(app, true);
     }
 }
+fn listen(
+    app: &Rc<RefCell<App>>,
+    id: &str,
+    event: &str,
+    run: impl FnMut(&Rc<RefCell<App>>, web_sys::Event) + 'static,
+) {
+    crate::browser::interaction::listen(app, element(id), event, run).unwrap();
+}
+
 fn bind_place_limit(app: Rc<RefCell<App>>) {
-    let keep = Closure::<dyn FnMut()>::new(move || {
+    listen(&app, "keep-place", "click", |_, _| {
         element("place-limit")
             .unchecked_into::<web_sys::HtmlDialogElement>()
             .close();
     });
-    element("keep-place")
-        .add_event_listener_with_callback("click", keep.as_ref().unchecked_ref())
-        .unwrap();
-    keep.forget();
-    let copy = app.clone();
-    let discard = Closure::<dyn FnMut()>::new(move || {
+    listen(&app, "discard-place", "click", |app, _| {
         let destination = {
-            let mut a = copy.borrow_mut();
+            let mut a = app.borrow_mut();
             if a.busy
                 || a.controls.pending.is_some()
                 || !element("place-limit").has_attribute("open")
@@ -3030,12 +3034,8 @@ fn bind_place_limit(app: Rc<RefCell<App>>) {
         element("place-limit")
             .unchecked_into::<web_sys::HtmlDialogElement>()
             .close();
-        let _ = open_destination(&copy, (*destination.profile).clone(), destination.id);
+        let _ = open_destination(app, (*destination.profile).clone(), destination.id);
     });
-    element("discard-place")
-        .add_event_listener_with_callback("click", discard.as_ref().unchecked_ref())
-        .unwrap();
-    discard.forget();
 }
 
 fn bind_home(app: Rc<RefCell<App>>) {
@@ -3046,32 +3046,26 @@ fn bind_home(app: Rc<RefCell<App>>) {
         ("next-cases", false, true),
         ("latest-cases", false, false),
     ] {
-        let a = app.clone();
-        let handler = Closure::<dyn FnMut()>::new(move || {
+        listen(&app, id, "click", move |app, _| {
             if work {
-                refresh_work(&a, true);
+                refresh_work(app, true);
             } else {
-                a.borrow_mut().controls.home_paused = false;
+                app.borrow_mut().controls.home_paused = false;
                 if id == "latest-cases" {
-                    a.borrow_mut().controls.reset_discovery();
+                    app.borrow_mut().controls.reset_discovery();
                 }
-                discover(&a, more);
+                discover(app, more);
             }
         });
-        element(id)
-            .add_event_listener_with_callback("click", handler.as_ref().unchecked_ref())
-            .unwrap();
-        handler.forget();
     }
-    let a = app.clone();
-    let cancel = Closure::<dyn FnMut()>::new(move || {
-        if a.borrow().controls.home_paused {
-            a.borrow_mut().controls.home_paused = false;
-            a.borrow_mut().controls.discovery_error = false;
-            start_home(&a);
+    listen(&app, "cancel-home-read", "click", |app, _| {
+        if app.borrow().controls.home_paused {
+            app.borrow_mut().controls.home_paused = false;
+            app.borrow_mut().controls.discovery_error = false;
+            start_home(app);
             return;
         }
-        let mut state = a.borrow_mut();
+        let mut state = app.borrow_mut();
         state
             .controls
             .discovery_epoch
@@ -3085,12 +3079,8 @@ fn bind_home(app: Rc<RefCell<App>>) {
             "discovery-note",
             "Discovery paused. Known votes are checked while connected and visible.",
         );
-        render(&a.borrow());
+        render(&app.borrow());
     });
-    element("cancel-home-read")
-        .add_event_listener_with_callback("click", cancel.as_ref().unchecked_ref())
-        .unwrap();
-    cancel.forget();
 }
 
 pub(super) fn mount(app: Rc<RefCell<App>>) {
@@ -3114,8 +3104,10 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
             let a = confirm_app.borrow();
             let history_ok = !matches!(pending.command, Command::Reveal)
                 || (!a.controls.history_unavailable(a.profile.as_ref())
-                    && stake::journal(&a).is_ok_and(|j| j.pending.is_none() && !j.finalized_reveal));
-            history_ok && participant_ready(&a,pending.command)
+                    && stake::journal(&a)
+                        .is_ok_and(|j| j.pending.is_none() && !j.finalized_reveal));
+            history_ok
+                && participant_ready(&a, pending.command)
                 && a.wallet.epoch == pending.wallet_epoch
                 && a.vault.generation() == pending.vault_generation
                 && a.controls.selected.as_ref().map(|e| e.snapshot.case_id) == pending.case_id
@@ -3171,91 +3163,64 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
         .unwrap();
     cancel.forget();
     bind_home(app.clone());
-    let filtered = app.clone();
-    let filter = Closure::<dyn FnMut()>::new(move || {
-        filtered.borrow_mut().controls.reset_discovery();
-        filtered.borrow_mut().controls.home_paused = false;
-        discover(&filtered, false);
+    listen(&app, "include-closed-cases", "change", |app, _| {
+        app.borrow_mut().controls.reset_discovery();
+        app.borrow_mut().controls.home_paused = false;
+        discover(app, false);
     });
-    element("include-closed-cases")
-        .add_event_listener_with_callback("change", filter.as_ref().unchecked_ref())
-        .unwrap();
-    filter.forget();
-    bind(app.clone(), "read-case", Command::Read);
-    bind(app.clone(), "refresh-vote-time", Command::RefreshSelected);
-    bind(app.clone(), "refresh-stale-case", Command::RefreshSelected);
-    bind(app.clone(), "refresh-action-time", Command::RefreshSelected);
-    bind(app.clone(), "refresh-stake", Command::CheckStake);
-    bind(app.clone(), "load-review", Command::Review);
-    bind(
-        app.clone(),
-        "refresh-removal-status",
-        Command::RemovalStatus,
-    );
-    bind(app.clone(), "unlock-vault", Command::Unlock);
-    let reveal_check = app.clone();
-    let check_reveal = Closure::<dyn FnMut()>::new(move || {
-        poll_selected(&reveal_check, None);
+    bind(&app, "read-case", Command::Read);
+    bind(&app, "refresh-vote-time", Command::RefreshSelected);
+    bind(&app, "refresh-stale-case", Command::RefreshSelected);
+    bind(&app, "refresh-action-time", Command::RefreshSelected);
+    bind(&app, "refresh-stake", Command::CheckStake);
+    bind(&app, "load-review", Command::Review);
+    bind(&app, "refresh-removal-status", Command::RemovalStatus);
+    bind(&app, "unlock-vault", Command::Unlock);
+    listen(&app, "retry-reveal-status", "click", |app, _| {
+        poll_selected(app, None);
     });
-    element("retry-reveal-status")
-        .add_event_listener_with_callback("click", check_reveal.as_ref().unchecked_ref())
-        .unwrap();
-    check_reveal.forget();
-    bind(app.clone(), "export-vault", Command::Export);
-    bind(app.clone(), "verify-backup", Command::Verify);
+    bind(&app, "export-vault", Command::Export);
+    bind(&app, "verify-backup", Command::Verify);
     for id in ["backup-file", "backup-password"] {
-        let checking = app.clone();
-        let selected_backup = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-            if id == "backup-file"
-                && checking
-                    .borrow_mut()
-                    .controls
-                    .pending_import
-                    .take()
-                    .is_some()
-            {
+        listen(&app, id, "change", move |app, _| {
+            if id == "backup-file" && app.borrow_mut().controls.pending_import.take().is_some() {
                 text(
                     "vault-note",
                     "Selected recovery file changed. Choose Restore backup to start this import.",
                 );
             }
             let eligible = {
-                let a = checking.borrow();
+                let a = app.borrow();
                 !a.busy && a.vault.is_unlocked() && backup_is_vote_step(&a)
             };
             if id == "backup-file" {
                 text("backup-note", "");
             }
             if eligible && backup_selected() {
-                dispatch(checking.clone(), Command::Verify);
-            } else if !checking.borrow().busy {
-                render(&checking.borrow());
+                dispatch(app.clone(), Command::Verify);
+            } else if !app.borrow().busy {
+                render(&app.borrow());
             }
         });
-        element(id)
-            .add_event_listener_with_callback("change", selected_backup.as_ref().unchecked_ref())
-            .unwrap();
-        selected_backup.forget();
     }
-    bind(app.clone(), "import-backup", Command::Import);
-    bind(app.clone(), "draft-approve", Command::Draft(1));
-    bind(app.clone(), "draft-reject", Command::Draft(2));
+    bind(&app, "import-backup", Command::Import);
+    bind(&app, "draft-approve", Command::Draft(1));
+    bind(&app, "draft-reject", Command::Draft(2));
     for (id, editing) in [("change-choice", true), ("cancel-change", false)] {
-        let a = app.clone();
-        let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-            if a.borrow().busy || a.borrow().controls.pending.is_some() {
+        listen(&app, id, "click", move |app, _| {
+            if app.borrow().busy || app.borrow().controls.pending.is_some() {
                 return;
             }
             let record = if editing {
-                selected(&a.borrow())
-                    .and_then(|e| local_record(&a.borrow(), e))
+                selected(&app.borrow())
+                    .and_then(|e| local_record(&app.borrow(), e))
                     .ok()
             } else {
                 None
             };
             if record
                 .as_ref()
-                .is_some_and(|v| !a.borrow().vault.can_correct(v))
+                .is_some_and(|v| !app.borrow().vault.can_correct(v))
             {
                 return;
             }
@@ -3263,7 +3228,7 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
                 input("change-approve").set_checked(v.vote == 1);
                 input("change-reject").set_checked(v.vote == 2);
             }
-            a.borrow_mut().controls.changing = record;
+            app.borrow_mut().controls.changing = record;
             text(
                 "vote-note",
                 if editing {
@@ -3272,22 +3237,17 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
                     "Change cancelled. Your saved choice is unchanged."
                 },
             );
-            render(&a.borrow());
+            render(&app.borrow());
             journey::focus(if editing {
                 "change-approve"
             } else {
                 "choice-heading"
             });
         });
-        element(id)
-            .add_event_listener_with_callback("click", handler.as_ref().unchecked_ref())
-            .unwrap();
-        handler.forget();
     }
-    let a = app.clone();
-    let save = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+    listen(&app, "save-change", "click", |app, _| {
         dispatch(
-            a.clone(),
+            app.clone(),
             Command::Change(if input("change-approve").checked() {
                 1
             } else {
@@ -3295,19 +3255,10 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
             }),
         );
     });
-    element("save-change")
-        .add_event_listener_with_callback("click", save.as_ref().unchecked_ref())
-        .unwrap();
-    save.forget();
     for id in ["change-approve", "change-reject"] {
-        let a = app.clone();
-        let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| render(&a.borrow()));
-        element(id)
-            .add_event_listener_with_callback("change", handler.as_ref().unchecked_ref())
-            .unwrap();
-        handler.forget();
+        listen(&app, id, "change", |a, _| render(&a.borrow()));
     }
-    bind(app.clone(), "commit-vote", Command::Commit);
+    bind(&app, "commit-vote", Command::Commit);
     let checking_commit = app.clone();
     let check_commit =
         Closure::<dyn FnMut()>::new(move || check_submission(&checking_commit, Trigger::Case));
@@ -3318,7 +3269,7 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
         .add_event_listener_with_callback("click", check_commit.as_ref().unchecked_ref())
         .unwrap();
     check_commit.forget();
-    bind(app.clone(), "reveal-vote", Command::Reveal);
+    bind(&app, "reveal-vote", Command::Reveal);
     let work_app = app.clone();
     let open_work = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
         let Some(target) = event
@@ -3336,13 +3287,7 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
         if let Ok(id) = Uint256::decimal(&id) {
             let contract = target
                 .get_attribute("data-case-contract")
-                .unwrap_or_else(|| {
-                    official::current()
-                        .unwrap()
-                        .deployment
-                        .moderation
-                        .address
-                });
+                .unwrap_or_else(|| official::current().unwrap().deployment.moderation.address);
             let in_browse = target.closest("#browse-list").ok().flatten().is_some();
             if let Err(e) = open_known(&work_app, &contract, id) {
                 let message = if e == "REQUEST_BUSY" {
@@ -3376,22 +3321,21 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
     }
     open_work.forget();
     for (id, action) in ACTIONS {
-        bind(app.clone(), id, Command::Action(*action));
+        bind(&app, id, Command::Action(*action));
     }
     for (id, action) in [
         ("approve-stake", "approveStake"),
         ("stake", "stake"),
         ("withdraw-stake", "withdraw"),
     ] {
-        bind(app.clone(), id, Command::Stake(action, None));
+        bind(&app, id, Command::Stake(action, None));
     }
-    bind(app.clone(), "receipt", Command::Receipt);
-    let case_receipt = app.clone();
-    let check = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-        if case_receipt.borrow().busy || element("case-check-receipt").has_attribute("aria-disabled") {
+    bind(&app, "receipt", Command::Receipt);
+    listen(&app, "case-check-receipt", "click", |app, _| {
+        if app.borrow().busy || element("case-check-receipt").has_attribute("aria-disabled") {
             return;
         }
-        let hash = case_receipt
+        let hash = app
             .borrow()
             .controls
             .last_transaction
@@ -3399,49 +3343,35 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
             .map(|tx| tx.hash.clone())
             .unwrap_or_default();
         if hash.is_empty() {
-            dispatch(case_receipt.clone(), Command::ResumeRequest);
+            dispatch(app.clone(), Command::ResumeRequest);
         } else {
             input("receipt-hash").set_value(&hash);
-            dispatch(case_receipt.clone(), Command::Receipt);
+            dispatch(app.clone(), Command::Receipt);
         }
     });
-    element("case-check-receipt")
-        .add_event_listener_with_callback("click", check.as_ref().unchecked_ref())
-        .unwrap();
-    check.forget();
 
-    let retry = app.clone();
-    let check_request =
-        Closure::<dyn FnMut()>::new(move || check_submission(&retry, Trigger::Blocker));
-    let state = app.clone();
-    let recover = Closure::<dyn FnMut()>::new(move || retry_journal(&state));
-    element("retry-journal")
-        .add_event_listener_with_callback("click", recover.as_ref().unchecked_ref())
-        .unwrap();
-    recover.forget();
-    element("resume-request")
-        .add_event_listener_with_callback("click", check_request.as_ref().unchecked_ref())
-        .unwrap();
-    check_request.forget();
-    bind(app.clone(), "stake-blocker", Command::ResumeRequest);
-    let copy = app.clone();
-    let lock = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-        copy.borrow_mut().controls.pending_import = None;
-        copy.borrow().vault.lock();
-        copy.borrow_mut().controls.pending = None;
-        if !copy.borrow().busy {
-            copy.borrow_mut().controls.journey.operation = None;
+    listen(&app, "retry-journal", "click", |app, _| retry_journal(app));
+    listen(&app, "resume-request", "click", |app, _| {
+        check_submission(app, Trigger::Blocker)
+    });
+    bind(&app, "stake-blocker", Command::ResumeRequest);
+    listen(&app, "lock-vault", "click", |app, _| {
+        app.borrow_mut().controls.pending_import = None;
+        app.borrow().vault.lock();
+        app.borrow_mut().controls.pending = None;
+        if !app.borrow().busy {
+            app.borrow_mut().controls.journey.operation = None;
         }
         clear_action_review();
-        copy.borrow_mut().controls.work.clear();
-        copy.borrow_mut().controls.observed_votes.clear();
-        copy.borrow_mut().controls.incomplete_sources = false;
+        app.borrow_mut().controls.work.clear();
+        app.borrow_mut().controls.observed_votes.clear();
+        app.borrow_mut().controls.incomplete_sources = false;
         text("waiting-list", "");
         text("workspace-alert", "");
         journey::hidden("waiting-work", true);
         journey::hidden("workspace-alert", true);
-        copy.borrow_mut().controls.work_ids.clear();
-        copy.borrow_mut().controls.work_next = 0;
+        app.borrow_mut().controls.work_ids.clear();
+        app.borrow_mut().controls.work_next = 0;
         element("work-list").set_text_content(None);
         #[cfg(feature = "isolated-moderator")]
         {
@@ -3455,36 +3385,23 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
         text("vault-password", "");
         input("vault-password").set_value("");
         reset_backup_picker();
-        let was_busy = copy.borrow().busy;
+        let was_busy = app.borrow().busy;
         if !was_busy {
-            busy(&copy, false);
+            busy(app, false);
         }
-        render(&copy.borrow());
+        render(&app.borrow());
         notice("Private storage locked. Pending secret operations are cancelled.");
     });
-    element("lock-vault")
-        .add_event_listener_with_callback("click", lock.as_ref().unchecked_ref())
-        .unwrap();
-    lock.forget();
     for id in ["guidelines-read", "content-read"] {
-        let copy = app.clone();
-        let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-            copy.borrow_mut().controls.record_choice(id);
-            render(&copy.borrow());
+        listen(&app, id, "change", move |app, _| {
+            app.borrow_mut().controls.record_choice(id);
+            render(&app.borrow());
         });
-        element(id)
-            .add_event_listener_with_callback("change", handler.as_ref().unchecked_ref())
-            .unwrap();
-        handler.forget();
     }
-    let changed = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+    listen(&app, "case-id", "input", |_, _| {
         // Editing a lookup is not selecting a different case.
         text("lookup-note", "");
     });
-    element("case-id")
-        .add_event_listener_with_callback("input", changed.as_ref().unchecked_ref())
-        .unwrap();
-    changed.forget();
     let copy = app.clone();
     let enter =
         Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
@@ -4367,14 +4284,10 @@ fn confirmation(app: &App, command: Command) -> Option<String> {
     };
     Some(format!("{case}\n{message}{timing}\n{cost}\n\n{identity}"))
 }
-fn bind(app: Rc<RefCell<App>>, id: &str, command: Command) {
-    let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-        dispatch(app.clone(), command);
+fn bind(app: &Rc<RefCell<App>>, id: &str, command: Command) {
+    listen(app, id, "click", move |app, _| {
+        dispatch(app.clone(), command)
     });
-    element(id)
-        .add_event_listener_with_callback("click", handler.as_ref().unchecked_ref())
-        .unwrap();
-    handler.forget();
 }
 fn feedback_id(command: Command) -> &'static str {
     match command {
@@ -6020,8 +5933,7 @@ fn poll_owns_ui(app: &Rc<RefCell<App>>, revision: u64, interaction: u64) -> bool
         && a.controls.changing.is_none()
         && a.controls.journey.revision == revision
         && a.controls.journey.interaction.get() == interaction
-        && !a.controls.journey.pointer_down.get()
-        && !a.controls.journey.key_down.get()
+        && !a.controls.journey.interaction.held()
         && !document()
             .get_selection()
             .ok()

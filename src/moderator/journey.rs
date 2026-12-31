@@ -71,9 +71,7 @@ pub(super) struct State {
     pub reviewed: bool,
     pub focus_return: Option<String>,
     pub revision: u64,
-    pub interaction: Rc<std::cell::Cell<u64>>,
-    pub pointer_down: Rc<std::cell::Cell<bool>>,
-    pub key_down: Rc<std::cell::Cell<bool>>,
+    pub interaction: Rc<crate::browser::interaction::Interaction>,
     pub observed_at: Option<f64>,
     pub returned: bool,
     pub follow_case: Option<Uint256>,
@@ -2844,102 +2842,36 @@ pub(super) fn track_offer_pointer() {
 
 pub(super) fn install(app: Rc<RefCell<App>>) {
     track_offer_pointer();
-    for event in [
-        "pointerdown",
-        "pointermove",
-        "pointerup",
-        "pointercancel",
-        "keyup",
-        "visibilitychange",
-        "wheel",
-        "scroll",
-        "keydown",
-        "focusin",
-        "input",
-        "change",
-        "selectionchange",
-    ] {
-        let (revision, pointer, key) = {
-            let a = app.borrow();
-            let j = &a.controls.journey;
-            (
-                j.interaction.clone(),
-                j.pointer_down.clone(),
-                j.key_down.clone(),
-            )
-        };
-        let interaction =
-            Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
-                revision.set(revision.get().wrapping_add(1));
-                match event.type_().as_str() {
-                    "pointerdown" => pointer.set(true),
-                    "pointerup" | "pointercancel" => pointer.set(false),
-                    "keydown" => key.set(true),
-                    "keyup" => key.set(false),
-                    "visibilitychange" => {
-                        pointer.set(false);
-                        key.set(false);
-                    }
-                    _ => {}
-                }
-            });
-        document()
-            .add_event_listener_with_callback_and_bool(
-                event,
-                interaction.as_ref().unchecked_ref(),
-                true,
-            )
-            .unwrap();
-        interaction.forget();
-    }
-    let (revision, pointer, key) = {
-        let a = app.borrow();
-        let j = &a.controls.journey;
-        (
-            j.interaction.clone(),
-            j.pointer_down.clone(),
-            j.key_down.clone(),
-        )
-    };
-    let blur = Closure::<dyn FnMut()>::new(move || {
-        pointer.set(false);
-        key.set(false);
-        revision.set(revision.get().wrapping_add(1));
-    });
-    web_sys::window()
-        .unwrap()
-        .add_event_listener_with_callback("blur", blur.as_ref().unchecked_ref())
+    app.borrow()
+        .controls
+        .journey
+        .interaction
+        .clone()
+        .install()
         .unwrap();
-    blur.forget();
-    let returning = app.clone();
-    let unlock = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+    listen(&app, "unlock-saved-vote", "click", |app, event| {
         event.prevent_default();
-        let id = returning
+        let id = app
             .borrow()
             .controls
             .selected
             .as_ref()
             .map(|e| e.snapshot.case_id);
-        returning.borrow_mut().controls.journey.return_to_vote = id;
-        let restore = returning.borrow().vault.is_unlocked()
-            || returning.borrow().vault.has_saved_data() == Ok(false);
-        returning.borrow_mut().controls.journey.restore_backup = restore;
-        returning.borrow_mut().controls.journey.maintenance = false;
+        app.borrow_mut().controls.journey.return_to_vote = id;
+        let restore =
+            app.borrow().vault.is_unlocked() || app.borrow().vault.has_saved_data() == Ok(false);
+        app.borrow_mut().controls.journey.restore_backup = restore;
+        app.borrow_mut().controls.journey.maintenance = false;
         let field = if restore {
             "backup-file"
         } else {
             "vault-password"
         };
-        open_support(&returning, Support::Recovery);
+        open_support(app, Support::Recovery);
         focus(field);
     });
-    element("unlock-saved-vote")
-        .add_event_listener_with_callback("click", unlock.as_ref().unchecked_ref())
-        .unwrap();
-    unlock.forget();
 
-    let copy = app.clone();
-    let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+    listen(&app, "app", "click", |app, event| {
         let Some(target) = event
             .target()
             .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
@@ -2948,20 +2880,20 @@ pub(super) fn install(app: Rc<RefCell<App>>) {
         };
         if matches!(target.id().as_str(), "browse-public" | "jump-lookup") {
             event.prevent_default();
-            let id = if target.id() == "browse-public" { "discovery-heading" } else { "case-id" };
+            let id = if target.id() == "browse-public" {
+                "discovery-heading"
+            } else {
+                "case-id"
+            };
             focus(id);
             element(id).scroll_into_view();
             return;
         }
         if target.id() == "resume-selected-case" {
             event.prevent_default();
-            let saved = copy.borrow().controls.resume.clone();
+            let saved = app.borrow().controls.resume.clone();
             if let Some(saved) = saved {
-                let _ = open_known(
-                    &copy,
-                    &saved.profile.deployment.moderation.address,
-                    saved.id,
-                );
+                let _ = open_known(app, &saved.profile.deployment.moderation.address, saved.id);
             }
             return;
         }
@@ -2973,12 +2905,12 @@ pub(super) fn install(app: Rc<RefCell<App>>) {
             {
                 event.prevent_default();
                 let maintenance = link.has_attribute("data-maintenance")
-                    || copy.borrow().controls.journey.maintenance;
-                copy.borrow_mut().controls.journey.maintenance = maintenance;
-                copy.borrow_mut().controls.journey.restore_backup =
+                    || app.borrow().controls.journey.maintenance;
+                app.borrow_mut().controls.journey.maintenance = maintenance;
+                app.borrow_mut().controls.journey.restore_backup =
                     link.get_attribute("data-recovery-mode").as_deref() == Some("restore");
                 let _ = element("account-menu").remove_attribute("open");
-                open_support(&copy, support);
+                open_support(app, support);
             }
             return;
         }
@@ -3004,28 +2936,19 @@ pub(super) fn install(app: Rc<RefCell<App>>) {
             return;
         };
         event.prevent_default();
-        show(&copy, view, true);
+        show(app, view, true);
         if link.id() == "case-back"
-            && copy.borrow().controls.selected.is_none()
-            && copy.borrow().controls.reading.is_none()
+            && app.borrow().controls.selected.is_none()
+            && app.borrow().controls.reading.is_none()
         {
             focus("case-id");
         }
     });
-    element("app")
-        .add_event_listener_with_callback("click", handler.as_ref().unchecked_ref())
-        .unwrap();
-    handler.forget();
-    let restore_file = app.clone();
-    let use_file = Closure::<dyn FnMut()>::new(move || {
-        restore_file.borrow_mut().controls.journey.restore_backup = true;
-        render(&restore_file.borrow());
+    listen(&app, "use-backup-file", "click", |app, _| {
+        app.borrow_mut().controls.journey.restore_backup = true;
+        render(&app.borrow());
         focus("backup-file");
     });
-    element("use-backup-file")
-        .add_event_listener_with_callback("click", use_file.as_ref().unchecked_ref())
-        .unwrap();
-    use_file.forget();
     fn continue_case(continuing: Rc<RefCell<App>>) {
         if continuing.borrow().busy {
             return;
@@ -3078,15 +3001,11 @@ pub(super) fn install(app: Rc<RefCell<App>>) {
             focus("decision-heading");
         }
     }
-    let continuing = app.clone();
-    let next = Closure::<dyn FnMut()>::new(move || continue_case(continuing.clone()));
-    element("case-continue")
-        .add_event_listener_with_callback("click", next.as_ref().unchecked_ref())
-        .unwrap();
-    next.forget();
-    let cancelling = app.clone();
-    let cancel_read = Closure::<dyn FnMut()>::new(move || {
-        let mut a = cancelling.borrow_mut();
+    listen(&app, "case-continue", "click", |app, _| {
+        continue_case(app.clone())
+    });
+    listen(&app, "cancel-case-read", "click", |app, _| {
+        let mut a = app.borrow_mut();
         a.controls
             .case_epoch
             .set(a.controls.case_epoch.get().wrapping_add(1));
@@ -3094,18 +3013,14 @@ pub(super) fn install(app: Rc<RefCell<App>>) {
         drop(a);
         text(
             "case-note",
-            if cancelling.borrow().controls.reading.is_some() {
+            if app.borrow().controls.reading.is_some() {
                 "Stopped loading review material. Verified case information is retained; retry when ready."
             } else {
                 "Lookup canceled. Retry or return to change the case number."
             },
         );
-        render(&cancelling.borrow());
+        render(&app.borrow());
     });
-    element("cancel-case-read")
-        .add_event_listener_with_callback("click", cancel_read.as_ref().unchecked_ref())
-        .unwrap();
-    cancel_read.forget();
     let closing = app.clone();
     let close = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
         if event
@@ -3164,16 +3079,11 @@ pub(super) fn install(app: Rc<RefCell<App>>) {
         .add_event_listener_with_callback("click", close.as_ref().unchecked_ref())
         .unwrap();
     close.forget();
-    let closed = app.clone();
-    let dialog_closed = Closure::<dyn FnMut()>::new(move || {
-        if closed.borrow().controls.journey.maintenance {
-            close_support(&closed);
+    listen(&app, "maintenance-dialog", "close", |app, _| {
+        if app.borrow().controls.journey.maintenance {
+            close_support(app);
         }
     });
-    element("maintenance-dialog")
-        .add_event_listener_with_callback("close", dialog_closed.as_ref().unchecked_ref())
-        .unwrap();
-    dialog_closed.forget();
     let routed = app.clone();
     let route = Closure::<dyn FnMut()>::new(move || {
         {
@@ -3211,26 +3121,17 @@ pub(super) fn install(app: Rc<RefCell<App>>) {
         )
         .unwrap();
     tick.forget();
-    let copy = app.clone();
-    let resume = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-        let id = copy.borrow().controls.journey.follow_case;
+    listen(&app, "resume-case", "click", |app, _| {
+        let id = app.borrow().controls.journey.follow_case;
         if let Some(id) = id {
-            reopen_case(&copy, id);
+            reopen_case(app, id);
         }
     });
-    element("resume-case")
-        .add_event_listener_with_callback("click", resume.as_ref().unchecked_ref())
-        .unwrap();
-    resume.forget();
-    let copy = app.clone();
-    let receipt_input = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| render(&copy.borrow()));
-    element("receipt-hash")
-        .add_event_listener_with_callback("input", receipt_input.as_ref().unchecked_ref())
-        .unwrap();
-    receipt_input.forget();
-    let copy = app.clone();
-    let return_case = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-        let id = copy
+    listen(&app, "receipt-hash", "input", |app, _| {
+        render(&app.borrow())
+    });
+    listen(&app, "receipt-return-case", "click", |app, _| {
+        let id = app
             .borrow()
             .controls
             .last_transaction
@@ -3238,12 +3139,8 @@ pub(super) fn install(app: Rc<RefCell<App>>) {
             .filter(|tx| !tx.stake && tx.hash.eq_ignore_ascii_case(&input("receipt-hash").value()))
             .and_then(|tx| tx.case_id);
         if let Some(id) = id {
-            reopen_case(&copy, id);
+            reopen_case(app, id);
         }
     });
-    element("receipt-return-case")
-        .add_event_listener_with_callback("click", return_case.as_ref().unchecked_ref())
-        .unwrap();
-    return_case.forget();
     render(&app.borrow());
 }

@@ -21,26 +21,14 @@ impl View {
             Self::Records => "records",
         }
     }
-    fn heading(self) -> &'static str {
-        match self {
-            Self::Editor => "editor-heading",
-            Self::Review => "review-heading",
-            Self::Removal => "removal-heading",
-            Self::Publications => "publications-heading",
-            Self::Source => "source-heading",
-            Self::Records => "records-heading",
-        }
+    fn heading(self) -> String {
+        format!("{}-heading", self.name())
     }
-    fn parse(s: &str) -> Option<Self> {
-        Some(match s {
-            "editor" => Self::Editor,
-            "review" => Self::Review,
-            "removal" => Self::Removal,
-            "publications" => Self::Publications,
-            "source" => Self::Source,
-            "records" => Self::Records,
-            _ => return None,
-        })
+    fn parse(name: &str) -> Option<Self> {
+        use View::*;
+        [Editor, Review, Removal, Publications, Source, Records]
+            .into_iter()
+            .find(|v| v.name() == name)
     }
 }
 #[derive(Default, Clone, Copy)]
@@ -65,9 +53,7 @@ pub(super) struct State {
     pub view: View,
     pub notice_view: View,
     pub revision: u64,
-    pub interaction: Rc<std::cell::Cell<u64>>,
-    pub pointer_down: Rc<std::cell::Cell<bool>>,
-    pub key_down: Rc<std::cell::Cell<bool>>,
+    pub interaction: Rc<crate::browser::interaction::Interaction>,
     pub pending_render: bool,
     pub reference_route: bool,
 
@@ -109,8 +95,7 @@ impl ReadOwner {
     fn can_present(self, a: &Rc<RefCell<App>>) -> bool {
         self.current(a)
             && self.interaction == a.borrow().journey.interaction.get()
-            && !a.borrow().journey.pointer_down.get()
-            && !a.borrow().journey.key_down.get()
+            && !a.borrow().journey.interaction.held()
             && !interactive_focus()
     }
     pub(super) fn current(self, a: &Rc<RefCell<App>>) -> bool {
@@ -122,14 +107,7 @@ impl ReadOwner {
     }
 }
 pub(super) fn hidden(id: &str, yes: bool) {
-    if el(id).has_attribute("hidden") == yes {
-        return;
-    }
-    if yes {
-        let _ = el(id).set_attribute("hidden", "");
-    } else {
-        let _ = el(id).remove_attribute("hidden");
-    }
+    let _ = el(id).toggle_attribute_with_force("hidden", yes);
 }
 pub(super) fn open_ancestors(node: &Element) {
     let mut parent = node.parent_element();
@@ -167,8 +145,9 @@ pub(super) fn show(a: &Rc<RefCell<App>>, view: View, user: bool) {
     if s.journey.view == View::Editor && view != View::Editor {
         s.journey.editor_y = window.scroll_y().ok();
     }
+    let heading = view.heading();
     let previous = if view == View::Editor {
-        let target = s.journey.editor_focus.take().unwrap_or(view.heading());
+        let target = s.journey.editor_focus.take().unwrap_or(&heading);
         s.journey
             .editor_y
             .take()
@@ -205,13 +184,13 @@ pub(super) fn show(a: &Rc<RefCell<App>>, view: View, user: bool) {
             focus(if target == "draft" {
                 "review-entry"
             } else {
-                view.heading()
+                &heading
             });
         } else {
             focus(target);
         }
     } else {
-        focus(view.heading());
+        focus(&heading);
     }
 }
 pub(super) fn open_receipts() {
@@ -327,11 +306,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     for i in 0..panels.length() {
         let panel = panels.item(i).unwrap().unchecked_into::<Element>();
         let is_visible = panel.get_attribute("data-view").as_deref() == Some(view.name());
-        if is_visible {
-            let _ = panel.remove_attribute("hidden");
-        } else {
-            let _ = panel.set_attribute("hidden", "");
-        }
+        let _ = panel.toggle_attribute_with_force("hidden", !is_visible);
     }
     let links = doc().query_selector_all("[data-view-link]").unwrap();
     for i in 0..links.length() {
@@ -378,57 +353,62 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             "Chiado payment access requires a separate connection.",
         );
     }
-    text(
-        "publisher-context",
-        &p.map(|p| {
-            if s.account.is_none() {
-                if !storage_wallet.is_empty() {
-                    return storage_wallet.clone();
-                }
-                return if p.purpose.is_standard() {
-                    "Chiado · Payment account not connected"
-                } else {
-                    "Earlier official work · Wallet not connected"
-                }
-                .into();
-            }
-            format!(
-                "{} · Account {}",
-                progress::network(p.deployment.chain_id),
-                s.account
-                    .as_ref()
-                    .map(|v| format!("{}…{}", &v[..8], &v[v.len() - 4..]))
-                    .unwrap_or_else(|| "not connected".into())
-            )
-        })
-        .unwrap_or_else(|| "Official configuration unavailable · draft kept".into()),
-    );
-    if view == View::Editor
-        && storage_wallet.is_empty()
-        && s.account.is_none()
-        && p.is_some_and(|profile| profile.purpose.is_standard())
-    {
-        text(
-            "publisher-context",
-            if s.upload
-                .as_ref()
-                .is_some_and(|config| config["browser"] == true)
-            {
+    if let Some(profile) = p {
+        let d = &profile.deployment;
+        let network = progress::network(d.chain_id);
+        let account = s.account.as_deref();
+        let address = account.unwrap_or("Not connected");
+        let detail = format!(
+            "{network}\nAccount {address}\nToken {}\nSpender {}",
+            d.token.address, d.moderation.address
+        );
+        text("review-account", &detail);
+        if let Some(v) = account {
+            let label = format!("{network} · Account {}…{}", &v[..8], &v[v.len() - 4..]);
+            text("publisher-context", &label);
+            text("review-account-summary", &label);
+        } else {
+            let context = if !storage_wallet.is_empty() {
+                &storage_wallet
+            } else if !profile.purpose.is_standard() {
+                "Earlier official work · Wallet not connected"
+            } else if view != View::Editor {
+                "Chiado · Payment account not connected"
+            } else if s.upload.as_ref().is_some_and(|c| c["browser"] == true) {
                 "Storage · Sepolia   /   Moderation · Chiado"
             } else {
                 "Own Bee · Moderation on Chiado"
-            },
+            };
+            text("publisher-context", context);
+            let prompt = if !storage_wallet.is_empty() {
+                "Connect for moderation payments".into()
+            } else if s.wallet_refresh_running || s.wallet_refresh_pending {
+                "Checking the selected wallet's current account and network…".into()
+            } else if let Some(code) = s.wallet_error {
+                progress::explain(a, code, &presentation::error(code))
+            } else {
+                "Connect your payment account".into()
+            };
+            text("review-account-summary", &format!("{network} · {prompt}"));
+        }
+    } else {
+        text(
+            "publisher-context",
+            "Official configuration unavailable · draft kept",
+        );
+        text("review-account", "Connect the account that will pay.");
+        text(
+            "review-account-summary",
+            "Choose your publishing source before paying.",
         );
     }
     text("wallet-capability","Use a compatible Ethereum browser wallet for signing. If it is unavailable here, save your draft file before continuing in another browser.");
-    let complete = (s.journey.readiness.complete || s.journey.readiness.recorded)
-        && !input("resubmit").checked();
+    let r = s.journey.readiness;
+    let resubmit = input("resubmit").checked();
+    let complete = (r.complete || r.recorded) && !resubmit;
     hidden("completion", !complete);
-    text(
-        "last-attempt",
-        s.journey.readiness.last_attempt.unwrap_or(""),
-    );
-    hidden("last-attempt", s.journey.readiness.last_attempt.is_none());
+    text("last-attempt", r.last_attempt.unwrap_or(""));
+    hidden("last-attempt", r.last_attempt.is_none());
     hidden("publication-review", s.draft.is_none() || complete);
     hidden("review-empty", s.draft.is_some());
     hidden("review-preparation", s.draft.is_none() || complete);
@@ -446,24 +426,20 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         "review-identity",
         &format!("Swarm · {}", value("reference")),
     );
-    let followup = s.journey.readiness.approval_open || s.journey.readiness.submission_open;
+    let followup = r.approval_open || r.submission_open;
     hidden("payment-preparation", complete);
     hidden("payment-blocker", !complete || !followup);
     if complete && followup {
         text(
             "payment-blocker",
-            &receipt::followup_message(
-                s.journey.readiness.complete,
-                s.journey.readiness.submission_open,
-            ),
+            &receipt::followup_message(r.complete, r.submission_open),
         );
     }
     hidden(
         "payment-task",
         (complete && !followup)
             || s.draft.is_none()
-                && !s.journey.readiness.approval_open
-                && !s.journey.readiness.submission_open
+                && !followup
                 && el("transaction-feedback")
                     .text_content()
                     .unwrap_or_default()
@@ -479,30 +455,25 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
                     .as_str()
                     .unwrap_or("No description supplied."),
             );
+            let topics = m["topics"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let kind = m["type"].as_str().unwrap_or("");
+            let language = m["language"].as_str().unwrap_or("Language not supplied");
+            let mime = m["contentType"].as_str().unwrap_or("");
             text(
                 "review-attributes",
-                &format!(
-                    "{} · {} · {} · {}",
-                    m["type"].as_str().unwrap_or(""),
-                    m["language"].as_str().unwrap_or("Language not supplied"),
-                    m["contentType"].as_str().unwrap_or(""),
-                    m["topics"]
-                        .as_array()
-                        .map(|t| t
-                            .iter()
-                            .filter_map(|v| v.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", "))
-                        .unwrap_or_default()
-                ),
+                &format!("{kind} · {language} · {mime} · {topics}"),
             );
-            text(
-                "review-source",
-                &m["source"]
-                    .as_str()
-                    .map(|v| format!("Declared source: {v}"))
-                    .unwrap_or_default(),
-            );
+            let source = m["source"]
+                .as_str()
+                .map(|v| format!("Declared source: {v}"))
+                .unwrap_or_default();
+            text("review-source", &source);
         }
         text(
             "review-content-state",
@@ -515,43 +486,6 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
             },
         );
     }
-    text(
-        "review-account",
-        &p.map(|p| {
-            format!(
-                "{}\nAccount {}\nToken {}\nSpender {}",
-                progress::network(p.deployment.chain_id),
-                s.account.as_deref().unwrap_or("Not connected"),
-                p.deployment.token.address,
-                p.deployment.moderation.address
-            )
-        })
-        .unwrap_or_else(|| "Connect the account that will pay.".into()),
-    );
-    text(
-        "review-account-summary",
-        &p.map(|p| {
-            format!(
-                "{} · {}",
-                progress::network(p.deployment.chain_id),
-                s.account
-                    .as_ref()
-                    .map(|v| format!("Account {}…{}", &v[..8], &v[v.len() - 4..]))
-                    .unwrap_or_else(|| {
-                        if !storage_wallet.is_empty() {
-                            "Connect for moderation payments".into()
-                        } else if s.wallet_refresh_running || s.wallet_refresh_pending {
-                            "Checking the selected wallet's current account and network…".into()
-                        } else if let Some(code) = s.wallet_error {
-                            progress::explain(a, code, &presentation::error(code))
-                        } else {
-                            "Connect your payment account".into()
-                        }
-                    })
-            )
-        })
-        .unwrap_or_else(|| "Choose your publishing source before paying.".into()),
-    );
     text("review-cost", &review_cost(&s));
     let closed = s
         .funding
@@ -612,25 +546,19 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
     hidden("custom-format-field", value("mimechoice") != "custom");
 
     text("loadguidelines", "Retry guidelines");
-    let r = s.journey.readiness;
     let capacity_blocked = s.profile.is_some() && s.account.is_some() && !r.journal;
     hidden("records-limit-note", !capacity_blocked);
 
-    hidden(
-        "approve",
-        !r.verified || r.has_allowance || (r.submitted && !input("resubmit").checked()),
-    );
-    hidden(
-        "submit",
-        !r.verified || !r.has_allowance || (r.submitted && !input("resubmit").checked()),
-    );
+    let blocked = followup || !r.verified || (r.submitted && !resubmit);
+    hidden("approve", blocked || r.has_allowance);
+    hidden("submit", blocked || !r.has_allowance);
     let _ = el("approve").set_attribute("data-primary", "true");
     let _ = el("submit").set_attribute("data-primary", "true");
-    for (id, pending) in [
+    for (id, manual) in [
         ("approvalreceipt", r.approval_manual),
         ("submissionreceipt", r.submission_manual),
     ] {
-        let destination = el(if pending {
+        let destination = el(if manual {
             "payment-recovery-action"
         } else {
             "payment-receipt-controls"
@@ -642,49 +570,23 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         {
             let _ = destination.append_child(&button);
         }
+        let primary = manual && (id == "approvalreceipt" || !r.approval_open);
+        let _ = button.set_attribute("data-primary", if primary { "true" } else { "false" });
     }
     hidden("approvalreceipt", !r.approval_open);
-    text("approvalreceipt", "Check payment");
-    text(
-        "submissionreceipt",
-        if r.receipt_status == Some(receipt::Status::Checking) {
-            "Checking payment…"
-        } else {
-            "Check payment"
-        },
-    );
-    let _ = el("approvalreceipt").set_attribute(
-        "data-primary",
-        if r.approval_manual { "true" } else { "false" },
-    );
-    let _ = el("submissionreceipt").set_attribute(
-        "data-primary",
-        if !r.approval_open && r.submission_manual {
-            "true"
-        } else {
-            "false"
-        },
-    );
-    if r.approval_open || r.submission_open {
-        hidden("approve", true);
-        hidden("submit", true);
-    }
     hidden("submissionreceipt", !r.submission_open);
-    hidden(
-        "resubmit-label",
-        !r.submitted || s.profile.as_ref().is_some_and(|p| !p.purpose.is_standard()),
-    );
-    hidden(
-        "resubmit-options",
-        !r.submitted
-            || r.approval_open
-            || r.submission_open
-            || s.profile.as_ref().is_some_and(|p| !p.purpose.is_standard()),
-    );
-    if !r.approval_open
-        && !r.submission_open
-        && el("payment-followup").has_attribute("data-auto-open")
-    {
+    text("approvalreceipt", "Check payment");
+    let checking = r.receipt_status == Some(receipt::Status::Checking);
+    let label = if checking {
+        "Checking payment…"
+    } else {
+        "Check payment"
+    };
+    text("submissionreceipt", label);
+    let no_repeat = !r.submitted || p.is_some_and(|p| !p.purpose.is_standard());
+    hidden("resubmit-label", no_repeat);
+    hidden("resubmit-options", no_repeat || followup);
+    if !followup && el("payment-followup").has_attribute("data-auto-open") {
         let _ = el("payment-followup").remove_attribute("open");
         let _ = el("payment-followup").remove_attribute("data-auto-open");
     }
@@ -745,12 +647,11 @@ pub(super) fn render(a: &Rc<RefCell<App>>) {
         text("payment-state", &status.message());
         hidden("payment-state", false);
     } else {
-        let payment_message =
-            if r.last_attempt.is_some() && !r.approval_open && !r.submission_open && !s.busy {
-                ""
-            } else {
-                payment_message
-            };
+        let payment_message = if r.last_attempt.is_some() && !followup && !s.busy {
+            ""
+        } else {
+            payment_message
+        };
         text("payment-state", payment_message);
         hidden("payment-state", payment_message.is_empty());
     }
@@ -855,8 +756,7 @@ fn flush_observation(a: &Rc<RefCell<App>>) {
     if !doc().hidden()
         && !a.borrow().busy
         && a.borrow().journey.pending_render
-        && !a.borrow().journey.pointer_down.get()
-        && !a.borrow().journey.key_down.get()
+        && !a.borrow().journey.interaction.held()
         && !interactive_focus()
     {
         a.borrow_mut().journey.pending_render = false;
@@ -885,24 +785,14 @@ pub(super) fn request_summary(r: &Value, display: Option<&swarm_core::Display>) 
             .as_str()
             .and_then(|v| Uint256::decimal(v).ok())
     };
+    let amount = amount
+        .map(|v| short_amount(v, display))
+        .unwrap_or_else(|| "unavailable amount".into());
     let effect = match action {
-        "approve" => format!(
-            "Approve exactly {} · permission only",
-            amount
-                .map(|v| short_amount(v, display))
-                .unwrap_or_else(|| "unavailable amount".into())
-        ),
-        "submit" => format!(
-            "Pay {} and submit for moderation",
-            amount
-                .map(|v| short_amount(v, display))
-                .unwrap_or_else(|| "unavailable amount".into())
-        ),
+        "approve" => format!("Approve exactly {amount} · permission only"),
+        "submit" => format!("Pay {amount} and submit for moderation"),
         "remove" => format!(
-            "Pay {} to request removal of Case {} at {}",
-            amount
-                .map(|v| short_amount(v, display))
-                .unwrap_or_else(|| "unavailable amount".into()),
+            "Pay {amount} to request removal of Case {} at {}",
             r["intent"]["targetCaseId"].as_str().unwrap_or(""),
             r["intent"]["targetModeration"].as_str().unwrap_or("")
         ),
@@ -1059,18 +949,14 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
         el(toggle).add_event_listener_with_callback("change", expand.as_ref().unchecked_ref())?;
         expand.forget();
     }
-    let state = a.clone();
-    let setup = Closure::<dyn FnMut()>::new(move || {
+    listen(a, el("description-setup"), "click", |state, _| {
         if !state.borrow().busy && storage::next_action().is_err() {
             text(
                 "description-feedback",
                 "Storage unavailable. Save your draft before reloading.",
             );
         }
-    });
-    el("description-setup")
-        .add_event_listener_with_callback("click", setup.as_ref().unchecked_ref())?;
-    setup.forget();
+    })?;
     let automatic = a.clone();
     let visible = a.clone();
     let resume = Closure::<dyn FnMut()>::new(move || refresh_visible_history(&visible));
@@ -1084,70 +970,7 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
             30000,
         )?;
     tick.forget();
-    for event in [
-        "pointerdown",
-        "pointermove",
-        "pointerup",
-        "pointercancel",
-        "keyup",
-        "visibilitychange",
-        "wheel",
-        "scroll",
-        "keydown",
-        "focusin",
-        "input",
-        "change",
-        "selectionchange",
-    ] {
-        let (revision, pointer, key) = {
-            let s = a.borrow();
-            let j = &s.journey;
-            (
-                j.interaction.clone(),
-                j.pointer_down.clone(),
-                j.key_down.clone(),
-            )
-        };
-        let changed = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
-            revision.set(revision.get().wrapping_add(1));
-            match event.type_().as_str() {
-                "pointerdown" => pointer.set(true),
-                "pointerup" | "pointercancel" => pointer.set(false),
-                "keydown" => key.set(true),
-                "keyup" => key.set(false),
-                "visibilitychange" => {
-                    pointer.set(false);
-                    key.set(false);
-                }
-                _ => {}
-            }
-        });
-        doc().add_event_listener_with_callback_and_bool(
-            event,
-            changed.as_ref().unchecked_ref(),
-            true,
-        )?;
-        changed.forget();
-    }
-
-    let (revision, pointer, key) = {
-        let s = a.borrow();
-        let j = &s.journey;
-        (
-            j.interaction.clone(),
-            j.pointer_down.clone(),
-            j.key_down.clone(),
-        )
-    };
-    let blur = Closure::<dyn FnMut()>::new(move || {
-        pointer.set(false);
-        key.set(false);
-        revision.set(revision.get().wrapping_add(1));
-    });
-    web_sys::window()
-        .unwrap()
-        .add_event_listener_with_callback("blur", blur.as_ref().unchecked_ref())?;
-    blur.forget();
+    a.borrow().journey.interaction.clone().install()?;
     for event in ["focusout", "pointerup", "keyup", "selectionchange"] {
         let state = a.clone();
         let flush = Closure::<dyn FnMut()>::new(move || {
@@ -1164,9 +987,8 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
         )?;
         flush.forget();
     }
-    let state = a.clone();
-    let refresh = Closure::<dyn FnMut()>::new(move || {
-        if let Some((id, key)) = selected(&state) {
+    listen(a, el("refresh-publication"), "click", |state, _| {
+        if let Some((id, key)) = selected(state) {
             if let Some(key) = key {
                 state.borrow_mut().publication_target = Some(publications::Target {
                     key,
@@ -1178,12 +1000,8 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
                 dispatch(state.clone(), Action::ReadCase);
             }
         }
-    });
-    el("refresh-publication")
-        .add_event_listener_with_callback("click", refresh.as_ref().unchecked_ref())?;
-    refresh.forget();
-    let state = a.clone();
-    let navigation = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
+    })?;
+    listen(a, el("app"), "click", |state, e| {
         let target = e.target().and_then(|v| v.dyn_into::<Element>().ok());
         if let Some(control) = target.as_ref() {
             if control.id() == "review-guidelines-link" {
@@ -1194,7 +1012,7 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
             }
             if control.id() == "own-bee-setup" {
                 e.prevent_default();
-                show(&state, View::Source, true);
+                show(state, View::Source, true);
                 focus("beeendpoint");
                 return;
             }
@@ -1203,7 +1021,7 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
                 && !el("content-upload-actions").has_attribute("hidden")
             {
                 e.prevent_default();
-                show(&state, View::Editor, true);
+                show(state, View::Editor, true);
                 focus("uploadcontent");
                 return;
             }
@@ -1213,13 +1031,13 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
                 return;
             }
             if control.id() == "review-start" {
-                show(&state, View::Editor, true);
+                show(state, View::Editor, true);
                 dispatch(state.clone(), Action::PreviewDraft);
                 return;
             }
             if control.id() == "review-inspect" {
                 e.prevent_default();
-                validation::inspect(&state);
+                validation::inspect(state);
                 return;
             }
         }
@@ -1247,31 +1065,26 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
         if prepare {
             dispatch(state.clone(), Action::PreviewDraft);
         } else {
-            show(&state, view, true);
+            show(state, view, true);
         }
-    });
-    el("app").add_event_listener_with_callback("click", navigation.as_ref().unchecked_ref())?;
-    navigation.forget();
+    })?;
     for (id, reference) in [("choose-file", false), ("choose-reference", true)] {
-        let state = a.clone();
-        let change = Closure::<dyn FnMut()>::new(move || {
+        listen(a, el(id), "click", move |state, _| {
             if !state.borrow().busy && state.borrow().journey.reference_route != reference {
                 state.borrow_mut().journey.reference_route = reference;
-                content::cancel_external(&state);
+                content::cancel_external(state);
                 text("content-feedback", "");
                 text("prepare-feedback", "");
-                authoring::save_tab(&state);
-                validation::refresh(&state);
-                progress::render(&state);
+                authoring::save_tab(state);
+                validation::refresh(state);
+                progress::render(state);
                 focus(if reference {
                     "reference-entry"
                 } else {
                     "contentfile"
                 });
             }
-        });
-        el(id).add_event_listener_with_callback("click", change.as_ref().unchecked_ref())?;
-        change.forget();
+        })?;
     }
     let hash = web_sys::window()
         .unwrap()

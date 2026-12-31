@@ -5,6 +5,12 @@
     feature = "browser-check"
 ))]
 pub(crate) mod coordination;
+#[cfg(any(
+    feature = "publisher",
+    feature = "moderator",
+    feature = "browser-check"
+))]
+pub(crate) mod interaction;
 pub(crate) mod official;
 #[cfg(any(
     feature = "publisher",

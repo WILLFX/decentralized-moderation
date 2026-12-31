@@ -705,25 +705,20 @@ pub(super) fn download(a: &Rc<RefCell<App>>) -> Result<String> {
     Ok(message.into())
 }
 pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
-    let state = a.clone();
-    let local_ack = Closure::<dyn FnMut()>::new(move || {
+    listen(a, el("localack"), "change", |state, _| {
         if let Some(local) = &mut state.borrow_mut().content.local {
             local.acknowledged = input("localack")
                 .checked()
                 .then(|| authoring::local_identity(&local.reference));
         }
-        progress::render(&state);
-    });
-    el("localack")
-        .add_event_listener_with_callback("change", local_ack.as_ref().unchecked_ref())?;
-    local_ack.forget();
+        progress::render(state);
+    })?;
     for (id, event) in [
         ("reference-entry", "input"),
         ("entry-collection", "change"),
         ("entry-external", "change"),
     ] {
-        let state = a.clone();
-        let update = Closure::<dyn FnMut()>::new(move || {
+        listen(a, el(id), event, |state, _| {
             if state.borrow().busy {
                 return;
             }
@@ -744,14 +739,11 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
             drop(s);
             text("content-feedback", "");
             text("prepare-feedback", "");
-            authoring::save_tab(&state);
-            progress::render(&state);
-        });
-        el(id).add_event_listener_with_callback(event, update.as_ref().unchecked_ref())?;
-        update.forget();
+            authoring::save_tab(state);
+            progress::render(state);
+        })?;
     }
-    let state = a.clone();
-    let keep = Closure::<dyn FnMut()>::new(move || {
+    listen(a, el("keep-content"), "click", |state, _| {
         if state.borrow().busy {
             return;
         }
@@ -782,27 +774,21 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
         for id in ["content-feedback", "prepare-feedback", "format-help"] {
             text(id, "");
         }
-        authoring::save_tab(&state);
-        validation::refresh(&state);
-        progress::render(&state);
-    });
-    el("keep-content").add_event_listener_with_callback("click", keep.as_ref().unchecked_ref())?;
-    keep.forget();
-    let state = a.clone();
-    let ack = Closure::<dyn FnMut()>::new(move || {
+        authoring::save_tab(state);
+        validation::refresh(state);
+        progress::render(state);
+    })?;
+    listen(a, el("contentack"), "change", |state, _| {
         state.borrow_mut().content.acknowledged = if input("contentack").checked() {
             Some(authoring::inspection_identity())
         } else {
             None
         };
         state.borrow_mut().content.ack_reason = None;
-        progress::render(&state);
-    });
-    el("contentack").add_event_listener_with_callback("change", ack.as_ref().unchecked_ref())?;
-    ack.forget();
+        progress::render(state);
+    })?;
 
-    let state = a.clone();
-    let next = Closure::<dyn FnMut()>::new(move || {
+    listen(a, el("uploadcontent"), "click", |state, _| {
         if state.borrow().busy {
             return;
         }
@@ -819,9 +805,7 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
         } else {
             dispatch(state.clone(), Action::UploadContent);
         }
-    });
-    el("uploadcontent").add_event_listener_with_callback("click", next.as_ref().unchecked_ref())?;
-    next.forget();
+    })?;
     let state = a.clone();
     let storage_changed = Closure::<dyn FnMut()>::new(move || progress::render(&state));
     doc().add_event_listener_with_callback(
@@ -829,8 +813,7 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
         storage_changed.as_ref().unchecked_ref(),
     )?;
     storage_changed.forget();
-    let state = a.clone();
-    let open = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
+    listen(a, el("contentviewer"), "click", |state, e| {
         if state.borrow().busy {
             e.prevent_default();
             return;
@@ -840,7 +823,7 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
             Ok((url, key)) => {
                 el("contentviewer").set_attribute("href", &url).unwrap();
                 state.borrow_mut().content.requested = Some(key);
-                progress::render(&state);
+                progress::render(state);
             }
             Err(code) => {
                 e.prevent_default();
@@ -849,11 +832,8 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
                 validation::action_error(Action::CheckContent, code);
             }
         }
-    });
-    el("contentviewer").add_event_listener_with_callback("click", open.as_ref().unchecked_ref())?;
-    open.forget();
-    let state = a.clone();
-    let accept = Closure::<dyn FnMut()>::new(move || {
+    })?;
+    listen(a, el("accept-external"), "click", |state, _| {
         if state.borrow().busy {
             return;
         }
@@ -872,7 +852,7 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
             if state.borrow().content.mismatch && reference().ok().as_ref() == Some(&address) {
                 return;
             }
-            activate(&state, &address, collection);
+            activate(state, &address, collection);
         }
         let mut s = state.borrow_mut();
         s.content.requested = None;
@@ -886,12 +866,9 @@ pub(super) fn bind(a: &Rc<RefCell<App>>) -> std::result::Result<(), JsValue> {
             );
         }
         drop(s);
-        progress::render(&state);
+        progress::render(state);
         let _ = input("contentack").focus();
-    });
-    el("accept-external")
-        .add_event_listener_with_callback("click", accept.as_ref().unchecked_ref())?;
-    accept.forget();
+    })?;
     Ok(())
 }
 pub(super) fn render(a: &Rc<RefCell<App>>) {

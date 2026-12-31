@@ -20,6 +20,7 @@ mod storage;
 mod transfers;
 mod validation;
 use crate::browser::{
+    interaction::listen,
     transport::{as_str, rpc},
     wallet, BrowserResult as Result,
 };
@@ -399,12 +400,10 @@ fn context(a: &Rc<RefCell<App>>) -> Result<(ModeratorProfile, String, u64)> {
     ))
 }
 fn bind(a: &Rc<RefCell<App>>, id: &str, action: Action, event: &str) {
-    let state = a.clone();
-    let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| dispatch(state.clone(), action));
-    el(id)
-        .add_event_listener_with_callback(event, cb.as_ref().unchecked_ref())
-        .unwrap();
-    cb.forget();
+    listen(a, el(id), event, move |state, _| {
+        dispatch(state.clone(), action)
+    })
+    .unwrap();
 }
 // Invalidate evidence before releasing the UI. A receipt reconciliation owns
 // the journal lock until it finishes, including any save already in progress.
@@ -1515,11 +1514,10 @@ fn mount() -> std::result::Result<(), JsValue> {
     setup::official(&a).map_err(JsValue::from_str)?;
     authoring::restore_tab(&a);
     content::bind(&a)?;
-    let state = a.clone();
-    let stop = Closure::<dyn FnMut()>::new(move || cancel_read(&state, false));
-    el("stop-read").add_event_listener_with_callback("click", stop.as_ref().unchecked_ref())?;
-    stop.forget();
-    let wrong_draft = Closure::<dyn FnMut()>::new(move || {
+    listen(&a, el("stop-read"), "click", |state, _| {
+        cancel_read(state, false)
+    })?;
+    listen(&a, el("draftfile"), "change", |_, _| {
         let wrong = input("draftfile")
             .files()
             .and_then(|f| f.get(0))
@@ -1534,10 +1532,7 @@ fn mount() -> std::result::Result<(), JsValue> {
                 ""
             },
         );
-    });
-    el("draftfile")
-        .add_event_listener_with_callback("change", wrong_draft.as_ref().unchecked_ref())?;
-    wrong_draft.forget();
+    })?;
     presentation::bind_requests(&a)?;
     publications::bind(&a)?;
     for (id, action, event) in [
@@ -1608,33 +1603,30 @@ fn mount() -> std::result::Result<(), JsValue> {
         "contenttype",
         "source",
     ] {
-        let state = a.clone();
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+        listen(&a, el(id), "input", move |state, _| {
             if state
                 .borrow()
                 .checking
                 .is_some_and(|(_, op, _)| op != Action::OpenPublication)
             {
-                cancel_read(&state, false);
+                cancel_read(state, false);
             }
             if !state.borrow().busy {
-                content::description_changed(&state);
+                content::description_changed(state);
                 if id == "contenttype" {
                     state.borrow_mut().format_chosen = true;
                 }
-                invalidate_review(&state);
-                authoring::save_tab(&state);
-                if context(&state).is_ok() {
-                    let _ = presentation::render_history(&state);
+                invalidate_review(state);
+                authoring::save_tab(state);
+                if context(state).is_ok() {
+                    let _ = presentation::render_history(state);
                 }
-                if context(&state).is_ok() {
-                    let _ = publications::render(&state);
+                if context(state).is_ok() {
+                    let _ = publications::render(state);
                 }
-                progress::render(&state);
+                progress::render(state);
             }
-        });
-        el(id).add_event_listener_with_callback("input", cb.as_ref().unchecked_ref())?;
-        cb.forget();
+        })?;
     }
     for id in [
         "fee",
@@ -1645,8 +1637,7 @@ fn mount() -> std::result::Result<(), JsValue> {
         "historyfile",
         "archivefile",
     ] {
-        let state = a.clone();
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+        listen(&a, el(id), "input", move |state, _| {
             if state.borrow().busy {
                 return;
             }
@@ -1663,20 +1654,17 @@ fn mount() -> std::result::Result<(), JsValue> {
             }
             text("case", "Evidence cleared after input changed.");
             drop(s);
-            progress::render(&state);
-        });
-        el(id).add_event_listener_with_callback("input", cb.as_ref().unchecked_ref())?;
-        cb.forget();
+            progress::render(state);
+        })?;
     }
     for id in ["beeendpoint", "beebatch", "beeauth", "contentgateway"] {
-        let state = a.clone();
-        let cb = Closure::<dyn FnMut()>::new(move || {
+        listen(&a, el(id), "input", move |state, _| {
             if state.borrow().busy {
                 return;
             }
             validation::field(id, None);
             if id == "contentgateway" {
-                content::gateway_changed(&state);
+                content::gateway_changed(state);
             } else {
                 // Never use the old credentials with an edited endpoint.
                 state.borrow_mut().upload = None;
@@ -1685,25 +1673,12 @@ fn mount() -> std::result::Result<(), JsValue> {
                     "Apply the changed Bee settings before uploading.",
                 );
             }
-            progress::render(&state);
-        });
-        el(id).add_event_listener_with_callback("input", cb.as_ref().unchecked_ref())?;
-        cb.forget();
+            progress::render(state);
+        })?;
     }
-    for id in ["contentack", "resubmit"] {
-        let state = a.clone();
-        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-            progress::render(&state);
-        });
-        el(id).add_event_listener_with_callback("change", cb.as_ref().unchecked_ref())?;
-        cb.forget();
+    for id in ["contentack", "resubmit", "ack"] {
+        listen(&a, el(id), "change", |state, _| progress::render(state))?;
     }
-    let state = a.clone();
-    let ack = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-        progress::render(&state);
-    });
-    el("ack").add_event_listener_with_callback("change", ack.as_ref().unchecked_ref())?;
-    ack.forget();
     journey::bind(&a)?;
     progress::render(&a);
     Ok(())

@@ -44,21 +44,16 @@ pub(super) fn mount_history(app: &Rc<RefCell<App>>) {
         ));
         list.append_child(&card).unwrap();
         bind(
-            app.clone(),
+            app,
             &format!("return-{i}"),
             Command::Stake("withdraw", Some(i)),
         );
     }
-    let state = app.clone();
-    let retry = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
-        if !state.borrow().busy && state.borrow().controls.pending.is_none() {
-            discover(&state);
+    listen(app, "retry-earlier", "click", |app, _| {
+        if !app.borrow().busy && app.borrow().controls.pending.is_none() {
+            discover(app);
         }
     });
-    element("retry-earlier")
-        .add_event_listener_with_callback("click", retry.as_ref().unchecked_ref())
-        .unwrap();
-    retry.forget();
 }
 
 pub(super) fn discover(app: &Rc<RefCell<App>>) {

@@ -35,9 +35,18 @@ struct Row {
     matched: Vec<String>,
     approvals: Vec<(String, String)>,
     description: Description,
-    error: Option<&'static str>,
-    link: Option<String>,
-    checked: Option<(SourceBlock, f64)>,
+    check: ListingCheck,
+}
+#[derive(Clone)]
+enum ListingCheck {
+    Unchecked,
+    Listed {
+        block: SourceBlock,
+        content: String,
+        collection: Option<String>,
+    },
+    Removed(SourceBlock),
+    Failed(&'static str),
 }
 #[derive(Clone)]
 struct Query {
@@ -153,13 +162,8 @@ fn cancel(app: &Shared) {
     if !matches!(task, Some(Task::Row(_) | Task::Page)) {
         a.stop_discovery(Ahead::Incomplete);
     }
-    let next = a.generation.get().wrapping_add(1);
-    a.generation.set(next);
-    a.busy = None;
-    if let Some(s) = &mut a.session {
-        s.reader.expected = next;
-    }
     drop(a);
+    clear_listing_check(app);
     refresh(app);
     text(
         app,
@@ -222,25 +226,15 @@ fn bind_focus_intent(app: &Shared) -> std::result::Result<(), JsValue> {
 // Revoke the old row read before clearing its visible evidence. Its cloned
 // Reader keeps the old expected generation and cannot publish a late result.
 fn clear_listing_check(app: &Shared) {
-    let count = {
-        let mut a = app.borrow_mut();
-        let next = a.generation.get().wrapping_add(1);
-        a.generation.set(next);
-        a.busy = None;
-        if let Some(s) = a.session.as_mut() {
-            s.reader.expected = next;
-            for row in &mut s.rows {
-                row.link = None;
-                row.checked = None;
-                row.error = None;
-            }
-            s.rows.len()
-        } else {
-            0
+    let mut a = app.borrow_mut();
+    let next = a.generation.get().wrapping_add(1);
+    a.generation.set(next);
+    a.busy = None;
+    if let Some(s) = &mut a.session {
+        s.reader.expected = next;
+        for row in &mut s.rows {
+            row.check = ListingCheck::Unchecked;
         }
-    };
-    for row in 0..count {
-        update_row(app, row);
     }
 }
 fn start_work<F, Fut>(app: Shared, task: Task, work: F)
@@ -555,7 +549,6 @@ fn scan(app: &Shared, mut next: Session) {
                     Ahead::Incomplete
                 };
                 if source_changed(code) {
-                    clear_listing_check(&app);
                     show_failure(&app, Task::Page, code);
                     refresh(&app);
                 } else if app.borrow().busy.is_none() {
@@ -675,9 +668,7 @@ async fn score(
         matched,
         approvals,
         description: Description::Queued,
-        error: None,
-        link: None,
-        checked: None,
+        check: ListingCheck::Unchecked,
     }))
 }
 
@@ -976,44 +967,48 @@ async fn page(app: Shared, forward: bool) -> Result<()> {
 
 async fn open(app: Shared, index: usize) -> Result<()> {
     let s = app.borrow().session.clone().ok_or("SEARCH_FIRST")?;
-    let row = s.rows.get(index).ok_or("INVALID_ROW")?.clone();
+    let row = s.rows.get(index).ok_or("INVALID_ROW")?;
     if s.blocked {
         return Err("INCOMPLETE_SEARCH_RESULT");
     }
-    let b = row.binding.clone();
+    // Only the authenticated description survives a refresh. Pin membership
+    // after the slow read, even if that read failed and the entry was removed.
+    let b = &row.binding;
+    let metadata = match &row.description {
+        Description::Ready(m) => Ok(m.clone()),
+        _ => read_metadata(&s.reader, b, true).await.map(Rc::new),
+    };
     let ctx = s.reader.begin(None).await?;
-    if persistent_binding(&s, &ctx, &row.entry, &row.topic).await? != b {
+    if persistent_binding(&s, &ctx, &row.entry, &row.topic).await? != *b {
         return Err("ENTRY_CONTEXT_CHANGED");
     }
-    if let Err(error) = membership(&s, &ctx, &b, &row.topic).await {
-        if error == "ENTRY_NO_LONGER_LISTED" {
-            s.reader.finish(&ctx).await?;
-            s.reader.live()?;
-            app.borrow_mut().session.as_mut().ok_or("CANCELLED")?.rows[index].checked =
-                Some((ctx.source.clone(), js_sys::Date::now()));
-        }
-        return Err(error);
-    }
-    let metadata = read_metadata(&s.reader, &b, true).await?;
-    let origin = content_origin()?;
-    let link = separate_content_url(
-        &s.profile.content_gateway,
-        &s.profile.access.content_path,
-        &b.content,
-        &origin,
-    )
-    .map_err(|e| e.0)?;
+    let status = membership(&s, &ctx, b, &row.topic).await;
     s.reader.finish(&ctx).await?;
     s.reader.live()?;
-    {
-        let mut a = app.borrow_mut();
-        let current = &mut a.session.as_mut().ok_or("CANCELLED")?.rows[index];
-        current.description = Description::Ready(Rc::new(metadata));
-        current.link = Some(link);
-        current.error = None;
-        current.checked = Some((ctx.source, js_sys::Date::now()));
-    }
-    update_row(&app, index);
+    let mut a = app.borrow_mut();
+    let current = a
+        .session
+        .as_mut()
+        .filter(|s| !s.blocked)
+        .and_then(|s| s.rows.get_mut(index))
+        .filter(|r| r.binding == *b && r.topic == row.topic && r.entry == row.entry)
+        .ok_or("CANCELLED")?;
+    current.check = match status {
+        Ok(()) => {
+            current.description = Description::Ready(metadata?);
+            let origin = content_origin()?;
+            let url = |path: &str| {
+                separate_content_url(&s.profile.content_gateway, path, &b.content, &origin)
+            };
+            ListingCheck::Listed {
+                block: ctx.source,
+                content: url(&s.profile.access.content_path).map_err(|e| e.0)?,
+                collection: url("bzz").ok(),
+            }
+        }
+        Err("ENTRY_NO_LONGER_LISTED") => ListingCheck::Removed(ctx.source),
+        Err(code) => return Err(code),
+    };
     Ok(())
 }
 

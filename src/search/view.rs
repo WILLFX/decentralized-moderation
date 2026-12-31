@@ -57,36 +57,26 @@ pub(super) fn source_changed(code: &str) -> bool {
     )
 }
 pub(super) fn show_failure(app: &Shared, task: Task, code: &'static str) {
-    let source_changed = source_changed(code);
-    if source_changed {
-        app.borrow_mut().stop_discovery(Ahead::Incomplete);
-        app.borrow().stop_descriptions();
-        if let Some(s) = &mut app.borrow_mut().session {
+    if source_changed(code) {
+        clear_listing_check(app);
+        let mut a = app.borrow_mut();
+        a.stop_discovery(Ahead::Incomplete);
+        a.stop_descriptions();
+        if let Some(s) = &mut a.session {
             s.blocked = true;
-            for r in &mut s.rows {
-                r.link = None;
-                r.checked = None;
-            }
         }
-    }
-    match task {
-        Task::Row(i) if !source_changed => {
-            if let Some(row) = app
-                .borrow_mut()
-                .session
-                .as_mut()
-                .and_then(|s| s.rows.get_mut(i))
-            {
-                row.error = Some(code);
-                row.link = None;
-                if code != "ENTRY_NO_LONGER_LISTED" {
-                    row.checked = None;
-                }
-            }
-            update_row(app, i);
+    } else if let Task::Row(i) = task {
+        if let Some(row) = app
+            .borrow_mut()
+            .session
+            .as_mut()
+            .and_then(|s| s.rows.get_mut(i))
+        {
+            row.check = ListingCheck::Failed(code);
         }
-        _ => text(app, "search-error", &message(code)),
+        return;
     }
+    text(app, "search-error", &message(code));
 }
 pub(super) fn refresh(app: &Shared) {
     refresh_summary(app);
@@ -233,15 +223,13 @@ pub(super) fn refresh_summary(app: &Shared) {
         );
     }
 }
-fn time(ms: f64) -> String {
-    js_sys::Date::new(&JsValue::from_f64(ms))
-        .to_iso_string()
-        .as_string()
-        .unwrap_or_default()
-        .replace('T', " ")
-        .trim_end_matches('Z')
-        .to_owned()
-        + " UTC"
+fn observed(block: &SourceBlock) -> String {
+    let date = js_sys::Date::new(&JsValue::from_f64(block.timestamp as f64 * 1000.0));
+    format!(
+        "block {} · {}",
+        block.number,
+        String::from(date.to_utc_string())
+    )
 }
 pub(super) fn render_rows(app: &Shared) {
     let root = element(app, "results");
@@ -419,78 +407,69 @@ pub(super) fn update_row(app: &Shared, i: usize) {
     let _ = element(app, &format!("result-{i}"))
         .set_attribute("aria-busy", if busy { "true" } else { "false" });
     action.set_class_name("secondary utility");
-    action.set_text_content(Some(if r.error.is_some() {
-        "Retry listing check"
-    } else {
-        "Refresh listing status"
+    use ListingCheck::*;
+    action.set_text_content(Some(match r.check {
+        Failed(_) | Removed(_) => "Retry listing check",
+        _ => "Refresh listing status",
     }));
-    let status = if busy {
-        "Checking current listing…".into()
-    } else if s.blocked {
-        "Couldn't check listing. Search again to retry.".into()
-    } else if let Some(e) = r.error {
-        if e == "ENTRY_NO_LONGER_LISTED" {
-            r.checked
-                .as_ref()
-                .map(|(_, at)| format!("No longer listed. Checked {}.", time(*at)))
-                .unwrap_or_else(|| "No longer listed".into())
-        } else if e == "ENTRY_CONTEXT_CHANGED" {
-            "The listing changed since this search. Run a fresh search.".into()
+    let (status, class) = match &r.check {
+        _ if busy => (
+            "Checking current listing…".into(),
+            "row-status callout info",
+        ),
+        _ if s.blocked => (
+            "Couldn't check listing. Search again to retry.".into(),
+            "row-status callout error",
+        ),
+        Listed { block, .. } => (
+            format!("Listed at {}.", observed(block)),
+            "row-status callout success",
+        ),
+        Removed(block) => (
+            format!("No longer listed at {}.", observed(block)),
+            "row-status callout warning",
+        ),
+        Failed("ENTRY_CONTEXT_CHANGED") => (
+            "The listing changed since this search. Run a fresh search.".into(),
+            "row-status callout error",
+        ),
+        Failed(_) => (
+            "Couldn't verify this listing. Retry the check. Content remains unavailable.".into(),
+            "row-status callout error",
+        ),
+        Unchecked => (
+            match r.description {
+                Description::Ready(_) => "Select this result to check its current listing.",
+                Description::Unavailable => "Description unavailable. Retry to verify this item.",
+                _ => "Listing found. Checking its description…",
+            }
+            .into(),
+            "row-status",
+        ),
+    };
+    let label = element(app, &format!("row-status-{i}"));
+    label.set_text_content(Some(&status));
+    label.set_class_name(class);
+    let (content, collection) = match &r.check {
+        Listed {
+            content,
+            collection,
+            ..
+        } if actionable && !busy => (Some(content), collection.as_ref()),
+        _ => (None, None),
+    };
+    for (kind, url) in [("open", content), ("collection", collection)] {
+        let id = format!("{kind}-{i}");
+        let link = element(app, &id);
+        if let Some(url) = url {
+            link.set_attribute("href", url).unwrap();
         } else {
-            "Couldn't verify this listing. Retry the check; content remains unavailable.".into()
+            let _ = link.remove_attribute("href");
         }
-    } else if let Some((_, at)) = &r.checked {
-        format!("Still listed · Checked {}.", time(*at))
-    } else if matches!(r.description, Description::Ready(_)) {
-        "Select this result to check its current listing.".into()
-    } else if matches!(r.description, Description::Unavailable) {
-        "Description unavailable. Retry to verify this item.".into()
-    } else {
-        "Listing found. Checking its description…".into()
-    };
-    text(app, &format!("row-status-{i}"), &status);
-    element(app, &format!("row-status-{i}")).set_class_name(if busy {
-        "row-status callout info"
-    } else if r.error == Some("ENTRY_NO_LONGER_LISTED") {
-        "row-status callout warning"
-    } else if r.error.is_some() || s.blocked {
-        "row-status callout error"
-    } else if r.checked.is_some() {
-        "row-status callout success"
-    } else {
-        "row-status"
-    });
-    let link = element(app, &format!("open-{i}"));
-    link.set_text_content(Some("Open content"));
-    hidden(app, &format!("open-{i}"), r.link.is_none() || !actionable);
-    if let Some(url) = &r.link {
-        link.set_attribute("href", url).unwrap();
-        link.set_attribute(
-            "aria-label",
-            &format!("Open {title} separately, result {position}"),
-        )
-        .unwrap();
-    } else {
-        let _ = link.remove_attribute("href");
+        hidden(app, &id, url.is_none());
     }
-    let collection = element(app, &format!("collection-{i}"));
-    let collection_url = if r.link.is_some() && actionable {
-        content_origin().ok().and_then(|origin| {
-            separate_content_url(
-                &s.profile.content_gateway,
-                "bzz",
-                &r.binding.content,
-                &origin,
-            )
-            .ok()
-        })
-    } else {
-        None
-    };
-    hidden(app, &format!("collection-{i}"), collection_url.is_none());
-    if let Some(url) = collection_url {
-        let _ = collection.set_attribute("href", &url);
-    } else {
-        let _ = collection.remove_attribute("href");
-    }
+    let _ = element(app, &format!("open-{i}")).set_attribute(
+        "aria-label",
+        &format!("Open {title} separately, result {position}"),
+    );
 }

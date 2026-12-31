@@ -173,7 +173,9 @@ export async function install(bindings, isolated) {
       if (status !== 'unlocked') element('account-details').open = true;
       if (status === 'missing') next = { action: 'setup', reason: 'Choose a storage passphrase or use your encrypted storage backup. Creating an account is free.', target: 'postage-password' };
       else if (status === 'locked') next = { action: 'unlock', reason: 'Unlock storage with your storage passphrase. MetaMask cannot unlock it.', target: 'postage-password' };
-      else next = await custody.run(async state => {
+      else next = await custody.run(async (state, save) => {
+        await recoverPrepared(state, save);
+        if (!current()) return;
         if (target) target.previous = Boolean(state.uploads?.[target.reference]);
         element('saved').disabled = !backupDownloaded && state.backupExported !== true; element('backup-ack').disabled = element('saved').disabled;
         element('backup').textContent = state.batches.length ? 'Save updated storage backup' : 'Save encrypted storage backup';
@@ -192,8 +194,8 @@ export async function install(bindings, isolated) {
         const quoteHost = element(hasBatch ? 'manage-new' : 'new-slot');
         if (element('quote').parentElement !== quoteHost) quoteHost.append(element('quote'));
         const request = pending(state);
-        if (request || volatileRequest) {
-          if (request) watchPayment(request);
+        if (request) {
+          watchPayment(request);
           funding.open = true;
           element('check').closest('details').open = true;
           return { action: 'payment', reason: request?.hash ? (paymentAttempts >= 12 ? 'Confirmation still unknown. Check storage payment.' : 'Storage payment submitted. Checking confirmation automatically. No second payment will be sent.') : 'Storage payment outcome is uncertain. Check its saved request before continuing.', target: 'postage-check' };
@@ -272,9 +274,13 @@ export async function install(bindings, isolated) {
     if (action.action === 'retry-check') { void refreshUploadState(); return; }
     if (action.action === 'payment' && !description) {
       void perform(async () => {
-        let id;
-        await custody.run(async state => { id = pending(state)?.id || volatileRequest?.id; requests(state); if (id) element('request').value = id; });
-        await reconcile(id || null);
+        const id = await custody.run(async (state, save) => {
+          await recoverPrepared(state, save, true);
+          const request = pending(state);
+          if (request) element('request').value = request.id;
+          return request?.id;
+        });
+        if (id) await reconcile(id);
       }, 'check'); return;
     }
     const details = document.getElementById(description ? 'review-storage' : 'content-storage-inline');
@@ -289,11 +295,13 @@ export async function install(bindings, isolated) {
   } });
   const element = id => document.getElementById(`postage-${id}`);
   const tell = message => { element(feedback).textContent = message; };
-  function invalidateQuote() {
+  function clearQuote() {
     clearTimeout(quoteTimer);
     quote = undefined;
-    element('pay').disabled = true;
-    element('authorization').disabled = true;
+    element('pay').disabled = element('authorization').disabled = true;
+  }
+  function invalidateQuote() {
+    clearQuote();
     if (uploadState.target === 'postage-pay' || descriptionState.target === 'postage-pay') {
       if (description) { descriptionState = waiting; notify(); }
       else publishState({action:'wait', reason:'Checking storage requirements…', target:'postage-status'});
@@ -398,29 +406,42 @@ export async function install(bindings, isolated) {
     }
     return BigInt('0x' + remaining);
   }
-  const pending = state => state.requests.find(request => ['prepared', 'unknown', 'sent'].includes(request.state));
+  const unresolved = request => ['prepared', 'unknown', 'sent'].includes(request.state);
+  const pending = state => state.requests.find(unresolved) || volatileRequest;
+  const savedHashes = r => [r.hash, r.replacementHash, ...(r.replacementHashes || []),
+    volatileRequest?.id === r.id ? volatileRequest.hash : null].filter(Boolean);
+  // Only a local preparation predates the durable "unknown" write before the wallet call.
+  async function recoverPrepared(state, save, refresh = false) {
+    const local = state.requests.filter(r => r.state === 'prepared' && r.imported === undefined && r.hash === null && !r.cancelAttempted &&
+      !r.receiptHash && volatileRequest?.id !== r.id && !savedHashes(r).length);
+    if (local.length) {
+      clearQuote();
+      for (const request of local) request.state = 'not-sent';
+      try { await save(); } catch (error) { custody.lock(); throw error; }
+    }
+    if (refresh || local.length) requests(state);
+  }
+  function savedRequest(state, id) {
+    const request = state.requests.find(r => r.id === id);
+    if (!request) throw new Error('Choose a saved storage request.');
+    if (request.payer !== request.quote.payer || request.quote.owner !== state.owner ||
+        request.target !== (request.kind === 'approve' ? TOKEN : POSTAGE) ||
+        request.data !== intentData(request.kind, request.quote)) throw new Error('Saved storage request does not match this account and purchase intent.');
+    return request;
+  }
   function requests(state) {
-    const select = element('request');
-    const selected = select.value;
-    select.replaceChildren();
-    for (const request of state.requests) {
-      const option = document.createElement('option');
-      option.value = request.id;
-      option.textContent = `${request.kind} · ${request.state} · ${request.hash || 'hash not saved'}`;
-      select.append(option);
+    function fill(select, records, label, fallback) {
+      const chosen = select.value;
+      select.replaceChildren();
+      for (const r of records) select.append(new Option(label(r), r.id));
+      if (records.some(r => r.id === chosen)) select.value = chosen;
+      else if (fallback) select.value = fallback.id;
     }
-    if ([...select.options].some(option => option.value === selected)) select.value = selected;
-    else if (pending(state)) select.value = pending(state).id;
-    const batches = element('batch');
-    const chosen = batches.value;
-    batches.replaceChildren();
-    for (const batch of state.batches) {
-      const option = document.createElement('option');
-      option.value = batch.id;
-      option.textContent = `${batch.id.slice(0, 12)}…${batch.replayOnly ? ' · recovered, retry only' : ''}`;
-      batches.append(option);
-    }
-    batches.value = state.batches.some(batch => batch.id === chosen) ? chosen : state.batches.at(-1)?.id || '';
+    const request = element('request');
+    const active = pending(state);
+    fill(request, state.requests, r => `${r.kind} · ${r.state} · ${r.hash || (r.state === 'not-sent' ? 'no transaction' : 'hash not saved')}`, active);
+    if (active && state.requests.some(r => r.id === request.value && r.state === 'not-sent')) request.value = active.id;
+    fill(element('batch'), state.batches, b => `${b.id.slice(0, 12)}…${b.replayOnly ? ' · recovered, retry only' : ''}`, state.batches.at(-1));
   }
   async function prepare(kind = 'create') {
     const version = walletVersion;
@@ -442,9 +463,7 @@ export async function install(bindings, isolated) {
   }
   async function readCost(kind, current) {
     const previous = quote;
-    quote = undefined;
-    clearTimeout(quoteTimer);
-    element('pay').disabled = true; element('authorization').disabled = true;
+    clearQuote();
     element('cost').textContent = 'Reading the current storage cost…';
     const chosenBatch = element('batch').value;
     const { payer } = await wallet();
@@ -453,12 +472,8 @@ export async function install(bindings, isolated) {
     if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error('Choose 1 to 365 days.');
     return custody.run(async (state, save, live) => {
       current();
-      if (state.requests.some(request => request.state === 'prepared' && request.imported !== true)) {
-        for (const request of state.requests) if (request.state === 'prepared' && request.imported !== true) request.state = 'not-sent';
-        await save(); // The send boundary always persists "unknown" before calling the wallet.
-      }
+      await recoverPrepared(state, save, true);
       current();
-      requests(state);
       if (!state.backupSaved || !element('saved').checked) throw new Error('Save your encrypted storage backup and acknowledge it before paying.');
       if (pending(state)) throw new Error('Check the pending storage payment before preparing another one.');
       const { block, pin } = await source();
@@ -570,8 +585,7 @@ export async function install(bindings, isolated) {
       element('request').value = request.id;
       tell(`${request.kind === 'approve' ? 'Spending approval' : request.kind === 'create' ? 'Storage purchase' : 'Storage renewal'} submitted. Checking confirmation automatically. No second payment will be sent.`);
     });
-    quote = undefined;
-    element('pay').disabled = true; element('authorization').disabled = true;
+    clearQuote();
     await followReceipt(sentId);
   }
   async function followReceipt(id) {
@@ -587,14 +601,12 @@ export async function install(bindings, isolated) {
     const suppliedHash = id ? '' : element('hash').value.trim();
     let nextPurchase;
     const result = await custody.run(async (state, save, live) => {
-      const request = state.requests.find(request => request.id === selected);
-      if (!request) throw new Error('Choose a saved storage request.');
-      const wasUnresolved = ['prepared', 'sent', 'unknown'].includes(request.state);
-      if (request.payer !== request.quote.payer || request.quote.owner !== state.owner ||
-          request.target !== (request.kind === 'approve' ? TOKEN : POSTAGE) ||
-          request.data !== intentData(request.kind, request.quote)) throw new Error('Saved storage request does not match this account and purchase intent.');
-      const savedHashes = [request.hash, request.replacementHash, ...(request.replacementHashes || []), volatileRequest?.id === request.id ? volatileRequest.hash : null].filter(Boolean);
-      const candidate = suppliedHash || request.replacementHash || savedHashes[0];
+      await recoverPrepared(state, save);
+      const request = savedRequest(state, selected);
+      if (request.state === 'not-sent') throw new Error('This storage request was not sent. Review the cost again if needed.');
+      const wasUnresolved = unresolved(request);
+      const hashes = savedHashes(request);
+      const candidate = suppliedHash || request.replacementHash || hashes[0];
       if (!candidate) {
         const inline=document.getElementById('content-storage-inline');
         if (panel.parentElement === inline) { inline.hidden=false; inline.open=true; }
@@ -603,7 +615,7 @@ export async function install(bindings, isolated) {
         throw new Error('No hash was saved for this request. Copy its transaction hash from wallet activity and check it here. No new payment will be sent.');
       }
       const txHash = hash(candidate);
-      const known = savedHashes.includes(txHash);
+      const known = hashes.includes(txHash);
       const { block } = await source();
       const receipt = await rpc('eth_getTransactionReceipt', [txHash]);
       if (!receipt) throw new Error('Storage transaction is still pending or unavailable. No new payment was sent.');
@@ -658,8 +670,7 @@ export async function install(bindings, isolated) {
       await save();
       if (volatileRequest?.id === request.id) volatileRequest = undefined;
       requests(state);
-      quote = undefined;
-      element('pay').disabled = true; element('authorization').disabled = true;
+      clearQuote();
       if (request.state === 'confirmed' && request.kind === 'approve') {
         if (wasUnresolved) nextPurchase = { kind: request.quote.kind, payer: request.payer, total: request.quote.total };
         tell(wasUnresolved ? 'Spending approval confirmed. Storage has not been purchased yet. Checking the current purchase cost…' : 'This spending approval is already confirmed. It is not a storage purchase.');
@@ -687,11 +698,8 @@ export async function install(bindings, isolated) {
     const selected = element('request').value;
     const { provider, payer } = await wallet();
     return custody.run(async (state, save, live) => {
-      const request = state.requests.find(request => request.id === selected);
-      if (!request || !['unknown', 'sent'].includes(request.state) || request.payer !== payer) throw new Error('Choose an uncertain request belonging to this wallet.');
-      if (request.quote.owner !== state.owner || request.quote.payer !== payer ||
-          request.target !== (request.kind === 'approve' ? TOKEN : POSTAGE) ||
-          request.data !== intentData(request.kind, request.quote)) throw new Error('Saved storage request does not match its purchase intent.');
+      const request = savedRequest(state, selected);
+      if (!['unknown', 'sent'].includes(request.state) || request.payer !== payer) throw new Error('Choose an uncertain request belonging to this wallet.');
       const nonce = quantity(request.nonce);
       if (quantity(await rpc('eth_getTransactionCount', [payer, 'latest'])) > nonce) throw new Error('This nonce is already used. Find its transaction hash in your wallet and check that receipt.');
       const approved = isolated ? await isolated.confirmCancel(request) :
@@ -725,7 +733,7 @@ export async function install(bindings, isolated) {
         unlocked();
         if (contentAttempt && file !== selectedFile()) throw Error('File selection changed. Check the original file before retrying.');
       };
-      if (pending(state) || volatileRequest) throw Object.assign(new Error('Check the saved storage payment before continuing.'), { code: 'STORAGE_PAYMENT_REQUIRED' });
+      if (pending(state)) throw Object.assign(new Error('Check the saved storage payment before continuing.'), { code: 'STORAGE_PAYMENT_REQUIRED' });
       if (checkOnly && kind === 'file' && !retry && state.uploads?.[reference]) return Uint8Array.of(1);
       // Check again under the allocation lock. A different tab may have sent
       // these bytes since the last readiness check.
@@ -916,8 +924,7 @@ export async function install(bindings, isolated) {
     const selected = isolated?.storageAccount();
     document.getElementById('storage-connection').textContent = selected
       ? `Sepolia · ${selected.slice(0,8)}…${selected.slice(-4)} · storage only` : '';
-    quote = undefined;
-    element('authorization').disabled = element('pay').disabled = true;
+    clearQuote();
     element('network-status').textContent = isolated?.onSepolia() ? 'Connected to Sepolia for storage.' : 'Storage payments require Sepolia.';
     if (element('cost').textContent) element('cost').textContent = 'Wallet changed. Refresh the quote before paying.';
     if (!busy && !transferring) void refreshUploadState();
@@ -965,17 +972,22 @@ export async function install(bindings, isolated) {
     }
   }
   const password = () => { const value = element('password').value; element('password').value = ''; return value; };
-  async function showAccount(owner) {
-    await custody.run(async state => { requests(state); element('saved').checked = state.backupSaved === true && state.backupExported === true; element('saved').disabled = !state.backupExported; element('backup-ack').disabled = element('saved').disabled; });
+  async function showAccount(opening) {
+    await opening;
+    await custody.run(async (state, save) => {
+      await recoverPrepared(state, save, true);
+      element('saved').checked = state.backupSaved === true && state.backupExported === true;
+      element('saved').disabled = element('backup-ack').disabled = !state.backupExported;
+    });
     for (const id of ['status','checkout-status','backup-status','network-status','description-feedback','transaction-feedback']) {
       const node = id.endsWith('-feedback') ? document.getElementById(id) : element(id);
       if (/locked or changed|unlock (publishing )?storage|storage locked/i.test(node.textContent)) node.textContent = '';
     }
     tell('Storage unlocked. Your publication is kept.');
   }
-  action('create', async () => { await showAccount(await custody.create(password())); tell('Storage account created and unlocked. Download its encrypted backup before acknowledging it. No storage was purchased.'); });
-  action('unlock', async () => showAccount(await custody.unlock(password())));
-  element('lock').addEventListener('click', () => { custody.lock(); quote = undefined; element('pay').disabled = true; element('authorization').disabled = true; tell('Storage locked. Saved work is retained.'); void refreshUploadState(); });
+  action('create', async () => { await showAccount(custody.create(password())); tell('Storage account created and unlocked. Download its encrypted backup before acknowledging it. No storage was purchased.'); });
+  action('unlock', () => showAccount(custody.unlock(password())));
+  element('lock').addEventListener('click', () => { custody.lock(); clearQuote(); tell('Storage locked. Saved work is retained.'); void refreshUploadState(); });
   action('backup', async () => {
     const {raw, batches} = await custody.backup();
     const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' }));
@@ -1001,7 +1013,7 @@ export async function install(bindings, isolated) {
     const file = element('restore').files?.[0];
     element('restore').value = '';
     if (!file || file.size > 16 * 1024 * 1024 + 1024) throw new Error('Choose a supported storage backup.');
-    await showAccount(await custody.restore(await file.text(), password()));
+    await showAccount(custody.restore(await file.text(), password()));
     tell('Storage restored. Keep your backup. Restored batches can only retry saved uploads.');
   }, 'restore'));
   action('wallet', async () => {

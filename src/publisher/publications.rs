@@ -1,8 +1,6 @@
 //! Durable submission references, with fresh receipt and case checks on every open.
 use super::*;
-use swarm_core::moderator::{
-    decode_outcome_recovery, decode_schedule, CaseInfo, OutcomeRecovery, PairSchedule,
-};
+use swarm_core::moderator::{decode_outcome_recovery, CaseInfo, OutcomeRecovery, PairSchedule};
 
 #[derive(Clone)]
 pub(super) struct Target {
@@ -356,25 +354,17 @@ pub(super) async fn open(a: &Rc<RefCell<App>>) -> Result<()> {
     );
     read_case(a, id, Some(&record["intent"])).await
 }
+pub(super) fn claim(intent: &Value) -> Result<String> {
+    swarm_core::search::pair_hash(
+        as_str(&intent["contentHash"])?,
+        as_str(&intent["metaHash"])?,
+    )
+    .map_err(|_| "INVALID_INTENT")
+}
 pub(super) fn matches(case: &CaseInfo, topics: &[String], intent: &Value, who: &str) -> bool {
     let Some(expected) = intent["topics"].as_array() else {
         return false;
     };
-    let Some(content) = intent["contentHash"]
-        .as_str()
-        .and_then(|v| v.strip_prefix("0x"))
-        .and_then(|v| hex::decode(v).ok())
-    else {
-        return false;
-    };
-    let Some(metadata) = intent["metaHash"]
-        .as_str()
-        .and_then(|v| v.strip_prefix("0x"))
-        .and_then(|v| hex::decode(v).ok())
-    else {
-        return false;
-    };
-    let claim = swarm_core::keccak256_hex(&[content, metadata].concat());
     (if removal::is_intent(intent) {
         case.action_type == 1
             && intent["targetCaseId"]
@@ -384,7 +374,7 @@ pub(super) fn matches(case: &CaseInfo, topics: &[String], intent: &Value, who: &
     } else {
         case.action_type == 0 && case.target_case_id == Uint256::ZERO
     }) && case.submitter.eq_ignore_ascii_case(who)
-        && case.claim_key == claim
+        && claim(intent).is_ok_and(|key| key == case.claim_key)
         && case.content_hash == intent["contentHash"]
         && case.meta_hash == intent["metaHash"]
         && case.topic_count as usize == expected.len()
@@ -431,38 +421,48 @@ pub(super) fn stage(
 fn time(seconds: u64) -> String {
     String::from(js_sys::Date::new(&((seconds as f64) * 1000.0).into()).to_iso_string())
 }
-/// A pinned capability read may be unavailable on older deployments. Never infer
-/// irrecoverable expiry from age alone or an RPC failure.
-fn draw_status(case: &CaseInfo, height: u64, recovery: Option<&OutcomeRecovery>) -> String {
-    if let Some(r) = recovery {
-        if r.expired {
-            return if case.challenges == 0 {
-                "\nInitial draw expired; case unresolved. Current refund availability is shown below.".into()
-            } else {
-                "\nThe last completed outcome finalized after draw expiry. Ordinary settlement follows that fallback; it does not prove responsibility for the failed draw.".into()
-            };
-        }
+fn next_step(
+    case: &CaseInfo,
+    height: u64,
+    recovery: Option<&OutcomeRecovery>,
+    refund: Option<&str>,
+) -> String {
+    if let Some(amount) = refund {
+        let recipient = if case.action_type == 1 {
+            "removal requester"
+        } else {
+            "listing submitter"
+        };
+        return format!("Refund owed at this read: {amount}. Anyone can trigger payment to the {recipient} ({}). A later request needs a fresh check.", case.submitter);
     }
-    if case.phase != 3 || case.outcome_seed_block == 0 {
-        return String::new();
+    match case.phase {
+        5 => return "The moderation outcome is final. Later approvals or removals can change current listings.".into(),
+        6 => return "No submission refund remains owed at this read. There is no final moderation outcome.".into(),
+        3 if case.outcome_seed_block != 0 => {}
+        _ => return "Moderation is ongoing. Refresh this saved publication instead of submitting it again.".into(),
     }
+    // An unavailable capability or history read never proves expiry.
     let Some(r) = recovery else {
-        return "\nOriginal-hash recovery support could not be verified at this read. No expiry conclusion was accepted; refresh current evidence.".into();
+        return "Could not verify draw recovery or expiry. Refresh the evidence. No new submission fee is needed.".into();
     };
-    if r.cached() {
-        "\nOriginal draw hash saved. It remains drawable without an age limit; a draw still needs an explicit transaction.".into()
-    } else if height <= case.outcome_seed_block {
+    let action = if height <= case.outcome_seed_block {
         format!(
-            "\nOutcome draw waits for a block after original target {}.",
+            "Wait for a block after the draw target ({}).",
             case.outcome_seed_block
         )
-    } else if height <= r.recover_until {
-        format!("\nOriginal-hash recovery remains within its window through block {}, inclusive. A failed history read does not permit early expiry.", r.recover_until)
+    } else if r.cached() {
+        "The original hash is saved without a time limit. Anyone can submit the draw transaction."
+            .into()
+    } else if height < r.recover_until {
+        format!("Anyone can try to draw or save the original hash through block {} inclusive. A failed history read does not allow early expiry.", r.recover_until)
+    } else if height == r.recover_until {
+        "This is the last recovery block. A new draw would arrive too late. Refresh to check for a saved hash.".into()
     } else if case.challenges == 0 {
-        "\nOriginal-hash recovery ended without a saved hash. An explicit expiry call can make the case unresolved and its fee refundable; no refund is yet inferred.".into()
+        "Recovery ended without a saved hash. An explicit expiry transaction can make the case unresolved and its fee refundable. No refund is established yet.".into()
     } else {
-        format!("\nOriginal-hash recovery ended without a saved hash. An explicit expiry call can finalize the last completed outcome: {}. The case has not finalized merely because the boundary passed.", crate::browser::presentation::choice(case.action_type, case.preliminary))
-    }
+        format!("Recovery ended without a saved hash. An explicit expiry transaction can finalize the last completed outcome ({}). It is not final yet.", crate::browser::presentation::choice(case.action_type, case.preliminary))
+    };
+    format!("{action} No new submission fee is needed.")
 }
 pub(super) async fn read_case(
     a: &Rc<RefCell<App>>,
@@ -522,17 +522,7 @@ async fn read_case_inner(
     }
     let schedule = match schedule {
         Some(schedule) => schedule,
-        None => decode_schedule(
-            &io::view(
-                &p,
-                &ctx,
-                &p.deployment.moderation.address,
-                "pairScheduleOf(uint256)",
-                &id.abi(),
-            )
-            .await?,
-        )
-        .map_err(|e| e.0)?,
+        None => io::schedule(&p, &ctx, id).await?,
     };
     let target_contract = if case.action_type == 1 {
         Some(target.unwrap_or_else(|| p.deployment.moderation.address.clone()))
@@ -577,43 +567,37 @@ async fn read_case_inner(
     } else {
         crate::browser::presentation::choice(case.action_type, case.preliminary)
     };
-    let next = if owed != Uint256::ZERO {
-        if case.action_type == 1 {
-            "The refund goes to the account that requested removal. Anyone can trigger the transfer."
-        } else {
-            "The refund goes to the account that submitted this listing. Anyone can trigger the transfer."
-        }
-    } else if case.phase == 6 {
-        "No submission refund remains owed at this read. There is no final moderation outcome."
-    } else if case.phase == 5 {
-        "The moderation outcome is final. Current membership is reported separately because later removal or listing decisions can change it."
-    } else {
-        "The submission is still under moderation. Do not submit it again to refresh its status; return to this saved publication and read its current state."
+    let history = match recovery.as_ref() {
+        Some(r) if r.expired && case.challenges == 0 => "\nThe initial draw expired and the case became unresolved.",
+        Some(r) if r.expired => "\nThe last completed outcome became final after draw expiry. Ordinary settlement follows that fallback. It does not prove responsibility for the failed draw.",
+        _ => "",
     };
-    let draw = draw_status(
-        &case,
-        crate::browser::transport::quantity(as_str(&ctx.source["number"])?)?,
-        recovery.as_ref(),
-    );
     let completed = if [5, 6].contains(&case.phase) && case.finalized_at != 0 {
         format!("\nModeration completed: {}.", time(case.finalized_at))
     } else {
         String::new()
     };
     let height = crate::browser::transport::quantity(as_str(&ctx.source["number"])?)?;
+    let has_refund = owed != Uint256::ZERO;
     let refund = crate::browser::token_amounts::describe(owed, p.display.as_ref());
+    let due = has_refund.then_some(refund.as_str());
+    let next = next_step(&case, height, recovery.as_ref(), due);
+    let balance = if has_refund {
+        String::new()
+    } else {
+        format!("Refund owed: {refund}. Recipient {}.\n", case.submitter)
+    };
     let target_note = target_contract.as_ref().map(|target| {
         let ownership = if p.deployment.persistent.is_some() {
             format!(" Still listed under target: {}. Under another approval: {}.", owned.len(), listed - owned.len())
         } else { String::new() };
         format!("\nRemoval target: {target} / Case {}.{ownership} Current membership is not a count of rows deleted by this removal.",case.target_case_id)
     }).unwrap_or_default();
-    let body=format!("Case {id}\n{}\n{phase}{when}{draw}{completed}\n{} outcome: {decision}\nCurrent index membership: {listed} of {} submitted topics listed.{target_note}\nRefund owed: {refund}; recipient {}.\n{next}\nSource: block {height}, {}. Refresh for current evidence.\nContent: {}\nMetadata: {}",
-        crate::browser::presentation::question(&case),match case.phase {5=>"Final",4=>"Preliminary",_=>"No final"},case.topic_count,case.submitter,time(now),case.content_hash,case.meta_hash);
+    let body=format!("Case {id}\n{}\n{phase}{when}{history}{completed}\n{} outcome: {decision}\nCurrent index membership: {listed} of {} submitted topics listed.{target_note}\n{balance}{next}\nSource: block {height}, {}. Refresh for current evidence.\nContent: {}\nMetadata: {}",
+        crate::browser::presentation::question(&case),match case.phase {5=>"Final",4=>"Preliminary",_=>"No final"},case.topic_count,time(now),case.content_hash,case.meta_hash);
     if owner.is_some_and(|owner| !owner.current(a)) {
         return Err("CONTEXT_CHANGED");
     }
-    let publication_key = key;
     let title = a
         .borrow()
         .draft
@@ -626,7 +610,7 @@ async fn read_case_inner(
         .and_then(|d| serde_json::from_slice::<Value>(&d.bytes).ok())
         .and_then(|m| m["title"].as_str().map(str::to_owned));
     a.borrow_mut().journey.publication = Some(journey::Publication {
-        key: publication_key,
+        key,
         id: id.to_decimal(),
         title,
         phase: if matches!(case.phase, 4 | 5) {
@@ -638,24 +622,18 @@ async fn read_case_inner(
             "Listed topics: {listed} of {} submitted topics.{target_note}",
             case.topic_count
         ),
-        next: if owed != Uint256::ZERO {
-            format!("Refund owed at this read: {refund}. Recipient: {}. A later request needs a fresh check.",case.submitter)
-        } else if !draw.is_empty() {
-            "Review completion needs a permissionless operator transaction. This page watches for the result; no additional publication payment is needed.".into()
-        } else {
-            next.to_owned()
-        },
+        next,
         source: format!(
             "Checked at block {height} · {}. Refresh for current status.",
             time(now)
         ),
-        refund: owed != Uint256::ZERO,
+        refund: has_refund,
         verified: true,
     });
     if owner.is_none() {
         input("caseid").set_value(&id.to_decimal());
     }
-    a.borrow_mut().refund_ready = owed != Uint256::ZERO;
+    a.borrow_mut().refund_ready = has_refund;
     text("case", &body);
     if expected.is_some() {
         text(

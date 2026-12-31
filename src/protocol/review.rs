@@ -241,11 +241,16 @@ pub fn parse_metadata(
         return Err(CoreError("METADATA_TOO_LARGE"));
     }
     verify_reference(bytes, expected_reference)?;
-    let metadata: Metadata = serde_json::from_slice(without_initial_bom(bytes))
-        .map_err(|_| CoreError("INVALID_METADATA_JSON"))?;
+    // Serde also accepts positional arrays for structs. Require an object,
+    // leaving whitespace validation and duplicate keys to the typed decoder.
+    let json = without_initial_bom(bytes);
+    if !json.trim_ascii_start().starts_with(b"{") {
+        return Err(CoreError("INVALID_METADATA_JSON"));
+    }
+    let metadata: Metadata =
+        serde_json::from_slice(json).map_err(|_| CoreError("INVALID_METADATA_JSON"))?;
     if metadata.schema_version != 1
         || !metadata_field_issues(&metadata).is_empty()
-        || !(1..=5).contains(&topic_keys.len())
         || metadata.topics.len() != topic_keys.len()
     {
         return Err(CoreError("INVALID_METADATA_SCHEMA"));

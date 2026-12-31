@@ -141,16 +141,22 @@ pub(super) struct CaseRead {
     pub schedule: Option<PairSchedule>,
 }
 
+pub(super) async fn schedule(
+    p: &ModeratorProfile,
+    c: &Context,
+    id: Uint256,
+) -> Result<PairSchedule> {
+    let d = &p.deployment.moderation.address;
+    decode_schedule(&view(p, c, d, "pairScheduleOf(uint256)", &id.abi()).await?).map_err(|e| e.0)
+}
+
 pub(super) async fn case(p: &ModeratorProfile, c: &Context, id: Uint256) -> Result<CaseRead> {
     let d = &p.deployment.moderation.address;
     let case =
         decode_case(&view(p, c, d, "caseInfo(uint256)", &id.abi()).await?).map_err(|e| e.0)?;
     let owed = amount(&view(p, c, d, "refundOwed(uint256)", &id.abi()).await?)?;
     let schedule = if p.deployment.persistent.is_some() && needs_refund_evidence(&case) {
-        Some(
-            decode_schedule(&view(p, c, d, "pairScheduleOf(uint256)", &id.abi()).await?)
-                .map_err(|e| e.0)?,
-        )
+        Some(schedule(p, c, id).await?)
     } else {
         None
     };
@@ -359,21 +365,7 @@ pub(super) async fn submission_receipt(
         } else if !as_str(&l["topics"][2])?.eq_ignore_ascii_case(&format!("0x{:0>64}", &who[2..])) {
             return Err("SUBMISSION_MISMATCH");
         }
-        let mut bytes = hex::decode(
-            as_str(&intent["contentHash"])?
-                .strip_prefix("0x")
-                .ok_or("INVALID_INTENT")?,
-        )
-        .map_err(|_| "INVALID_INTENT")?;
-        bytes.extend(
-            hex::decode(
-                as_str(&intent["metaHash"])?
-                    .strip_prefix("0x")
-                    .ok_or("INVALID_INTENT")?,
-            )
-            .map_err(|_| "INVALID_INTENT")?,
-        );
-        let claim = swarm_core::keccak256_hex(&bytes);
+        let claim = super::publications::claim(intent)?;
         if !removing && l["data"] != claim {
             return Err("SUBMISSION_MISMATCH");
         }

@@ -88,6 +88,21 @@ pub fn select(profile: &ModeratorProfile, address: &str) -> Result<ModeratorProf
     Ok(p)
 }
 
+/// Sibling controllers may resolve existing work only.
+pub fn other_versions(profile: &ModeratorProfile) -> Result<Vec<ModeratorProfile>> {
+    let d = &profile.deployment;
+    let mut others = Vec::new();
+    for version in d.persistent.iter().flat_map(|family| &family.versions) {
+        let address = &version.moderation.address;
+        if !address.eq_ignore_ascii_case(&d.moderation.address) {
+            let mut other = select(profile, address)?;
+            other.purpose = crate::ProfilePurpose::ExistingWork;
+            others.push(other);
+        }
+    }
+    Ok(others)
+}
+
 pub fn runtime_pins(d: &Deployment) -> Vec<&ContractPin> {
     let mut pins = vec![&d.moderation, &d.stakes, &d.index, &d.token];
     if let Some(p) = &d.persistent {

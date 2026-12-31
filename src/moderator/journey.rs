@@ -631,29 +631,38 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
             "Workspace"
         },
     );
-    text(
-        "case-title",
-        &e.map(|e| {
-            app.controls
-                .reading
-                .as_ref()
-                .and_then(|r| r.review.as_ref())
-                .and_then(|r| r.metadata.as_ref())
-                .map(|m| format!("{} · Case {}", m.title, e.snapshot.case_id))
-                .unwrap_or_else(|| format!("Case {}", e.snapshot.case_id))
-        })
-        .or_else(|| {
-            j.follow_case.map(|id| {
-                if app.controls.case_loading {
-                    format!("Looking up case {id}")
-                } else {
-                    format!("Case {id}")
-                }
-            })
-        })
-        .unwrap_or_else(|| "Case workspace".into()),
-    );
     removal_status(app, e);
+    let reading = app.controls.reading.as_ref();
+    let header = e.map(|e| {
+        let s = &e.snapshot;
+        let profile: &ModeratorProfile = app.profile.as_ref().unwrap();
+        (profile, s.case_id, &s.case, e.target_moderation.as_deref())
+    }).or_else(|| reading.map(|r| (&r.profile, r.case.id, &r.case.case, r.case.target_moderation.as_deref())));
+    if let Some((profile, id, case, target)) = header {
+        let contract = &profile.deployment.moderation.address;
+        let meta = reading.filter(|r| r.case.id == id && deployment_id(&r.profile) == deployment_id(profile))
+            .and_then(|r| r.review.as_ref()?.metadata.as_ref());
+        let title = meta.map(|m| format!("{} · ", m.title)).unwrap_or_default();
+        text("case-title", &format!("{title}Case {id}"));
+        text("case-identity", &format!("Case {id} · {contract}"));
+        text("case-question", &view::question(case));
+        let topics = match meta {
+            Some(m) => format!("Topics: {}", m.topics.join(" · ")),
+            None if app.controls.review_loading => "Loading description and topic names…".into(),
+            None => "Topic names unavailable. Retry the review material.".into(),
+        };
+        text("case-topics", &topics);
+        if case.action_type == 1 {
+            text("removal-origin", &format!("Target approval: Case {} at {}", case.target_case_id, target.unwrap_or(contract)));
+        }
+    } else {
+        let title = match j.follow_case {
+            Some(id) if app.controls.case_loading => format!("Looking up case {id}"),
+            Some(id) => format!("Case {id}"),
+            None => "Case workspace".into(),
+        };
+        text("case-title", &title);
+    }
     let show_note = app.controls.reading.as_ref().is_some_and(|reading| {
         reading
             .review
@@ -672,34 +681,16 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
         public_case(app);
         return;
     }
+    if e.is_none() || !app.controls.case_current {
+        crate::browser::presentation::clear_tally(&element("case-tally"));
+    }
     if let Some(e) = e {
         let s = &e.snapshot;
         outcome(&s.case, s.source.number, app.controls.case_current);
-        text(
-            "case-identity",
-            &format!(
-                "Case {} · {}",
-                s.case_id,
-                app.profile.as_ref().unwrap().deployment.moderation.address
-            ),
-        );
-        text(
-            "case-topics",
-            &app.controls
-                .reading
-                .as_ref()
-                .and_then(|r| r.review.as_ref())
-                .and_then(|r| r.metadata.as_ref())
-                .map(|m| format!("Topics: {}", m.topics.join(" · ")))
-                .unwrap_or_else(|| {
-                    if app.controls.review_loading {
-                        "Description and topic names are loading separately."
-                    } else {
-                        "See Content and review documents for the publication material."
-                    }
-                    .into()
-                }),
-        );
+        if app.controls.case_current {
+            crate::browser::presentation::tally(element("case-tally"), app.profile.as_ref().unwrap(),
+                s.case_id, &s.case, &s.source, e.target_moderation.as_deref(), s.outcome_recovery.as_ref());
+        }
         let actions = case_actions(s, e.eligibility);
         hidden(
             "load-review",
@@ -761,18 +752,7 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
             "review-acknowledgements",
             !app.controls.case_current || recorded || ![1, 2].contains(&s.case.phase),
         );
-        let documents = element("review-documents");
-        let review_host = element(if recorded {
-            "review-reference-slot"
-        } else {
-            "review-first-slot"
-        });
-        if documents
-            .parent_element()
-            .is_none_or(|p| p.id() != review_host.id())
-        {
-            let _ = review_host.append_child(&documents);
-        }
+        review_slot(recorded);
         text(
             "unlock-saved-vote",
             if recorded {
@@ -781,7 +761,6 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
                 "Unlock private vote storage"
             },
         );
-        text("case-question", &view::question(&s.case));
         text(
             "case-state",
             &if app.controls.case_current {
@@ -790,22 +769,8 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
                 format!("Last verified: {}", view::phase_label(s))
             },
         );
-        let timing = if s.case.phase == 3 && s.outcome_recovery.as_ref().is_some_and(|r| r.cached())
-        {
-            format!(
-                "Original hash saved · no draw expiry · observed block {}",
-                s.source.number
-            )
-        } else if view::draw_window(s) != view::DrawWindow::Unarmed {
-            format!(
-                "Draw blocks {}–{} · observed {}",
-                s.case.outcome_seed_block.saturating_add(1),
-                s.outcome_recovery
-                    .as_ref()
-                    .map_or(s.case.outcome_seed_block.saturating_add(250), |r| r
-                        .recover_until),
-                s.source.number
-            )
+        let timing = if s.case.phase == 3 && s.case.outcome_seed_block != 0 {
+            "Waiting for review completion. No new vote is needed.".into()
         } else if s.case.phase == 3 {
             format!(
                 "Confirmed reveal deadline: {} (verified at block {}). Missing it can freeze your stake.",
@@ -817,14 +782,7 @@ pub(super) fn render_with(app: &App, journal: &Result<crate::moderator::requests
                 .map(|(label, n)| format!("{label}: {} (at this read)", moment(n)))
                 .unwrap_or_else(|| "No current phase deadline.".into())
         };
-        text(
-            "case-timing",
-            if s.case.phase == 3 && s.case.outcome_seed_block != 0 {
-                "Waiting for review completion. No new vote is needed."
-            } else {
-                &timing
-            },
-        );
+        text("case-timing", &timing);
         if recorded && s.vote.revealed == 0 && [1, 2].contains(&s.case.phase) {
             if !s.initial_committee_floor.known() {
                 text(
@@ -1121,19 +1079,6 @@ fn removal_status(app: &App, evidence: Option<&CaseEvidence>) {
     };
     hidden("removal-review", false);
     let c = &e.snapshot.case;
-    let target = e
-        .target_moderation
-        .as_deref()
-        .or_else(|| {
-            app.profile
-                .as_ref()
-                .map(|p| p.deployment.moderation.address.as_str())
-        })
-        .unwrap_or("Unknown source");
-    text(
-        "removal-origin",
-        &format!("Target approval: Case {} at {target}", c.target_case_id),
-    );
     let decision = match (c.phase, c.preliminary) {
         (5, 1) => "Removal approved.",
         (5, 2) => "Removal rejected.",
@@ -1141,44 +1086,24 @@ fn removal_status(app: &App, evidence: Option<&CaseEvidence>) {
         _ => "Removal review is still open.",
     };
     text("removal-decision", decision);
-    let result = if !app.controls.case_current {
-        text(
-            "removal-membership",
-            "Previous listing evidence is no longer current. Refresh listing status.",
-        );
-        None
-    } else {
-        match &e.removal_status {
-            Some(Ok(rows)) => Some(rows),
-            Some(Err(_)) => {
-                text(
-                    "removal-membership",
-                    "Current topic ownership could not be checked. This does not cancel the case or a recorded vote.",
-                );
-                None
-            }
-            None => {
-                text(
-                    "removal-membership",
-                    if e.target_moderation.is_some() {
-                        "Current topic ownership has not been checked. Load review documents or refresh listing status."
-                    } else {
-                        "This source does not expose approval ownership. Existing case and vote actions remain available."
-                    },
-                );
-                None
-            }
-        }
+    let (result, status) = match (&e.removal_status, app.controls.case_current) {
+        (_, false) => (None, "Previous listing evidence is stale. Refresh listing status."),
+        (Some(Ok(rows)), true) => (Some(rows), ""),
+        (Some(Err(_)), true) => (None, "Ownership check failed. The case and any recorded vote still stand."),
+        (None, true) if e.target_moderation.is_some() =>
+            (None, "Ownership not checked. Load review documents or refresh listing status."),
+        (None, true) => (None, "Ownership unavailable from this source. Case and vote actions remain available."),
     };
+    if result.is_none() {
+        text("removal-membership", status);
+    }
     if let Some(rows) = result {
-        let owned = rows
-            .iter()
-            .filter(|r| {
-                r.origin.as_ref().is_some_and(|o| {
-                    o.moderation.eq_ignore_ascii_case(target) && o.case_id == c.target_case_id
-                })
-            })
-            .count();
+        let target = e.target_moderation.as_deref()
+            .or_else(|| app.profile.as_ref().map(|p| p.deployment.moderation.address.as_str()));
+        let matches_target = |o: &swarm_core::versioning::Origin| {
+            target.is_some_and(|t| o.moderation.eq_ignore_ascii_case(t)) && o.case_id == c.target_case_id
+        };
+        let owned = rows.iter().filter(|r| r.origin.as_ref().is_some_and(matches_target)).count();
         let absent = rows.iter().filter(|r| r.origin.is_none()).count();
         let other = rows.len() - owned - absent;
         text(
@@ -1194,12 +1119,7 @@ fn removal_status(app: &App, evidence: Option<&CaseEvidence>) {
         for (i, r) in rows.iter().enumerate() {
             let status = match &r.origin {
                 None => "Not listed".into(),
-                Some(o)
-                    if o.moderation.eq_ignore_ascii_case(target)
-                        && o.case_id == c.target_case_id =>
-                {
-                    "Listed under the target approval".into()
-                }
+                Some(o) if matches_target(o) => "Listed under the target approval".into(),
                 Some(o) => format!(
                     "Listed under another approval: {} / Case {}",
                     o.moderation, o.case_id
@@ -2784,6 +2704,12 @@ fn public_status(app: &App, r: &Reading) {
     let stale = app.controls.public_stale || app.controls.reading_only || document().hidden()
         || monitor::freshness(source.timestamp, wall(), deadline) != monitor::Status::Verified;
     outcome(case, source.number, !stale);
+    if stale {
+        crate::browser::presentation::clear_tally(&element("case-tally"));
+    } else {
+        crate::browser::presentation::tally(element("case-tally"), &r.profile, r.case.id,
+            case, source, r.case.target_moderation.as_deref(), None);
+    }
     let phase = public_phase(case.phase);
     text("case-state", &if stale { format!("Last checked · {phase}") } else { phase.into() });
     text("case-timing", &format!("Public evidence checked {}", moment(source.timestamp)));
@@ -2795,6 +2721,14 @@ fn public_status(app: &App, r: &Reading) {
     }
 }
 
+fn review_slot(recorded: bool) {
+    let docs = element("review-documents");
+    let slot = element(if recorded { "review-reference-slot" } else { "review-first-slot" });
+    if docs.parent_element().is_none_or(|p| p.id() != slot.id()) {
+        let _ = slot.append_child(&docs);
+    }
+}
+
 fn public_case(app: &App) {
     let Some(r) = &app.controls.reading else {
         return;
@@ -2803,50 +2737,18 @@ fn public_case(app: &App) {
     public_status(app, r);
     hidden("case-empty", true);
     hidden("review-acknowledgements", true);
-    text(
-        "case-title",
-        &r.review
-            .as_ref()
-            .and_then(|v| v.metadata.as_ref())
-            .map(|m| format!("{} · Case {}", m.title, r.case.id))
-            .unwrap_or_else(|| format!("Case {}", r.case.id)),
-    );
-    text(
-        "case-identity",
-        &format!(
-            "Case {} · {}",
-            r.case.id, r.profile.deployment.moderation.address
-        ),
-    );
-    text(
-        "case-topics",
-        &r.review
-            .as_ref()
-            .and_then(|v| v.metadata.as_ref())
-            .map(|m| format!("Topics: {}", m.topics.join(" · ")))
-            .unwrap_or_else(|| {
-                if app.controls.review_loading {
-                    "Description and topic names are loading separately."
-                } else {
-                    "Topic names could not be authenticated; retry the review material."
-                }
-                .into()
-            }),
-    );
-    text("case-question", &view::question(&r.case.case));
-
-    text(
-        "next-step",
-        if app.wallet.connected {
-            "Only public evidence is available. Retry to check your participation."
-        } else if app.wallet.reconnect {
-            "Reconnect on Chiado to check this account’s vote and deadlines."
-        } else if [5, 6].contains(&r.case.case.phase) {
-            "Read the outcome above. Connect your account to check whether your vote still needs settlement."
-        } else {
-            "Read the case first. Connect when you want to participate; eligibility and stake will then be checked."
-        },
-    );
+    let (step, action) = if app.wallet.connected {
+        ("Only public evidence is available. Retry to check your participation.", "Retry account check")
+    } else if app.wallet.reconnect {
+        ("Reconnect on Chiado to check your vote and deadlines.", "Reconnect wallet")
+    } else if matches!(r.case.case.phase, 5 | 6) {
+        ("Connect to check whether your vote needs settlement.", "Check my vote")
+    } else {
+        ("Read the case first. Connect to check eligibility and stake.",
+            if cfg!(feature = "isolated-moderator") { "Check my eligibility" } else { "Continue to participate" })
+    };
+    text("next-step", step);
+    text("case-continue", action);
     for id in [
         "prepare-controls",
         "reveal-result",
@@ -2864,28 +2766,8 @@ fn public_case(app: &App) {
         hidden(id, true);
     }
     hidden("case-continue", false);
-    text(
-        "case-continue",
-        if app.wallet.connected {
-            "Retry account check"
-        } else if app.wallet.reconnect {
-            "Reconnect wallet"
-        } else if [5, 6].contains(&r.case.case.phase) {
-            "Check my vote"
-        } else {
-            if cfg!(feature = "isolated-moderator") {
-                "Check my eligibility"
-            } else {
-                "Continue to participate"
-            }
-        },
-    );
     hidden("load-review", app.controls.review_loading);
-    let docs = element("review-documents");
-    let first = element("review-first-slot");
-    if docs.parent_element().is_none_or(|p| p.id() != first.id()) {
-        let _ = first.append_child(&docs);
-    }
+    review_slot(false);
     if let Some(review) = &r.review {
         text(
             "metadata-summary",
@@ -2921,17 +2803,6 @@ fn public_case(app: &App) {
     }
     if r.case.case.action_type == 1 {
         hidden("removal-review", false);
-        text(
-            "removal-origin",
-            &format!(
-                "Target approval: Case {} · {}",
-                r.case.case.target_case_id,
-                r.case
-                    .target_moderation
-                    .as_deref()
-                    .unwrap_or(&r.profile.deployment.moderation.address)
-            ),
-        );
         text(
             "removal-decision",
             "The question is whether this approval's listings should be removed, not whether to delete its content.",

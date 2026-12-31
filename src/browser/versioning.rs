@@ -1,14 +1,63 @@
 //! Deployment identity and authority reads at the caller's existing block pin.
 use crate::browser::{
-    transport::{as_str, rpc},
+    transport::{as_str, quantity, rpc},
     BrowserResult as Result,
 };
 use serde_json::{json, Value};
 use std::future::Future;
 use swarm_core::{
-    moderator::{CaseInfo, Uint256},
+    moderator::{
+        decode_case, decode_outcome_recovery, decode_schedule, CaseInfo, OutcomeRecovery,
+        PairSchedule, SourceBlock, Uint256,
+    },
     versioning as core, Deployment, ModeratorProfile,
 };
+
+#[derive(Clone)]
+pub(crate) struct Context<S = Value> {
+    pub source: S,
+    pub pin: Value,
+    pub tag: String,
+}
+
+impl Context<SourceBlock> {
+    pub(crate) fn at(source: SourceBlock) -> Self {
+        Self {
+            pin: json!({"blockHash":source.hash,"requireCanonical":true}),
+            source,
+            tag: "latest".into(),
+        }
+    }
+}
+
+pub(crate) async fn chain(profile: &ModeratorProfile) -> Result<()> {
+    if quantity(as_str(&rpc(profile, "eth_chainId", json!([])).await?)?)?
+        != profile.deployment.chain_id
+    {
+        return Err("SOURCE_CHAIN_CHANGED");
+    }
+    Ok(())
+}
+
+pub(crate) async fn canonical(p: &ModeratorProfile, source: &SourceBlock) -> Result<bool> {
+    let tag = format!("0x{:x}", source.number);
+    let block = rpc(p, "eth_getBlockByNumber", json!([tag, false])).await?;
+    Ok(super::transport::parse_block(&block)? == *source)
+}
+
+pub(crate) fn call_params(to: &str, sig: &str, args: &str, pin: &Value) -> Value {
+    json!([{"to":to,"data":format!("{}{}",swarm_core::selector(sig),args)},pin])
+}
+
+pub(crate) async fn view<S>(
+    p: &ModeratorProfile,
+    ctx: &Context<S>,
+    target: &str,
+    sig: &str,
+    args: &str,
+) -> Result<String> {
+    call(p, &ctx.pin, target, sig, args).await
+}
 
 async fn call(
     p: &ModeratorProfile,
@@ -17,17 +66,126 @@ async fn call(
     sig: &str,
     args: &str,
 ) -> Result<String> {
-    Ok(as_str(
-        &rpc(
-            p,
-            "eth_call",
-            json!([{"to":target,
-        "data":format!("{}{}",swarm_core::selector(sig),args)},pin]),
-        )
-        .await?,
-    )?
-    .into())
+    let raw = rpc(p, "eth_call", call_params(target, sig, args, pin)).await?;
+    Ok(as_str(&raw)?.into())
 }
+
+pub(crate) async fn verify_context<S>(profile: &ModeratorProfile, ctx: &Context<S>) -> Result<()> {
+    verify_deployment(
+        &profile.deployment,
+        &ctx.pin,
+        |method, args| rpc(profile, method, args),
+        None,
+        |error, _| error,
+    )
+    .await
+}
+
+pub(crate) async fn begin_at(p: &ModeratorProfile, tag: &str) -> Result<Context> {
+    if quantity(as_str(&rpc(p, "eth_chainId", json!([])).await?)?)? != p.deployment.chain_id {
+        return Err("CHAIN_MISMATCH");
+    }
+    let source = rpc(p, "eth_getBlockByNumber", json!([tag, false])).await?;
+    let block = super::transport::parse_block(&source)?;
+    if tag != "latest" && quantity(tag)? != block.number {
+        return Err("SOURCE_BLOCK_CHANGED");
+    }
+    let c = Context {
+        pin: json!({"blockHash":source["hash"],"requireCanonical":true}),
+        source,
+        tag: tag.into(),
+    };
+    verify_context(p, &c).await?;
+    Ok(c)
+}
+
+pub(crate) async fn finish(p: &ModeratorProfile, c: &Context) -> Result<()> {
+    let b = rpc(
+        p,
+        "eth_getBlockByNumber",
+        json!([c.source["number"], false]),
+    )
+    .await?;
+    if ["number", "hash", "timestamp"]
+        .iter()
+        .any(|k| b[k] != c.source[k])
+        || quantity(as_str(&rpc(p, "eth_chainId", json!([])).await?)?)? != p.deployment.chain_id
+    {
+        return Err("CHAIN_EVIDENCE_CHANGED");
+    }
+    Ok(())
+}
+
+pub(crate) async fn recovery<S>(
+    p: &ModeratorProfile,
+    ctx: &Context<S>,
+    id: Uint256,
+    c: &CaseInfo,
+) -> Option<OutcomeRecovery> {
+    if c.outcome_seed_block == 0 || !matches!(c.phase, 3 | 5 | 6) {
+        return None;
+    }
+    let raw = view(
+        p,
+        ctx,
+        &p.deployment.moderation.address,
+        "outcomeRecoveryOf(uint256)",
+        &id.abi(),
+    )
+    .await
+    .ok()?;
+    decode_outcome_recovery(&raw, c).ok()
+}
+
+pub(crate) async fn schedule<S>(
+    p: &ModeratorProfile,
+    c: &Context<S>,
+    id: Uint256,
+) -> Result<PairSchedule> {
+    let d = &p.deployment.moderation.address;
+    decode_schedule(&view(p, c, d, "pairScheduleOf(uint256)", &id.abi()).await?).map_err(|e| e.0)
+}
+
+pub(crate) async fn refund<S>(
+    p: &ModeratorProfile,
+    ctx: &Context<S>,
+    id: Uint256,
+) -> Result<Uint256> {
+    let raw = view(
+        p,
+        ctx,
+        &p.deployment.moderation.address,
+        "refundOwed(uint256)",
+        &id.abi(),
+    )
+    .await?;
+    Uint256::hex(&raw).map_err(|e| e.0)
+}
+
+// Public reads fetch refund data only when registration needs the scheduled exception.
+pub(crate) async fn registered<S>(
+    p: &ModeratorProfile,
+    ctx: &Context<S>,
+    id: Uint256,
+    timestamp: u64,
+) -> Result<(CaseInfo, Option<String>, Option<(PairSchedule, Uint256)>)> {
+    let d = &p.deployment.moderation.address;
+    let c =
+        decode_case(&view(p, ctx, d, "caseInfo(uint256)", &id.abi()).await?).map_err(|e| e.0)?;
+    let data = if p.deployment.persistent.is_some() && core::needs_refund_evidence(&c) {
+        Some((schedule(p, ctx, id).await?, refund(p, ctx, id).await?))
+    } else {
+        None
+    };
+    let evidence = data.as_ref().map(|(schedule, owed)| core::RefundEvidence {
+        timestamp,
+        schedule,
+        owed: *owed,
+    });
+    let target = case(p, &ctx.pin, id, &c, evidence).await?;
+    Ok((c, target, data))
+}
+
 /// The caller owns block selection, cancellation and the final canonical recheck.
 /// Only semantic failures use the supplied mapping; read/response errors pass through.
 pub(crate) async fn verify_deployment<F, Fut>(
@@ -42,10 +200,7 @@ where
     Fut: Future<Output = Result<Value>>,
 {
     let call = |to: &str, signature: &str, args: &str| {
-        read(
-            "eth_call",
-            json!([{"to":to,"data":format!("{}{}",swarm_core::selector(signature),args)},pin]),
-        )
+        read("eth_call", call_params(to, signature, args, pin))
     };
     for contract in core::runtime_pins(deployment) {
         let raw = read("eth_getCode", json!([contract.address, pin])).await?;

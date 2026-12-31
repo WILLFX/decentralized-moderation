@@ -1,4 +1,7 @@
 //! Canonical-block-pinned moderator evidence and authenticated review documents.
+use crate::browser::versioning::{
+    call_params, canonical, chain, recovery, registered, verify_context, view,
+};
 use crate::browser::{
     transport::{as_str, fetch, parse_block as source, quantity, rpc},
     BrowserResult as Result,
@@ -8,7 +11,7 @@ use std::collections::BTreeSet;
 use swarm_core::moderator::*;
 use swarm_core::review::{parse_metadata, verify_guideline_bytes, Metadata, MAX_REVIEW_BYTES};
 use swarm_core::versioning::{needs_refund_evidence, RefundEvidence};
-use swarm_core::{selector, ModeratorProfile};
+use swarm_core::ModeratorProfile;
 use web_sys::RequestInit;
 
 #[derive(Clone, Debug)]
@@ -63,37 +66,8 @@ pub(crate) struct VerifiedReview {
     pub guidelines_text: Option<String>,
     pub guidelines_error: Option<&'static str>,
 }
-struct Context {
-    source: SourceBlock,
-    tag: String,
-    pin: Value,
-}
+type Context = crate::browser::versioning::Context<SourceBlock>;
 
-async fn chain(profile: &ModeratorProfile) -> Result<()> {
-    if quantity(as_str(&rpc(profile, "eth_chainId", json!([])).await?)?)?
-        != profile.deployment.chain_id
-    {
-        return Err("SOURCE_CHAIN_CHANGED");
-    }
-    Ok(())
-}
-async fn view(
-    profile: &ModeratorProfile,
-    ctx: &Context,
-    target: &str,
-    signature: &str,
-    args: &str,
-) -> Result<String> {
-    Ok(as_str(
-        &rpc(
-            profile,
-            "eth_call",
-            json!([{"to":target,"data":format!("{}{}",selector(signature),args)},ctx.pin]),
-        )
-        .await?,
-    )?
-    .into())
-}
 async fn begin(profile: &ModeratorProfile, tag: &str) -> Result<Context> {
     let ctx = select_context(profile, tag).await?;
     verify_context(profile, &ctx).await?;
@@ -132,20 +106,8 @@ async fn select_context(profile: &ModeratorProfile, tag: &str) -> Result<Context
     };
     Ok(ctx)
 }
-async fn verify_context(profile: &ModeratorProfile, ctx: &Context) -> Result<()> {
-    crate::browser::versioning::verify_deployment(
-        &profile.deployment,
-        &ctx.pin,
-        |method, args| rpc(profile, method, args),
-        None,
-        |error, _| error,
-    )
-    .await
-}
 async fn finish(profile: &ModeratorProfile, ctx: &Context) -> Result<()> {
-    let number = json!(format!("0x{:x}", ctx.source.number));
-    let canonical = rpc(profile, "eth_getBlockByNumber", json!([number, false])).await?;
-    if source(&canonical)? != ctx.source {
+    if !canonical(profile, &ctx.source).await? {
         return Err("SOURCE_BLOCK_CHANGED");
     }
     if ctx.tag == "finalized" {
@@ -179,9 +141,6 @@ fn account_calls(profile: &ModeratorProfile, pin: &Value, voter: &str) -> Result
             pin,
         ),
     ])
-}
-fn call_params(to: &str, sig: &str, args: &str, pin: &Value) -> Value {
-    json!([{"to":to,"data":format!("{}{}",selector(sig),args)},pin])
 }
 async fn moderator_at(
     profile: &ModeratorProfile,
@@ -334,14 +293,7 @@ async fn case_at(
     let topics = topic_values(&case, &reads.next().unwrap()?)?;
     let refund = reads.next().unwrap()?;
     // Never add a capability/history read to the successful reveal path.
-    let outcome_recovery = if case.outcome_seed_block != 0 && [3, 5, 6].contains(&case.phase) {
-        view(profile, ctx, target, "outcomeRecoveryOf(uint256)", &args)
-            .await
-            .ok()
-            .and_then(|raw| decode_outcome_recovery(&raw, &case).ok())
-    } else {
-        None
-    };
+    let outcome_recovery = recovery(profile, ctx, id, &case).await;
     let floor = if needs_floor(&case) {
         read_floor(profile, ctx).await
     } else {
@@ -365,7 +317,7 @@ async fn case_at(
             ctx,
             target,
             "isEligible(uint256,address)",
-            &format!("{args}{}", address_word(voter)?),
+            &voter_args,
         )
         .await
         {
@@ -380,38 +332,33 @@ async fn case_at(
             Err(e) => return Err(e),
         }
     };
-    // Optional display capability for newer deployments. Never add reads to reveal.
-    let eligibility_schedule = if let Some(committee) = committee_at(&snapshot) {
-        match view(
+    // Optional explanations only. Reveal skips both reads.
+    let (eligibility_schedule, stake_established) = if let Some(committee) = committee_at(&snapshot)
+    {
+        let input = format!("{args}{}", Uint256::from_u64(committee.into()).abi());
+        let schedule = view(
             profile,
             ctx,
             target,
             "eligibilityScheduleOf(uint256,uint8)",
-            &format!("{args}{}", Uint256::from_u64(committee.into()).abi()),
+            &input,
         )
         .await
-        {
-            Ok(raw) => decode_eligibility_schedule(&raw, &snapshot, committee).ok(),
-            Err(_) => None,
-        }
-    } else {
-        None
-    };
-    // Optional explanation, never a substitute for isEligible or the commit guard.
-    // Legacy deployments need no new capability, and reveal-phase reads skip this.
-    let stake_established = if committee_at(&snapshot).is_some() {
-        view(
+        .ok()
+        .and_then(|raw| decode_eligibility_schedule(&raw, &snapshot, committee).ok());
+        let established = view(
             profile,
             ctx,
             target,
             "stakeEstablishedFor(uint256,address)",
-            &format!("{args}{}", address_word(voter)?),
+            &voter_args,
         )
         .await
         .ok()
-        .and_then(|raw| decode_bool(&raw).ok())
+        .and_then(|raw| decode_bool(&raw).ok());
+        (schedule, established)
     } else {
-        None
+        (None, None)
     };
     let challenge_bound = if snapshot.case.phase == 4 {
         view(profile, ctx, target, "challengeIntentVersion()", "")
@@ -445,54 +392,27 @@ pub(crate) async fn case_changed(
 ) -> Result<bool> {
     let ctx = select_context(profile, "latest").await?;
     let old = &previous.snapshot;
-    let prior = rpc(
-        profile,
-        "eth_getBlockByNumber",
-        json!([format!("0x{:x}", old.source.number), false]),
-    )
-    .await?;
-    if source(&prior)? != old.source {
+    if !canonical(profile, &old.source).await? {
         finish(profile, &ctx).await?;
         return Ok(true);
     }
     let id = old.case_id.abi();
     let voter = address_word(voter)?;
+    let d = &profile.deployment;
+    let target = &d.moderation.address;
+    let voter_args = format!("{id}{voter}");
     let mut reads = futures_util::future::join_all([
+        view(profile, &ctx, target, "caseInfo(uint256)", &id),
         view(
             profile,
             &ctx,
-            &profile.deployment.moderation.address,
-            "caseInfo(uint256)",
-            &id,
-        ),
-        view(
-            profile,
-            &ctx,
-            &profile.deployment.moderation.address,
+            target,
             "voteOf(uint256,address)",
-            &format!("{id}{voter}"),
+            &voter_args,
         ),
-        view(
-            profile,
-            &ctx,
-            &profile.deployment.moderation.address,
-            "pairScheduleOf(uint256)",
-            &id,
-        ),
-        view(
-            profile,
-            &ctx,
-            &profile.deployment.stakes.address,
-            "infoOf(address)",
-            &voter,
-        ),
-        view(
-            profile,
-            &ctx,
-            &profile.deployment.moderation.address,
-            "refundOwed(uint256)",
-            &id,
-        ),
+        view(profile, &ctx, target, "pairScheduleOf(uint256)", &id),
+        view(profile, &ctx, &d.stakes.address, "infoOf(address)", &voter),
+        view(profile, &ctx, target, "refundOwed(uint256)", &id),
     ])
     .await
     .into_iter();
@@ -500,9 +420,9 @@ pub(crate) async fn case_changed(
         let raw = view(
             profile,
             &ctx,
-            &profile.deployment.moderation.address,
+            target,
             "stakeEstablishedFor(uint256,address)",
-            &format!("{id}{voter}"),
+            &voter_args,
         )
         .await?;
         decode_bool(&raw).map_err(|e| e.0)? != previous
@@ -628,11 +548,7 @@ pub(crate) async fn read_removal_status(
         return Err("REMOVAL_ORIGIN_UNAVAILABLE");
     }
     let block = &e.snapshot.source;
-    let ctx = Context {
-        source: block.clone(),
-        pin: json!({"blockHash":block.hash,"requireCanonical":true}),
-        tag: "latest".into(),
-    };
+    let ctx = Context::at(block.clone());
     let rows = futures_util::future::join_all(e.topics.iter().map(|topic| async {
         let index = &profile.deployment.index.address;
         let listed = decode_bool(
@@ -897,14 +813,7 @@ async fn queue_context(
         .first()
         .map(|raw| decode_stake(as_str(raw)?).map_err(|e| e.0))
         .transpose()?;
-    Ok((
-        Context {
-            pin: json!({"blockHash":block.hash,"requireCanonical":true}),
-            source: block,
-            tag: "latest".into(),
-        },
-        moderator,
-    ))
+    Ok((Context::at(block), moderator))
 }
 
 async fn queue_rows(
@@ -1299,17 +1208,7 @@ pub(crate) async fn list_cases(
     arrivals: Arrivals,
 ) -> Result<(CasePage, Arrivals)> {
     let (ctx, m) = queue_context(profile, voter).await?;
-    let next = Uint256::hex(
-        &view(
-            profile,
-            &ctx,
-            &profile.deployment.moderation.address,
-            "nextCaseId()",
-            "",
-        )
-        .await?,
-    )
-    .map_err(|e| e.0)?;
+    let next = next_case_id(profile, &ctx).await?;
     let newest = decrement(next)?;
     let (ids, next_cursor, progress) = discovery_batch(newest, cursor, due, manual, arrivals)?;
     let mut page = collect_rows(profile, &ctx, voter.zip(m.as_ref()), &ids, include_closed).await?;
@@ -1317,48 +1216,16 @@ pub(crate) async fn list_cases(
     Ok((page, progress))
 }
 
-async fn public_case_at(
-    profile: &ModeratorProfile,
-    ctx: &Context,
-    id: Uint256,
-) -> Result<PublicCase> {
-    if id == Uint256::ZERO {
-        return Err("INVALID_CASE_ID");
-    }
+async fn next_case_id(profile: &ModeratorProfile, ctx: &Context) -> Result<Uint256> {
     let target = &profile.deployment.moderation.address;
-    let case = decode_case(&view(profile, ctx, target, "caseInfo(uint256)", &id.abi()).await?)
-        .map_err(|e| e.0)?;
-    let schedule;
-    let refund = if profile.deployment.persistent.is_some() && needs_refund_evidence(&case) {
-        schedule = decode_schedule(
-            &view(profile, ctx, target, "pairScheduleOf(uint256)", &id.abi()).await?,
-        )
-        .map_err(|e| e.0)?;
-        Some(RefundEvidence {
-            timestamp: ctx.source.timestamp,
-            schedule: &schedule,
-            owed: Uint256::hex(
-                &view(profile, ctx, target, "refundOwed(uint256)", &id.abi()).await?,
-            )
-            .map_err(|e| e.0)?,
-        })
-    } else {
-        None
-    };
-    let target_moderation =
-        crate::browser::versioning::case(profile, &ctx.pin, id, &case, refund).await?;
-    let topics = topic_values(
-        &case,
-        &view(profile, ctx, target, "topicsOf(uint256)", &id.abi()).await?,
-    )?;
-    Ok(PublicCase {
-        id,
-        topics,
-        case,
-        source: ctx.source.clone(),
-        target_moderation,
-    })
+    let raw = view(profile, ctx, target, "nextCaseId()", "").await?;
+    let next = Uint256::hex(&raw).map_err(|e| e.0)?;
+    if raw.len() != 66 || next == Uint256::ZERO {
+        return Err("INVALID_ABI_RESULT");
+    }
+    Ok(next)
 }
+
 pub(crate) async fn read_public_case(
     profile: &ModeratorProfile,
     id: Uint256,
@@ -1367,28 +1234,24 @@ pub(crate) async fn read_public_case(
     if id == Uint256::ZERO {
         return Err("INVALID_CASE_ID");
     }
-    let raw_next = view(
-        profile,
-        &ctx,
-        &profile.deployment.moderation.address,
-        "nextCaseId()",
-        "",
-    )
-    .await?;
-    if raw_next.len() != 66 {
-        return Err("INVALID_ABI_RESULT");
-    }
-    let next = Uint256::hex(&raw_next).map_err(|e| e.0)?;
-    if next == Uint256::ZERO {
-        return Err("INVALID_ABI_RESULT");
-    }
-    if id >= next {
+    if id >= next_case_id(profile, &ctx).await? {
         finish(profile, &ctx).await?;
         return Err("VERIFIED_CASE_NOT_FOUND");
     }
-    let case = public_case_at(profile, &ctx, id).await?;
+    let (case, target_moderation, _) = registered(profile, &ctx, id, ctx.source.timestamp).await?;
+    let d = &profile.deployment.moderation.address;
+    let topics = topic_values(
+        &case,
+        &view(profile, &ctx, d, "topicsOf(uint256)", &id.abi()).await?,
+    )?;
     finish(profile, &ctx).await?;
-    Ok(case)
+    Ok(PublicCase {
+        id,
+        case,
+        topics,
+        source: ctx.source,
+        target_moderation,
+    })
 }
 /// Construct a link only. The UI must open it separately with noopener/noreferrer;
 /// downloaded content is never inserted into the application's DOM.

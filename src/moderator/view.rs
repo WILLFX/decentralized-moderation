@@ -43,50 +43,39 @@ pub(crate) fn verdict(c: &CaseInfo) -> Option<String> {
         _ => return None,
     };
     let decision = match (c.action_type, c.preliminary) {
-        (0, 1) => "approve this publication",
-        (0, 2) => "reject this publication",
-        (1, 1) => "remove the targeted listing",
-        (1, 2) => "reject the removal request",
-        _ => "decision value unavailable",
+        (0 | 1, 1 | 2) => choice(c.action_type, c.preliminary),
+        _ => "Decision value unavailable",
     };
     Some(format!("{stage}: {decision}"))
 }
 
 pub(crate) fn settlement_summary(s: &CaseSnapshot) -> String {
     if !recorded_vote(s) {
-        return "No vote is recorded for this account in this case. No personal vote settlement is owed here.".into();
+        return "No vote to settle for this account in this case.".into();
     }
-    let vote = if s.vote.revealed == 0 {
-        "No reveal is recorded for your vote.".to_owned()
+    let v = &s.vote;
+    let c = &s.case;
+    let vote = if v.revealed == 0 {
+        "No reveal recorded.".into()
     } else {
-        format!(
-            "Your {}: {}.",
-            if s.vote.committee == 0 {
-                "public challenge vote"
-            } else {
-                "revealed vote"
-            },
-            choice(s.case.action_type, s.vote.revealed)
-        )
+        let kind = if v.committee == 0 {
+            "Public challenge"
+        } else {
+            "Revealed vote"
+        };
+        format!("{kind}: {}.", choice(c.action_type, v.revealed))
     };
-    if s.vote.settled {
-        return format!("{vote} This vote no longer holds your stake. Other votes or freezes may still prevent withdrawal.");
-    }
-    if ![5, 6].contains(&s.case.phase) {
-        return format!("{vote} This vote remains unsettled. The decision is preliminary and may change; wait for the final outcome before claiming or settling.");
-    }
-    let consequence = if s.vote.revealed == 0 {
-        "No reveal is recorded. Settlement pays no reward and applies the existing non-reveal freeze."
-    } else if s.case.phase == 6 {
-        "Your vote was disclosed, but the case is unresolved. Settlement pays no reward and applies no outcome-based freeze."
-    } else if [1, 2].contains(&s.case.preliminary) && s.vote.revealed == s.case.preliminary {
-        "Your disclosed vote agrees with the final decision. Settlement collects its reward share, which may round to zero, without a losing-vote freeze."
-    } else if [1, 2].contains(&s.case.preliminary) {
-        "Your disclosed vote differs from the final decision. Settlement pays no reward and applies the existing losing-vote freeze."
-    } else {
-        "The decision value is unavailable; the reward or freeze consequence cannot be described from this evidence."
+    let effect = match (c.phase, c.preliminary) {
+        _ if v.settled => "Settled. Other votes or freezes may still prevent withdrawal.",
+        (1..=4, _) => "Unsettled. Wait for a final result before claiming or settling.",
+        (5 | 6, _) if v.revealed == 0 => "Settlement pays nothing and applies the missed-reveal freeze.",
+        (6, _) => "Unresolved. No reward or outcome-based freeze.",
+        (5, decision @ (1 | 2)) if v.revealed == decision =>
+            "Your vote matches. Matching votes share the fee, possibly rounded to zero. No losing-vote freeze.",
+        (5, 1 | 2) => "Your vote lost. Settlement pays nothing and applies the losing-vote freeze.",
+        _ => "Unknown outcome. Reward and freeze cannot be determined.",
     };
-    format!("{vote} {consequence}")
+    format!("{vote} {effect}")
 }
 
 pub(crate) fn deadline(s: &CaseSnapshot) -> Option<(&'static str, u64)> {
@@ -345,20 +334,11 @@ pub(crate) fn draw_phase_note(s: &CaseSnapshot) -> Option<String> {
             });
         }
         if s.case.phase == 3 && s.case.outcome_seed_block != 0 {
-            return Some(if r.cached() {
-                "Original draw hash saved. Anyone may draw; this hash has no expiry.".into()
-            } else if s.source.number > r.recover_until {
-                "Original hash recovery ended without a cache. Complete the expired draw to unlock settlement.".into()
-            } else if s.source.number == r.recover_until {
-                "Final recovery block observed. Refresh evidence; a new draw request would arrive too late.".into()
-            } else if s.source.number <= s.case.outcome_seed_block {
-                format!(
-                    "Draw opens after target block {}. Refresh case evidence.",
-                    s.case.outcome_seed_block
-                )
-            } else {
-                "Draw now, or save the original hash for later. A failed history read does not permit early expiry.".into()
-            });
+            return Some(crate::browser::presentation::draw_guidance(
+                &s.case,
+                s.source.number,
+                r,
+            ));
         }
     }
     Some(match draw_window(s) {

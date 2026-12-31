@@ -4,7 +4,7 @@ fn notice(value: &str) -> String {
     text("notice", value);
     value.to_owned()
 }
-use crate::browser::{presentation::moment, BrowserResult as Result};
+use crate::browser::{official, presentation::moment, BrowserResult as Result};
 use crate::moderator::{
     evidence::{self, CaseEvidence, ModeratorEvidence},
     view,
@@ -635,7 +635,7 @@ fn retry_journal(app: &Rc<RefCell<App>>) {
                     return Err("CONTEXT_CHANGED");
                 }
                 let mut issues = std::collections::BTreeMap::new();
-                for p in official_sources()? {
+                for (_, p) in official::profiles()? {
                     if let Err(error) = crate::moderator::requests::load(&p, &voter) {
                         issues.insert(deployment_id(&p), error);
                     }
@@ -707,8 +707,8 @@ fn check_submission(app: &Rc<RefCell<App>>, trigger: Trigger) {
     let mut issue = None;
     let mut errors = std::collections::BTreeMap::new();
     let mut job = None;
-    if let Ok(profiles) = official_sources() {
-        for p in profiles {
+    if let Ok(profiles) = official::profiles() {
+        for (_, p) in profiles {
             let rows = match requests::load(&p, &s.voter) {
                 Ok(v) => v,
                 Err(e) => {
@@ -738,7 +738,7 @@ fn check_submission(app: &Rc<RefCell<App>>, trigger: Trigger) {
             }
             let priority = FollowUp::priority(follow, urgent, now);
             if job.as_ref().is_none_or(|(key, _, _)| priority < *key) {
-                job = Some((priority, p, r));
+                job = Some((priority, Rc::new(p), r));
             }
         }
     } else {
@@ -1408,61 +1408,12 @@ const ACTIONS: &[(&str, Action)] = &[
 #[cfg(feature = "isolated-moderator")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn isolated_journal_contracts() -> std::result::Result<Array, JsValue> {
-    let contracts = Array::new();
-    for p in official_sources().map_err(JsValue::from_str)? {
-        if p.deployment.chain_id == 10200 {
-            contracts.push(&p.deployment.moderation.address.to_ascii_lowercase().into());
-        }
-    }
-    Ok(contracts)
-}
-fn official_sources() -> Result<Vec<Rc<ModeratorProfile>>> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    let current = crate::browser::official::current()?
-        .deployment
-        .moderation
-        .address;
-    for (_, p) in crate::browser::official::profiles()? {
-        let mut addresses = vec![p.deployment.moderation.address.clone()];
-        if let Some(f) = &p.deployment.persistent {
-            addresses.extend(f.versions.iter().map(|v| v.moderation.address.clone()));
-        }
-        for address in addresses {
-            if seen.insert((p.deployment.chain_id, address.to_lowercase())) {
-                // The primary profile has already been validated. Earlier
-                // non-persistent deployments have no version table to search.
-                let mut selected = if address.eq_ignore_ascii_case(&p.deployment.moderation.address)
-                {
-                    p.clone()
-                } else {
-                    swarm_core::versioning::select(&p, &address).map_err(|e| e.0)?
-                };
-                if address != current {
-                    selected.purpose = swarm_core::ProfilePurpose::ExistingWork;
-                }
-                out.push(Rc::new(selected));
-            }
-        }
-    }
-    Ok(out)
-}
-fn known_profile(address: &str) -> Result<ModeratorProfile> {
-    official_sources()?
-        .into_iter()
-        .find(|p| {
-            p.deployment
-                .moderation
-                .address
-                .eq_ignore_ascii_case(address)
-        })
-        .map(|p| (*p).clone())
-        .ok_or("UNKNOWN_CASE_VERSION")
+    official::journal_contracts()
 }
 fn case_link(raw: &str) -> Result<(String, Uint256)> {
     let (_, identity) = raw.trim().split_once("#case=").ok_or("INVALID_CASE_LINK")?;
     let (address, number) = identity.split_once('/').ok_or("INVALID_CASE_LINK")?;
-    let profile = known_profile(address)?;
+    let profile = official::select(address)?;
     let id = Uint256::decimal(number).map_err(|_| "INVALID_CASE_LINK")?;
     if id == Uint256::ZERO {
         return Err("INVALID_CASE_LINK");
@@ -1812,7 +1763,7 @@ fn open_known(app: &Rc<RefCell<App>>, address: &str, id: Uint256) -> Result<()> 
     if app.borrow().busy || app.borrow().controls.pending.is_some() {
         return Err("REQUEST_BUSY");
     }
-    let profile = known_profile(address)?;
+    let profile = official::select(address)?;
     if !prepare_switch(
         app,
         KnownCase {
@@ -2535,7 +2486,7 @@ fn discovery_watch(c: &State, now: u64) -> Vec<Uint256> {
 }
 
 fn discover(app: &Rc<RefCell<App>>, more: bool) {
-    let Ok(profile) = crate::browser::official::current() else {
+    let Ok(profile) = official::current() else {
         text(
             "discovery-note",
             "Official case list unavailable. Reload to retry.",
@@ -2626,7 +2577,7 @@ fn load_titles(app: &Rc<RefCell<App>>) {
         if c.title_loading || c.home_paused || document().hidden() {
             return;
         }
-        let Ok(profile) = crate::browser::official::current() else {
+        let Ok(profile) = official::current() else {
             return;
         };
         let profile = Rc::new(profile);
@@ -2787,19 +2738,20 @@ fn refresh_work(app: &Rc<RefCell<App>>, reset: bool) {
             Vec::new()
         };
         let mut known = Vec::new();
-        let sources = official_sources()?;
+        let sources = official::profiles()?;
         let unknown = votes
             .iter()
             .filter(|v| {
                 v.voter.eq_ignore_ascii_case(&who)
-                    && !sources.iter().any(|p| {
+                    && !sources.iter().any(|(_, p)| {
                         v.chain_id == p.deployment.chain_id.to_string()
                             && v.contract
                                 .eq_ignore_ascii_case(&p.deployment.moderation.address)
                     })
             })
             .count();
-        for profile in sources {
+        for (_, profile) in sources {
+            let profile = Rc::new(profile);
             let mut ids = BTreeSet::new();
             for v in &votes {
                 if v.voter.eq_ignore_ascii_case(&who)
@@ -3385,7 +3337,7 @@ pub(super) fn mount(app: Rc<RefCell<App>>) {
             let contract = target
                 .get_attribute("data-case-contract")
                 .unwrap_or_else(|| {
-                    crate::browser::official::current()
+                    official::current()
                         .unwrap()
                         .deployment
                         .moderation

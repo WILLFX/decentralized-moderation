@@ -1,6 +1,6 @@
 //! Durable submission references, with fresh receipt and case checks on every open.
 use super::*;
-use swarm_core::moderator::{decode_outcome_recovery, CaseInfo, OutcomeRecovery, PairSchedule};
+use swarm_core::moderator::{CaseInfo, OutcomeRecovery, PairSchedule};
 
 #[derive(Clone)]
 pub(super) struct Target {
@@ -267,6 +267,7 @@ pub(super) fn render(a: &Rc<RefCell<App>>) -> Result<()> {
     Ok(())
 }
 pub(super) fn historical(a: &Rc<RefCell<App>>) {
+    crate::browser::presentation::clear_tally(&el("case-tally"));
     let mut state = a.borrow_mut();
     state.refund_ready = false;
     if let Some(publication) = state.journey.publication.as_mut() {
@@ -445,23 +446,7 @@ fn next_step(
     let Some(r) = recovery else {
         return "Could not verify draw recovery or expiry. Refresh the evidence. No new submission fee is needed.".into();
     };
-    let action = if height <= case.outcome_seed_block {
-        format!(
-            "Wait for a block after the draw target ({}).",
-            case.outcome_seed_block
-        )
-    } else if r.cached() {
-        "The original hash is saved without a time limit. Anyone can submit the draw transaction."
-            .into()
-    } else if height < r.recover_until {
-        format!("Anyone can try to draw or save the original hash through block {} inclusive. A failed history read does not allow early expiry.", r.recover_until)
-    } else if height == r.recover_until {
-        "This is the last recovery block. A new draw would arrive too late. Refresh to check for a saved hash.".into()
-    } else if case.challenges == 0 {
-        "Recovery ended without a saved hash. An explicit expiry transaction can make the case unresolved and its fee refundable. No refund is established yet.".into()
-    } else {
-        format!("Recovery ended without a saved hash. An explicit expiry transaction can finalize the last completed outcome ({}). It is not final yet.", crate::browser::presentation::choice(case.action_type, case.preliminary))
-    };
+    let action = crate::browser::presentation::draw_guidance(case, height, r);
     format!("{action} No new submission fee is needed.")
 }
 pub(super) async fn read_case(
@@ -533,25 +518,13 @@ async fn read_case_inner(
         .as_deref()
         .map(|addr| (addr, case.target_case_id));
     let (listed, owned) = io::membership(&p, &ctx, &case, &topics, approval).await?;
-    let recovery = if case.outcome_seed_block != 0 && [3, 5, 6].contains(&case.phase) {
-        io::view(
-            &p,
-            &ctx,
-            &p.deployment.moderation.address,
-            "outcomeRecoveryOf(uint256)",
-            &id.abi(),
-        )
-        .await
-        .ok()
-        .and_then(|raw| decode_outcome_recovery(&raw, &case).ok())
-    } else {
-        None
-    };
+    let recovery = crate::browser::versioning::recovery(&p, &ctx, id, &case).await;
     active(a, epoch)?;
     io::finish(&p, &ctx).await?;
     wallet::check(p.deployment.chain_id, &who).await?;
     active(a, epoch)?;
-    let now = crate::browser::transport::quantity(as_str(&ctx.source["timestamp"])?)?;
+    let source = crate::browser::transport::parse_block(&ctx.source)?;
+    let now = source.timestamp;
     let (phase, deadline) = stage(&case, &schedule, now);
     let when = deadline
         .map(|d| {
@@ -577,7 +550,7 @@ async fn read_case_inner(
     } else {
         String::new()
     };
-    let height = crate::browser::transport::quantity(as_str(&ctx.source["number"])?)?;
+    let height = source.number;
     let has_refund = owed != Uint256::ZERO;
     let refund = crate::browser::token_amounts::describe(owed, p.display.as_ref());
     let due = has_refund.then_some(refund.as_str());
@@ -635,6 +608,15 @@ async fn read_case_inner(
     }
     a.borrow_mut().refund_ready = has_refund;
     text("case", &body);
+    crate::browser::presentation::tally(
+        el("case-tally"),
+        &p,
+        id,
+        &case,
+        &source,
+        target_contract.as_deref(),
+        recovery.as_ref(),
+    );
     if expected.is_some() {
         text(
             "publication-feedback",

@@ -390,13 +390,8 @@ pub(crate) fn family_for_case(
         Ok(())
     };
     collect(p)?;
-    if let Some(family) = &p.deployment.persistent {
-        for version in &family.versions {
-            let address = &version.moderation.address;
-            if !address.eq_ignore_ascii_case(&p.deployment.moderation.address) {
-                collect(&swarm_core::versioning::select(p, address).map_err(|e| e.0)?)?;
-            }
-        }
+    for other in swarm_core::versioning::other_versions(p).map_err(|e| e.0)? {
+        collect(&other)?;
     }
     Ok(snapshot)
 }

@@ -340,13 +340,19 @@ A sufficient `closeReveal` call fixes a future outcome target at its execution
 block plus `seedLag`. Commit/reveal tallies are then closed. The stored phase stays
 `REVEAL` while the draw is armed; arming is not a new voting or challenge period.
 
-The draw uses the pooled Approve and Reject counts across all rounds, including
-public challenges. If `a` of `n` revealed votes approve, each of three tickets
-approves with share `a/n`; the majority of the three tickets is the outcome.
-The implementation derives three 128-bit values from the outcome hash with domain,
-chain, contract, case, round and ticket-index separation, and uses integer
-comparison against that raw share. It does not use a simple majority of voters or
-add smoothing votes to the tally.
+Three tickets sample the pooled Approve share at the draw, including public
+challenges. Two or three Approve tickets decide approval. Each 128-bit sample
+uses the outcome hash, domain, chain, contract, case, round and ticket index.
+The integer comparison uses the raw share without smoothing. Monotonicity in
+the draw helper applies only to fixed samples. Each redraw uses fresh samples.
+
+Index rows pair the last completed tickets with the **settlement pool**.
+Despite the index comment, this can differ from the deciding tally. If a 4–2
+draw approves, a public rejection and two more approvals in each group give
+8–3 at settlement. The earlier tickets stand and eight voters share the fee.
+For a failed or expired challenge, the December client checks the new pair's
+opening state and subtracts the public vote to recover the deciding counts.
+Missing history cannot establish a split or change the right to claim.
 
 The initial draw and first challenge draw open `challengeWindow`. A successful
 second challenge draw finalizes immediately. The number of Approve tickets and

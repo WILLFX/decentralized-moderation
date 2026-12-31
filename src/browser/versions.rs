@@ -27,10 +27,9 @@ pub(crate) fn populate(d: &Deployment) {
             .unwrap()
             .create_element("option")
             .unwrap();
-        option
-            .set_attribute("value", &profile.deployment.moderation.address)
-            .unwrap();
-        option.set_text_content(Some(name));
+        let address = &profile.deployment.moderation.address;
+        option.set_attribute("value", address).unwrap();
+        option.set_text_content(Some(&format!("{name} · {}", &address[..10])));
         select.append_child(&option).unwrap();
     }
     select

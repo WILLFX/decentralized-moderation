@@ -733,30 +733,19 @@ pub(super) fn guard_family_state(
     if !["submit", "remove"].contains(&action) {
         return Ok(repeated);
     }
-    if let Some(family) = &p.deployment.persistent {
-        for version in &family.versions {
-            if version
-                .moderation
-                .address
-                .eq_ignore_ascii_case(&p.deployment.moderation.address)
-            {
-                continue;
-            }
-            let origin =
-                swarm_core::versioning::select(p, &version.moderation.address).map_err(|e| e.0)?;
-            // Other spenders' approvals do not authorize this contract.
-            let rows = journal(a).load_current(&origin, who)?;
-            if journal(a).has_fault(&origin, who) {
-                return Err("HISTORY_SAVE_REQUIRED");
-            }
-            repeated |= guard_state(
-                rows.iter().filter(|r| r["action"] == action),
-                action,
-                intent,
-                caseid,
-            )
-            .map_err(|_| "OTHER_VERSION_REQUEST_UNRESOLVED")?;
+    for origin in swarm_core::versioning::other_versions(p).map_err(|e| e.0)? {
+        // Other spenders' approvals do not authorize this contract.
+        let rows = journal(a).load_current(&origin, who)?;
+        if journal(a).has_fault(&origin, who) {
+            return Err("HISTORY_SAVE_REQUIRED");
         }
+        repeated |= guard_state(
+            rows.iter().filter(|r| r["action"] == action),
+            action,
+            intent,
+            caseid,
+        )
+        .map_err(|_| "OTHER_VERSION_REQUEST_UNRESOLVED")?;
     }
     Ok(repeated)
 }

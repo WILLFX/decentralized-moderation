@@ -25,19 +25,7 @@ extern "C" {
 
 #[wasm_bindgen]
 pub fn publisher_contracts() -> std::result::Result<js_sys::Array, JsValue> {
-    let mut ids = std::collections::BTreeSet::new();
-    for (_, p) in crate::browser::official::profiles().map_err(JsValue::from_str)? {
-        if p.deployment.chain_id != 10200 {
-            return Err("INVALID_NETWORK".into());
-        }
-        ids.insert(p.deployment.moderation.address.to_ascii_lowercase());
-        if let Some(family) = p.deployment.persistent {
-            for version in family.versions {
-                ids.insert(version.moderation.address.to_ascii_lowercase());
-            }
-        }
-    }
-    Ok(ids.into_iter().map(JsValue::from).collect())
+    crate::browser::official::journal_contracts()
 }
 
 #[wasm_bindgen]

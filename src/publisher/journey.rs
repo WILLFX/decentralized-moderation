@@ -224,6 +224,7 @@ pub(super) fn open_records(a: &Rc<RefCell<App>>) {
 }
 pub(super) fn clear_publication(a: &Rc<RefCell<App>>) {
     text("case-feedback", "");
+    crate::browser::presentation::clear_tally(&el("case-tally"));
     a.borrow_mut().journey.publication = None;
     hidden("publication-current", true);
 }

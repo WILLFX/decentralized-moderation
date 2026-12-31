@@ -1,80 +1,15 @@
+pub(super) use crate::browser::versioning::{begin_at, finish, schedule, view, Context};
+use crate::browser::versioning::{refund, registered};
 use crate::browser::{
     transport::{as_str, quantity, rpc},
     BrowserResult as Result,
 };
 use serde_json::{json, Value};
-use swarm_core::moderator::{
-    decode_bool, decode_case, decode_schedule, decode_topics, CaseInfo, PairSchedule, Uint256,
-};
+use swarm_core::moderator::{decode_bool, decode_topics, CaseInfo, PairSchedule, Uint256};
 use swarm_core::publisher::Draft;
-use swarm_core::versioning::{needs_refund_evidence, RefundEvidence};
-use swarm_core::{selector, ModeratorProfile};
-#[derive(Clone)]
-pub(super) struct Context {
-    pub source: Value,
-    pub pin: Value,
-}
-pub(super) async fn view(
-    p: &ModeratorProfile,
-    c: &Context,
-    to: &str,
-    sig: &str,
-    args: &str,
-) -> Result<String> {
-    Ok(as_str(
-        &rpc(
-            p,
-            "eth_call",
-            json!([{"to":to,"data":format!("{}{}",selector(sig),args)},c.pin]),
-        )
-        .await?,
-    )?
-    .into())
-}
+use swarm_core::ModeratorProfile;
 pub(super) async fn begin(p: &ModeratorProfile) -> Result<Context> {
     begin_at(p, "latest").await
-}
-async fn begin_at(p: &ModeratorProfile, tag: &str) -> Result<Context> {
-    if quantity(as_str(&rpc(p, "eth_chainId", json!([])).await?)?)? != p.deployment.chain_id {
-        return Err("CHAIN_MISMATCH");
-    }
-    let source = rpc(p, "eth_getBlockByNumber", json!([tag, false])).await?;
-    let hash = as_str(&source["hash"])?;
-    Uint256::hex(hash).map_err(|e| e.0)?;
-    quantity(as_str(&source["number"])?)?;
-    quantity(as_str(&source["timestamp"])?)?;
-    if hash[2..].bytes().all(|b| b == b'0') {
-        return Err("INVALID_BLOCK_HASH");
-    }
-    let c = Context {
-        pin: json!({"blockHash":hash,"requireCanonical":true}),
-        source,
-    };
-    crate::browser::versioning::verify_deployment(
-        &p.deployment,
-        &c.pin,
-        |method, args| rpc(p, method, args),
-        None,
-        |error, _| error,
-    )
-    .await?;
-    Ok(c)
-}
-pub(super) async fn finish(p: &ModeratorProfile, c: &Context) -> Result<()> {
-    let b = rpc(
-        p,
-        "eth_getBlockByNumber",
-        json!([c.source["number"], false]),
-    )
-    .await?;
-    if ["number", "hash", "timestamp"]
-        .iter()
-        .any(|k| b[k] != c.source[k])
-        || quantity(as_str(&rpc(p, "eth_chainId", json!([])).await?)?)? != p.deployment.chain_id
-    {
-        return Err("CHAIN_EVIDENCE_CHANGED");
-    }
-    Ok(())
 }
 fn amount(s: &str) -> Result<Uint256> {
     Uint256::hex(s).map_err(|e| e.0)
@@ -141,32 +76,14 @@ pub(super) struct CaseRead {
     pub schedule: Option<PairSchedule>,
 }
 
-pub(super) async fn schedule(
-    p: &ModeratorProfile,
-    c: &Context,
-    id: Uint256,
-) -> Result<PairSchedule> {
-    let d = &p.deployment.moderation.address;
-    decode_schedule(&view(p, c, d, "pairScheduleOf(uint256)", &id.abi()).await?).map_err(|e| e.0)
-}
-
 pub(super) async fn case(p: &ModeratorProfile, c: &Context, id: Uint256) -> Result<CaseRead> {
     let d = &p.deployment.moderation.address;
-    let case =
-        decode_case(&view(p, c, d, "caseInfo(uint256)", &id.abi()).await?).map_err(|e| e.0)?;
-    let owed = amount(&view(p, c, d, "refundOwed(uint256)", &id.abi()).await?)?;
-    let schedule = if p.deployment.persistent.is_some() && needs_refund_evidence(&case) {
-        Some(schedule(p, c, id).await?)
-    } else {
-        None
+    let (case, target, data) =
+        registered(p, c, id, quantity(as_str(&c.source["timestamp"])?)?).await?;
+    let (schedule, owed) = match data {
+        Some((s, owed)) => (Some(s), owed),
+        None => (None, refund(p, c, id).await?),
     };
-    let timestamp = quantity(as_str(&c.source["timestamp"])?)?;
-    let evidence = schedule.as_ref().map(|schedule| RefundEvidence {
-        timestamp,
-        schedule,
-        owed,
-    });
-    let target = crate::browser::versioning::case(p, &c.pin, id, &case, evidence).await?;
     Ok(CaseRead {
         case,
         owed,
